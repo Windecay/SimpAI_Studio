@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>YuE2 Reference Cover</title>
+  <style>
+    body { margin: 0; font: 12px/1.6 sans-serif; color: #1f2937; overflow-wrap: anywhere; }
+    h3, p { margin: 0 0 6px; }
+  </style>
+</head>
+<body>
+<section>
+  <h3>YuE2 Reference Cover</h3>
+  <p>Upload a reference song and choose a new arrangement. YuE2 follows the transcribed melody and generates a new performance; it does not clone the singer.</p>
+  <p>For vocals, supply the lyrics yourself. Match line lengths and accents to the reference when changing the words. The exported ABC is melody only.</p>
+  <p>The YuE2 and SheetSage2 weights are licensed under CC BY-NC 4.0.</p>
+</section>
+<script>
+  const stage = Object.fromEntries(new URLSearchParams(location.search));
+  if (stage.__theme === 'dark') document.body.style.color = '#d7dce3';
+</script>
+</body>
+</html>

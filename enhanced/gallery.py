@@ -12,6 +12,7 @@ import modules.util as util
 import modules.config as config
 import modules.meta_parser as meta_parser
 import modules.canvas_workbench_media_gallery as canvas_workbench_media_gallery
+from modules import yue2_music
 import enhanced.toolbox as toolbox
 import re
 import shared
@@ -566,6 +567,7 @@ def build_audio_surface_item(media_path, user_did=None, state_params=None):
         else preview_url
     )
     name = os.path.basename(abs_path)
+    music_score = yue2_music.read_score(abs_path)
     return {
         "path": abs_path,
         "name": name,
@@ -575,6 +577,7 @@ def build_audio_surface_item(media_path, user_did=None, state_params=None):
         "size": size,
         "duration": duration,
         "waveform": waveform,
+        **({"music_score": music_score} if music_score else {}),
     }
 
 

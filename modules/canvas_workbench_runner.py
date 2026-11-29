@@ -17,6 +17,7 @@ from modules import canvas_workbench_assets
 from modules import asset_lifecycle
 from modules import canvas_workbench_director
 from modules import minimax_h3_prompt_compiler
+from modules import yue2_music
 from enhanced import parameter_profiles
 from modules.access_mode import user_can_generate
 from modules.localization import localized_text
@@ -44,6 +45,7 @@ CANVAS_EXTRA_BACKEND_ARGS = (
     "cloud_transparent_background",
     "simpleai_regen_manifest",
     "scene_video_duration",
+    "scene_additional_prompt_2",
     "reference_video2",
     "audio2",
     "audio3",
@@ -332,8 +334,10 @@ def _scene_param(params, defaults, key, fallback=None):
     return fallback
 
 
-def _combined_scene_additional_prompt(params, defaults):
+def _combined_scene_additional_prompt(params, defaults, task_method=None):
     first = _scene_param(params, defaults, "scene_additional_prompt", "")
+    if yue2_music.method_key(task_method) in yue2_music.METHODS:
+        return str(first or "")
     second = _scene_param(params, defaults, "scene_additional_prompt_2", "")
     return f"{first or ''}{second or ''}"
 
@@ -1787,6 +1791,11 @@ def build_canvas_task_args_preview(payload, materialized_inputs, state_params):
     enabled_loras = _enabled_loras(models)
     scene_frontend = _scene_frontend_value(preset_node, runtime)
     task_method = _scene_task_method(runtime, scene_frontend)
+    additional_prompt_2 = _scene_param(params, scene_defaults, "scene_additional_prompt_2", "")
+    if yue2_music.method_key(task_method) == yue2_music.REARRANGE:
+        score_error = yue2_music.abc_input_error(additional_prompt_2)
+        if score_error:
+            raise ValueError(localized_text(state_params, score_error))
     scene_theme = runtime.get("scene_theme") or ""
     aspect_ratio = _resolve_backend_aspect_ratio(resolution, scene_params, materialized_inputs)
     random_resolution = _resolution_random_aspect_enabled(resolution)
@@ -1820,8 +1829,8 @@ def build_canvas_task_args_preview(payload, materialized_inputs, state_params):
         "scene_image_number": scene_image_number,
         "scene_steps": scene_steps,
         "image_seed": image_seed,
-        "scene_additional_prompt": _combined_scene_additional_prompt(params, scene_defaults),
-        "scene_additional_prompt_2": _scene_param(params, scene_defaults, "scene_additional_prompt_2", ""),
+        "scene_additional_prompt": _combined_scene_additional_prompt(params, scene_defaults, task_method),
+        "scene_additional_prompt_2": additional_prompt_2,
         "clip_model": models.get("clip_model") or models.get("clip") or "",
         "scene_base_model": models.get("base_model") or "",
         "scene_refiner_model": models.get("refiner_model") or "",

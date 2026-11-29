@@ -1,0 +1,79 @@
+{
+  "preset_category": "Music",
+  "supported_tasks": ["text_to_music"],
+  "default_engine": {
+    "backend_engine": "Comfy",
+    "engine_type": "audio",
+    "backend_params": {"task_method": "yue2_song_cn"},
+    "disvisible": ["input_image_checkbox", "prompt_panel_checkbox", "performance_selection"],
+    "disinteractive": ["input_image_checkbox", "prompt_panel_checkbox", "performance_selection"],
+    "available_aspect_ratios_selection": "Custom",
+    "scene_frontend": {
+      "version": "v1.1",
+      "theme": ["Original Song", "Rearrange from ABC"],
+      "theme_title": "YuE2 Song Generation",
+      "task_method": {"Original Song": "yue2_song_cn", "Rearrange from ABC": "yue2_score_cn"},
+      "director_capability": {
+        "image_policy": "forbidden", "audio_policy": "forbidden", "video_policy": "forbidden",
+        "min_images": 0, "max_images": 0, "image_modes": ["none"], "audio_output": "generated"
+      },
+      "prompt_skill_docs": {"default": ["yue2-music-skill"]},
+      "prompt": {
+        "Original Song": "Mandarin indie pop, 104 BPM, warm female vocal, clean electric guitar, round bass and live drums. Intimate verse, bright open chorus, short guitar outro.",
+        "Rearrange from ABC": "Mandarin jazz pop, intimate lead vocal, brushed drums, upright bass and Rhodes piano. Sparse verse and a fuller chorus."
+      },
+      "additional_prompt_title": "Song Lyrics",
+      "additional_prompt_lines": 6,
+      "additional_prompt_max_lines": 12,
+      "additional_prompt": {
+        "Original Song": "[Verse]\n晚风吹亮了街角\n路灯把影子拉长\n我把这一刻记下\n留给明天慢慢讲\n\n[Chorus]\n我们沿着灯火唱\n唱到天空微微亮\n哪怕路还很漫长\n也有一盏灯等我回望",
+        "Rearrange from ABC": ""
+      },
+      "additional_prompt_title_2": "ABC Score",
+      "additional_prompt_2_lines": 6,
+      "additional_prompt_2_max_lines": 12,
+      "additional_prompt_2": "",
+      "video_duration_title": "Maximum Music Duration (seconds)",
+      "video_duration_min": 15,
+      "video_duration_max": 360,
+      "video_duration": {"Original Song": 120, "Rearrange from ABC": 120},
+      "switch_option1_title": "Plan an ABC Score",
+      "switch_option1": {"Original Song": true, "Rearrange from ABC": false},
+      "switch_option2_title": {"Original Song": "Plan Melody Only", "Rearrange from ABC": "ABC Score Is Melody Only"},
+      "switch_option2": false,
+      "theme_disvisible": {
+        "Original Song": ["scene_additional_prompt_2"],
+        "Rearrange from ABC": ["scene_switch_option1"]
+      },
+      "disvisible": [
+        "scene_canvas_image", "scene_input_image1", "scene_input_image2", "scene_input_image3", "scene_input_image4",
+        "scene_input_image5", "scene_input_image6", "scene_input_image7", "scene_input_image8", "scene_video",
+        "scene_reference_video", "scene_reference_video2", "scene_audio", "scene_audio2", "scene_audio3",
+        "scene_var_number", "scene_var_number2", "scene_var_number3", "scene_var_number4", "scene_var_number5",
+        "scene_var_number6", "scene_var_number7", "scene_var_number8", "scene_var_number9", "scene_var_number10",
+        "scene_switch_option3", "scene_switch_option4", "scene_steps", "scene_aspect_ratio", "scene_refiner_model",
+        "scene_use_lora", "sam3_input_video", "sam3_mask_video"
+      ]
+    }
+  },
+  "default_model": "yue2_3b_int8_convrot.safetensors",
+  "default_refiner": "None",
+  "default_loras": [["None", 1], ["None", 1], ["None", 1], ["None", 1], ["None", 1]],
+  "default_cfg_scale": 1,
+  "default_sampler": "dpm_2",
+  "default_scheduler": "sgm_uniform",
+  "default_performance": "Speed",
+  "default_styles": [],
+  "default_aspect_ratio": "1280*720",
+  "default_image_number": 1,
+  "default_overwrite_step": 32,
+  "default_prompt": "Mandarin indie pop, 104 BPM, warm female vocal, clean electric guitar, round bass and live drums. Intimate verse, bright open chorus, short guitar outro.",
+  "default_prompt_negative": "",
+  "checkpoint_downloads": {},
+  "embeddings_downloads": {},
+  "lora_downloads": {},
+  "vae_downloads": {},
+  "model_list": [
+    "checkpoints,yue2_3b_int8_convrot.safetensors,3960938800,96fe199377309001ed8cd26a944baeee8cc31a20ba7c36d1d3c0a7e1f4149db6,https://modelscope.cn/models/Comfy-Org/YuE2/resolve/8ccf24f3722edf5bffa0ef00fba4616c396fcb21/checkpoints/yue2_3b_int8_convrot.safetensors,https://huggingface.co/Comfy-Org/YuE2/resolve/8e6fcf0f23252ed188b634bd50d44f4b01fba890/checkpoints/yue2_3b_int8_convrot.safetensors"
+  ]
+}

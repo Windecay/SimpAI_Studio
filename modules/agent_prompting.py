@@ -122,6 +122,7 @@ def guidance(entry, spec, lang, context=None):
         "sdxl_danbooru": "english_danbooru_tags",
         "minimax_h3": "structured_multimodal",
         "minimax_music3": "structured_music_caption",
+        "yue2_music": "music_style_with_separate_lyrics_and_score",
     }
     mode = "image_edit" if "edit" in method or "replace" in method else "text_to_image"
     declared = target["prompt_skill_docs"]
@@ -144,6 +145,8 @@ def guidance(entry, spec, lang, context=None):
     workflow = "Read the selected skills, use local tag lookup when available, write the final prompt in the required language, then validate and preview. Put the user's original request in instruction and the final model prompt in prompt. Do not infer model limits from an unreviewed output."
     if key == "anima_aio":
         workflow = "Read the selected skills, query short concepts with simpai.prompts.tags using the shared local Rust tag lookup, and select only relevant returned prompt_tag values. Except for fixed Anima quality/score/rating controls, do not invent tags from model memory; express unmatched concepts as short English nltags. Use simpai.prompts.validate and route preview before submission. Keep the original request in instruction and the final English prompt in prompt. Do not claim failed lookup or validation passed."
+    if key == "yue2_music":
+        workflow = "Put the arrangement and vocal direction in prompt, and the unmodified lyrics in parameters.scene_additional_prompt. If the selected theme uses an ABC score, send it verbatim as parameters.scene_additional_prompt_2. Do not turn a missing score or reference into an original song. Check the route preview before submission."
     result = {"preset_id": entry["name"], "theme": spec["theme"], "target": target,
             "prompt_language": "en" if english else "multilingual", "format": formats.get(key, "natural_language"),
             "reference_format": spec["prompt_reference_format"], "instruction_language": "user_language",

@@ -267,6 +267,8 @@ def normalize_preset_supported_tasks(value):
         "t2m": "text_to_music",
         "music": "text_to_music",
         "text2music": "text_to_music",
+        "a2m": "audio_to_music",
+        "music_cover": "audio_to_music",
         "t2a": "text_to_audio",
         "text2audio": "text_to_audio",
         "upscale": "image_upscale",

@@ -2664,6 +2664,10 @@
     "text_to_music": {
       "en": "Text to music",
       "cn": "文生音乐与歌曲"
+    },
+    "audio_to_music": {
+      "en": "Cover from reference audio",
+      "cn": "参考音频翻唱"
     }
   },
   "taskGuides": {
@@ -3080,11 +3084,21 @@
     "text_to_music": {
       "intro": {
         "en": "Generate vocal songs or instrumental tracks from a music arrangement description and structured section lyrics.",
-        "cn": "根据曲风编曲描述和带段落标签的歌词生成人声歌曲或纯音乐音轨，直接输出无损 FLAC 或 320kbps MP3 单音频。"
+        "cn": "根据曲风编曲描述和带段落标签的歌词，生成人声歌曲或纯音乐。"
       },
       "inputs": {
         "en": "Main prompt for style, vocals and arrangement, plus structured section lyrics in the Lyrics field. No media upload is required.",
         "cn": "主提示词填写曲风、人声与配器编排，歌词框填写带段落标签的歌词；无需上传图片、视频或音频素材。"
+      }
+    },
+    "audio_to_music": {
+      "intro": {
+        "en": "Create a new performance from the melody of a reference song.",
+        "cn": "根据参考歌曲的旋律，生成新的演唱和编曲。"
+      },
+      "inputs": {
+        "en": "Upload one reference audio file. Describe the new arrangement and enter the lyrics to be sung.",
+        "cn": "上传一份参考音频，填写新的编曲描述和要唱的歌词。"
       }
     }
   },
@@ -3141,6 +3155,34 @@
     "cn": "SAM3 蒙版：上传源视频后，双击画面选择目标点选跟踪或固定多边形，也可在右侧上传 mask 视频（仅支持视频文件）。检查蒙版后再执行主生成。"
   },
   "presetGuides": {
+    "YuE2": {
+      "intro": {
+        "en": "Generate an original song or make a new arrangement from reusable ABC notation.",
+        "cn": "生成原创歌曲，或用已有的 ABC 乐谱重新编曲。"
+      },
+      "inputs": {
+        "en": "Enter the style and lyrics separately. Rearrange from ABC also requires the score text.",
+        "cn": "曲风和歌词分开填写。选择「按谱重编」时，还需要粘贴 ABC 乐谱。"
+      },
+      "keyPoint": {
+        "en": "Save ABC from the finished track. When reusing a score exported by the cover preset, enable ABC Score Is Melody Only.",
+        "cn": "试听时可保存 ABC 乐谱。用翻唱预置导出的谱重新编曲时，开启「ABC 是纯旋律谱」。"
+      }
+    },
+    "YuE2(Cover)": {
+      "intro": {
+        "en": "Use a reference melody to generate a new cover, without cloning the source singer.",
+        "cn": "根据参考旋律生成新的翻唱，不复制原歌手的音色。"
+      },
+      "inputs": {
+        "en": "Upload one reference audio file. Enter the lyrics and describe the new arrangement.",
+        "cn": "上传一份参考音频，填写歌词并描述新的编曲。"
+      },
+      "keyPoint": {
+        "en": "SheetSage2 transcribes melody, not lyrics. When changing lyrics, keep syllables and accents close to the reference.",
+        "cn": "SheetSage2 转录旋律，不提取歌词。改词时尽量让每行的音节数和重音贴近原曲。"
+      }
+    },
     "MiniMax-Music3": {
       "intro": {
         "en": "Generate full vocal songs or instrumental tracks from an English arrangement caption and structured section lyrics, outputting lossless FLAC or 320kbps MP3 audio.",

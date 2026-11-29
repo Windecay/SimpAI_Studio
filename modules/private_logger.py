@@ -15,6 +15,7 @@ from PIL.PngImagePlugin import PngInfo
 from io import BytesIO
 from modules.flags import OutputFormat
 from modules.meta_parser import MetadataParser, get_exif
+from modules import yue2_music
 from modules.util import generate_temp_filename
 from enhanced.simpleai import get_media_info
 import logging
@@ -78,6 +79,8 @@ def _embed_av_metadata(file_path, parsed_parameters, metadata_scheme):
             "comment": parsed_parameters,
             "simpleai_metadata": parsed_parameters,
         }
+        if ext_lower == ".flac" and (music_score := yue2_music.read_score(file_path)):
+            metadata_fields[yue2_music.ABC_TAG] = json.dumps(music_score, ensure_ascii=False)
         try:
             parsed_json = json.loads(parsed_parameters)
             manifest_raw = parsed_json.get("simpleai_regen_manifest") if isinstance(parsed_json, dict) else None

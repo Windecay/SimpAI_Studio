@@ -211,12 +211,16 @@ html.simpai-audio-surface-active #main_preview_row > :is(.form, .block):has(#stu
 
 .sai-studio-audio-hero-actions {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
+    max-width: 100%;
     gap: 6px;
 }
 
-.sai-audio-action-btn {
+.sai-studio-audio-hero-actions > .sai-audio-action-btn {
+    box-sizing: border-box;
     display: inline-flex;
+    flex: 0 0 auto;
     align-items: center;
     justify-content: center;
     gap: 5px;
@@ -227,6 +231,7 @@ html.simpai-audio-surface-active #main_preview_row > :is(.form, .block):has(#stu
     background: var(--button-secondary-background-fill, rgba(128, 128, 128, 0.14));
     color: var(--body-text-color, inherit);
     font-size: 12px;
+    white-space: nowrap;
     text-decoration: none;
     cursor: pointer;
     transition: background-color 0.15s ease, border-color 0.15s ease;

@@ -1,4 +1,5 @@
 from PIL import Image
+import json
 import logging
 import struct
 import numpy as np
@@ -273,7 +274,7 @@ class SaveVideoWebsocket:
         return time.time()
 
 
-def _encode_audio_waveform_bytes(waveform, sample_rate, fmt, quality="320k"):
+def _encode_audio_waveform_bytes(waveform, sample_rate, fmt, quality="320k", metadata=None):
     import av
     import io
     import torch
@@ -315,6 +316,8 @@ def _encode_audio_waveform_bytes(waveform, sample_rate, fmt, quality="320k"):
     buffer = io.BytesIO()
     container = av.open(buffer, mode="w", format=fmt)
     try:
+        if metadata:
+            container.metadata.update(metadata)
         if fmt == "wav":
             out_stream = container.add_stream("pcm_s16le", rate=target_rate, layout=layout)
             pcm_s16 = np.round(np.clip(interleaved, -1.0, 1.0) * 32767.0).astype(np.int16)
@@ -363,6 +366,8 @@ class SaveAudioWebsocket:
             "optional": {
                 "quality": (["V0", "128k", "192k", "320k"], {"default": "320k"}),
                 "use_mp3": ("BOOLEAN", {"default": False}),
+                "abc_score": ("STRING", {"default": "", "multiline": True}),
+                "abc_mode": (["full", "melody"], {"default": "full"}),
             },
         }
 
@@ -372,11 +377,16 @@ class SaveAudioWebsocket:
     OUTPUT_NODE = True
     CATEGORY = "api/audio"
 
-    def save_audio(self, audio, format="FLAC", quality="320k", use_mp3=False):
+    def save_audio(self, audio, format="FLAC", quality="320k", use_mp3=False, abc_score="", abc_mode="full"):
         if audio is None or "waveform" not in audio:
             raise ValueError("SaveAudioWebsocket: input audio is empty or missing waveform.")
 
         effective_format = "mp3" if bool(use_mp3) else str(format or "FLAC").strip().lower()
+        metadata = None
+        if effective_format == "flac" and abc_score.strip():
+            if len(abc_score) > 65536 or "\0" in abc_score:
+                raise ValueError("The ABC score is too long or contains an invalid character.")
+            metadata = {"simpai_yue2_score": json.dumps({"abc": abc_score, "mode": abc_mode}, ensure_ascii=False)}
         sample_rate = int(audio.get("sample_rate") or 44100)
         waveforms = audio["waveform"]
         if getattr(waveforms, "ndim", 0) == 2:
@@ -392,6 +402,7 @@ class SaveAudioWebsocket:
                 sample_rate=sample_rate,
                 fmt=effective_format,
                 quality=str(quality or "320k"),
+                metadata=metadata,
             )
             result = _finalize_recovery_audio(audio_bytes, effective_format)
             if result is not None:
@@ -401,7 +412,7 @@ class SaveAudioWebsocket:
         return {"ui": {"audio": results}, "result": (audio,)}
 
     @classmethod
-    def IS_CHANGED(s, audio, format="FLAC", quality="320k", use_mp3=False):
+    def IS_CHANGED(s, audio, format="FLAC", quality="320k", use_mp3=False, abc_score="", abc_mode="full"):
         return time.time()
 
 

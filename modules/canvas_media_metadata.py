@@ -458,6 +458,8 @@ def extract_video_metadata(path, max_raw_chars=4000):
 
 
 def extract_audio_metadata(path, max_raw_chars=4000):
+    from modules import yue2_music
+
     if not path or not os.path.exists(path):
         return {}
     try:
@@ -491,6 +493,9 @@ def extract_audio_metadata(path, max_raw_chars=4000):
             result["raw_keys"] = sorted(str(key) for key in tags.keys())[:40]
             if not result.get("raw_text"):
                 result["raw_text"] = _clip_text(simpleai or comment or "", max_raw_chars)
+        music_score = yue2_music.decode_score_tag(lower_tags.get(yue2_music.ABC_TAG))
+        if music_score:
+            result["music_score"] = music_score
         return result
     except Exception:
         return {}

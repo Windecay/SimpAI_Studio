@@ -1,0 +1,56 @@
+{
+  "1": {
+    "class_type": "SceneInput", "_meta": {"title": "SceneInput"},
+    "inputs": {
+      "prompt": "", "additional_prompt": "", "negative_prompt": "",
+      "ip_image": "None", "ip_image1": "None", "ip_image2": "None", "ip_image3": "None",
+      "inpaint_image": "None", "inpaint_mask": "None", "width": 1280, "height": 720,
+      "cfg": 1, "steps": 32, "sampler": "dpm_2", "scheduler": "sgm_uniform", "video_duration": 120,
+      "var_number": 0, "var_number2": 0, "var_number3": 0, "var_number4": 0, "var_number5": 0,
+      "var_number6": 0, "var_number7": 0, "var_number8": 0, "var_number9": 0, "var_number10": 0,
+      "switch_option1": true, "switch_option2": false, "switch_option3": false, "switch_option4": false,
+      "model_type": 1, "model_type2": 1, "clip_type": 1
+    }
+  },
+  "2": {"class_type": "SeedInput", "_meta": {"title": "SeedInput"}, "inputs": {"seed": 0}},
+  "3": {
+    "class_type": "CheckpointLoaderSimple", "_meta": {"title": "YuE2 Checkpoint"},
+    "inputs": {"ckpt_name": "yue2_3b_int8_convrot.safetensors"}
+  },
+  "4": {
+    "class_type": "YuE2GenerateABC", "_meta": {"title": "Plan YuE2 ABC"},
+    "inputs": {
+      "clip": ["3", 1], "style": ["1", 0], "lyrics": ["1", 1], "seed": ["2", 0], "mode": "full",
+      "max_abc_tokens": 8192, "temperature": 0.7, "top_p": 0.9, "top_k": 30,
+      "repetition_penalty": 1.005, "penalty_window": 100
+    }
+  },
+  "5": {"class_type": "PrimitiveString", "inputs": {"value": ""}},
+  "6": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {"switch": ["1", 21], "on_false": ["5", 0], "on_true": ["4", 0]}
+  },
+  "7": {
+    "class_type": "YuE2GenerateMusic", "_meta": {"title": "Render YuE2 Music"},
+    "inputs": {
+      "clip": ["3", 1], "style": ["1", 0], "lyrics": ["1", 1], "abc": ["6", 0], "seed": ["2", 0],
+      "mode": "full", "max_duration": ["1", 32], "temperature": 1, "top_p": 0.95,
+      "top_k": 100, "repetition_penalty": 1.2
+    }
+  },
+  "8": {"class_type": "EmptyYuE2LatentAudio", "inputs": {"seconds": ["7", 1], "batch_size": 1}},
+  "9": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["7", 0]}},
+  "10": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["3", 0], "seed": ["2", 0], "steps": ["1", 9], "cfg": ["1", 8],
+      "sampler_name": ["1", 30], "scheduler": ["1", 31], "positive": ["7", 0], "negative": ["9", 0],
+      "latent_image": ["8", 0], "denoise": 1
+    }
+  },
+  "11": {"class_type": "VAEDecodeAudio", "inputs": {"vae": ["3", 2], "samples": ["10", 0]}},
+  "12": {
+    "class_type": "SaveAudioWebsocket", "_meta": {"title": "Save YuE2 Audio"},
+    "inputs": {"audio": ["11", 0], "format": "FLAC", "abc_score": ["6", 0], "abc_mode": "full"}
+  }
+}

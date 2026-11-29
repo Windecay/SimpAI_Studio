@@ -459,6 +459,7 @@
             const format = String(source.audio_format || source.format || (extMatch ? extMatch[1] : 'audio')).toUpperCase();
             const previewUrl = safeMediaUrl(source.preview_url || buildFilePreviewUrl(path));
             const downloadUrl = safeMediaUrl(source.download_url || previewUrl);
+            const score = source.music_score;
             return {
                 path,
                 name,
@@ -468,6 +469,8 @@
                 size: Number(source.size || 0),
                 duration: Number(source.duration || 0),
                 waveform: Array.isArray(source.waveform) ? source.waveform : [],
+                music_score: score && typeof score.abc === 'string' && score.abc.length <= 65536
+                    && score.abc.trim() && ['full', 'melody'].includes(score.mode) ? score : null,
             };
         }
 
@@ -598,6 +601,7 @@
                 idx: selectedIndex,
                 loop: loopEnabled,
                 lang: isEnglishUi(langState) ? 'en' : 'cn',
+                scoreMode: active.music_score?.mode || '',
                 items: currentItems.map((it) => `${it.path}|${it.duration}|${it.waveform?.length || 0}`),
             });
 
@@ -676,6 +680,7 @@
                 `<a class="sai-audio-action-btn" href="${escapeHtml(active.download_url)}" download="${escapeHtml(active.name)}" title="${escapeHtml(tr('Download audio', '下载音频', langState))}">`,
                 `<i class="fa-solid fa-download fa" aria-hidden="true"></i><span>${escapeHtml(tr('Download', '下载', langState))}</span>`,
                 `</a>`,
+                active.music_score ? `<button type="button" class="sai-audio-action-btn" data-sai-audio-download-score title="${escapeHtml(active.music_score.mode === 'melody' ? tr('Melody-only score', '纯旋律谱', langState) : tr('Melody and chords', '旋律与和弦谱', langState))}"><i class="fa-solid fa-music fa" aria-hidden="true"></i><span>${escapeHtml(tr('Save ABC', '保存 ABC 乐谱', langState))}</span></button>` : '',
                 `</div>`,
                 `</div>`,
                 renderPlayerHtml(active, { variant: 'hero', langState, loop: loopEnabled, preload: 'metadata' }),
@@ -802,6 +807,20 @@
             document.addEventListener('click', (event) => {
                 const host = getHost();
                 if (!host || !host.contains(event.target)) return;
+                if (event.target.closest?.('[data-sai-audio-download-score]')) {
+                    const track = currentItems[selectedIndex];
+                    if (!track?.music_score) return;
+                    const url = root.URL.createObjectURL(new Blob([track.music_score.abc], { type: 'text/plain;charset=utf-8' }));
+                    const link = document.createElement('a');
+                    const name = track.name.replace(/\.[^.]+$/, '');
+                    link.href = url;
+                    link.download = `${name}${track.music_score.mode === 'melody' ? '.melody' : ''}.abc`;
+                    document.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                    root.setTimeout(() => root.URL.revokeObjectURL(url), 1000);
+                    return;
+                }
                 const loopBtn = event.target.closest?.('[data-sai-audio-loop]');
                 if (loopBtn) {
                     event.preventDefault();

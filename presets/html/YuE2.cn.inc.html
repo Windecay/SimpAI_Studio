@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>YuE2 歌曲生成</title>
+  <style>
+    body { margin: 0; font: 12px/1.6 sans-serif; color: #1f2937; overflow-wrap: anywhere; }
+    h3, p { margin: 0 0 6px; }
+  </style>
+</head>
+<body>
+<section>
+  <h3>YuE2 歌曲生成</h3>
+  <p>主提示词描述曲风、人声和配器，歌词写在单独的歌词框。时长设置是上限，歌曲可以提前结束。</p>
+  <p>原创歌曲默认生成可复用的乐谱，试听时可选择「保存 ABC 乐谱」。需要换编曲时，选择「按谱重编」，粘贴乐谱并修改曲风；纯旋律谱请开启「ABC 是纯旋律谱」。</p>
+  <p>YuE2 权重采用 CC BY-NC 4.0（署名、非商业性使用）许可。</p>
+</section>
+<script>
+  const stage = Object.fromEntries(new URLSearchParams(location.search));
+  if (stage.__theme === 'dark') document.body.style.color = '#d7dce3';
+</script>
+</body>
+</html>

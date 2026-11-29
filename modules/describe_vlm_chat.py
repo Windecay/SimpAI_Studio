@@ -121,6 +121,7 @@ VIDEO_GENERATION_TASKS = {
 }
 AUDIO_GENERATION_TASKS = {
     "text_to_music",
+    "audio_to_music",
     "text_to_audio",
 }
 GENERATION_TASKS = IMAGE_GENERATION_TASKS | VIDEO_GENERATION_TASKS | AUDIO_GENERATION_TASKS
@@ -130,7 +131,7 @@ IMAGE_INPUT_GENERATION_TASKS = (IMAGE_GENERATION_TASKS - {"text_to_image"}) | {
     "multi_image_to_video",
     "image_audio_to_video",
 }
-AUDIO_INPUT_GENERATION_TASKS = {"audio_to_video", "image_audio_to_video", "video_audio_to_video", "video_edit"}
+AUDIO_INPUT_GENERATION_TASKS = {"audio_to_music", "audio_to_video", "image_audio_to_video", "video_audio_to_video", "video_edit"}
 VIDEO_INPUT_GENERATION_TASKS = {"video_audio_to_video", "video_edit", "video_upscale"}
 MULTI_IMAGE_GENERATION_TASKS = {
     "multi_image_edit",
@@ -193,6 +194,8 @@ GENERATION_TASK_ALIASES = {
     "text2music": "text_to_music",
     "generate_music": "text_to_music",
     "music_generation": "text_to_music",
+    "a2m": "audio_to_music",
+    "music_cover": "audio_to_music",
     "t2a": "text_to_audio",
     "text2audio": "text_to_audio",
 }
@@ -1262,7 +1265,7 @@ def _generation_task_media_requirements(task, capability=None):
         requirements["video"] = max(1, declared_minimums["video"])
     if normalized_task in AUDIO_INPUT_GENERATION_TASKS:
         requirements["audio"] = max(
-            1 if normalized_task in {"audio_to_video", "image_audio_to_video"} else 0,
+            1 if normalized_task in {"audio_to_music", "audio_to_video", "image_audio_to_video"} else 0,
             declared_minimums["audio"],
         )
     return requirements
@@ -1274,7 +1277,7 @@ def _generation_task_allowed_media_types(task):
         return set()
     if normalized_task in IMAGE_GENERATION_TASKS or normalized_task in {"image_to_video", "multi_image_to_video"}:
         return {"image"}
-    if normalized_task == "audio_to_video":
+    if normalized_task in {"audio_to_music", "audio_to_video"}:
         return {"audio"}
     if normalized_task == "image_audio_to_video":
         return {"image", "audio"}
@@ -5214,9 +5217,13 @@ def _infer_music_generation_task(text, media_refs=None, available_media_refs=Non
     if not source:
         return ""
     counts = _generation_media_counts(media_refs if isinstance(media_refs, list) else [], available_media_refs)
-    if any(counts.values()):
-        return ""
     if re.search(r"视频|短片|动画|画面|插画|海报|照片|朗读|配音|播报|\b(?:video|mv|image|photo|picture|illustration|tts|speech|voiceover)\b", source, re.I):
+        return ""
+    if not (counts["image"] or counts["video"]) and re.search(
+        r"翻唱|\b(?:cover (?:this|the|that) (?:song|track)|(?:make|generate|record) (?:a )?cover (?:of|from))\b", source, re.I
+    ):
+        return "audio_to_music"
+    if any(counts.values()):
         return ""
     if re.search(
         r"(?:写|作|编|谱|生成|创作|制作|来)(?:一首|一段|条|曲)?.{0,10}(?:歌|歌曲|音乐|纯音乐|配乐|旋律|曲子)|"
@@ -5380,6 +5387,7 @@ GENERATION_PRESET_PRIORITIES = {
     "image_depth_estimation": ("Depthstatue", "OneKeyKontext"),
     "image_expression_transfer": ("LivePortrait Exp", "Qwen2.1-Edit"),
     "text_to_music": ("MiniMax-Music3",),
+    "audio_to_music": ("YuE2(Cover)",),
 }
 
 

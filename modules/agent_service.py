@@ -696,13 +696,18 @@ class AgentService:
                                "group": "generation", "interactive": not field.get("readOnly", False)})
         method = info.get("task_method") or entry.get("task_method") or ""
         from modules import describe_vlm_chat as chat
+        from modules import yue2_music
+        parameter_schema = {"type": "object", "properties": properties, "additionalProperties": False}
+        if yue2_music.method_key(method) == yue2_music.REARRANGE and "scene_additional_prompt_2" in properties:
+            properties["scene_additional_prompt_2"].update(minLength=1, maxLength=yue2_music.MAX_ABC_LENGTH)
+            parameter_schema["required"] = ["scene_additional_prompt_2"]
         qwen21 = chat._task_method_key(method) in chat._QWEN21_EDIT_METHODS
         spec = {**self._summary(entry), "theme": theme, "task_method": method,
                 "inputs": {key: copy.deepcopy(value) for key, value in capability.items() if key not in {"supported_tasks", "output_type", "prompt_mode"}},
                 "mask": "required" if "mask" in capability.get("interaction_requirements", []) else "unavailable" if schema.get("disable_canvas_mask", True) else "optional",
                 "prompt_reference_format": "none" if promptless else "<imageN>" if qwen21 else "<Picture N>" if "minimax_h3" in method or "p_h3_image" in method else "natural_language",
                 "parameters": parameters,
-                "parameter_schema": {"type": "object", "properties": properties, "additionalProperties": False},
+                "parameter_schema": parameter_schema,
                 "generation_defaults": {
                     **copy.deepcopy(entry.get("generation_config") or {}),
                     **{key: copy.deepcopy(defaults[key]) for key in (
@@ -1370,6 +1375,17 @@ class AgentService:
             from modules.agent_api_contract import ParameterProfileQuery
             plan["status"] = "needs_parameter_profile"
             plan["parameter_profile_options"] = self.parameter_profiles(ParameterProfileQuery(preset_id=entry["name"]), context)
+        else:
+            from modules import yue2_music
+            from modules.localization import localized_text
+
+            if yue2_music.method_key(spec["task_method"]) == yue2_music.REARRANGE:
+                score_error = yue2_music.abc_input_error(node["params"].get("scene_additional_prompt_2"))
+                if score_error == yue2_music.ABC_INVALID:
+                    raise AgentAPIError("invalid_parameter", localized_text(context.state, score_error), 422)
+                if score_error:
+                    plan["status"] = "needs_parameters"
+                    plan["required_parameters"] = ["scene_additional_prompt_2"]
         if (entry.get("media_capability") or {}).get("prompt_mode") == "none":
             node["params"].update(prompt="", negative_prompt="")
             node["params"].pop("pe_applied_prompt", None)

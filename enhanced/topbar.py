@@ -19,6 +19,7 @@ from ui.generation_performance import is_mobile_user_agent
 import modules.regen_manifest as regen_manifest
 import modules.sdxl_styles
 import modules.constants as constants
+from modules import yue2_music
 from modules.access_mode import get_access_mode, is_local_mode, state_has_full_local_access
 from modules.identity_session import resolve_session, session_cookie_days, update_identity_session
 import modules.meta_parser as meta_parser
@@ -325,6 +326,8 @@ PRESET_STORE_ORDER = [
     "P-H3-Image",
     "MiniMax-H3(Pose)",
     "MiniMax-Music3",
+    "YuE2",
+    "YuE2(Cover)",
     "Bernini-ImageEdit",
     "Bernini-MultiI2V",
     "Bernini-VideoEdit",
@@ -1650,9 +1653,10 @@ def _build_canvas_scene_schema(scene_frontend, _include_theme_params=True):
             "interactive": "scene_additional_prompt" not in disinteractive,
         })
     if "scene_additional_prompt_2" not in disvisible:
+        legacy_label = _canvas_scene_value(scene_frontend, "additional_prompt_2_title", default_theme, "Prompt 2")
         params.append({
             "key": "scene_additional_prompt_2",
-            "label": str(_canvas_scene_value(scene_frontend, "additional_prompt_2_title", default_theme, "Prompt 2")),
+            "label": str(_canvas_scene_value(scene_frontend, "additional_prompt_title_2", default_theme, legacy_label)),
             "type": "textarea",
             "default": _canvas_scene_value(scene_frontend, "additional_prompt_2", default_theme, ""),
             "visible": True,
@@ -2299,7 +2303,10 @@ def _refresh_scene_prompt_for_current_theme(prompt, state, scene_theme, addition
     scene_frontend = state["scene_frontend"]
     resolved_theme = _resolve_scene_generation_theme(state, scene_frontend, scene_theme)
     current_template = _scene_value_by_theme(scene_frontend, resolved_theme, "prompt", "")
-    combined_additional_prompt = f"{additional_prompt or ''}{additional_prompt_2 or ''}"
+    method = yue2_music.method_key(meta_parser.get_scene_task_method(scene_frontend, resolved_theme))
+    combined_additional_prompt = str(additional_prompt or "")
+    if method not in yue2_music.METHODS:
+        combined_additional_prompt += str(additional_prompt_2 or "")
     current_prompt = _format_scene_prompt_template(current_template, combined_additional_prompt).strip()
     existing_prompt = str(prompt or "").strip()
     if not current_prompt or not existing_prompt:
@@ -2340,7 +2347,9 @@ def avoid_empty_prompt_for_scene(prompt, state, canvas_image, input_image1, scen
         canvas_img = meta_parser.extract_scene_image(canvas_image) if canvas_visible else None
         input_img = meta_parser.extract_scene_image(input_image1)
         use_img = canvas_img if canvas_img is not None else input_img
-        describe_prompt, img_is_ok = get_scene_prompt(state, use_img, scene_theme, f'{additional_prompt}{additional_prompt_2}')
+        method = yue2_music.method_key(meta_parser.get_scene_task_method(state["scene_frontend"], scene_theme))
+        text = str(additional_prompt or "") if method in yue2_music.METHODS else f'{additional_prompt}{additional_prompt_2}'
+        describe_prompt, img_is_ok = get_scene_prompt(state, use_img, scene_theme, text)
     return skip_update() if describe_prompt is None else describe_prompt
 
 
@@ -2863,7 +2872,15 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
             if message:
                 raise gr.Error(meta_parser.localized_ui_text(state_params, message))
 
-        scene_additional_prompt = f'{scene_additional_prompt}{scene_additional_prompt_2}'
+        yue2_method = yue2_music.method_key(meta_parser.get_scene_task_method(scene_frontend, scene_theme))
+        if yue2_method in yue2_music.METHODS:
+            scene_additional_prompt = str(scene_additional_prompt or "")
+            if yue2_method == yue2_music.REARRANGE:
+                score_error = yue2_music.abc_input_error(scene_additional_prompt_2)
+                if score_error:
+                    raise gr.Error(meta_parser.localized_ui_text(state_params, score_error))
+        else:
+            scene_additional_prompt = f'{scene_additional_prompt}{scene_additional_prompt_2}'
         if util.is_chinese(scene_additional_prompt) and not scene_frontend['task_method'][scene_theme].lower().endswith('_cn'):
             scene_additional_prompt = vlm.translate(scene_additional_prompt, 'Slim Model')
         resolution_profile = resolution_preprocess.get_resolution_profile(state_params, scene_theme)
@@ -3186,6 +3203,8 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
                 and bool(scene_switch_option1_effective)
             )
         )
+        if yue2_method == yue2_music.COVER and not scene_audio_ready:
+            raise gr.Error(meta_parser.localized_ui_text(state_params, yue2_music.AUDIO_REQUIRED))
         if scene_audio_required and not scene_audio_ready and not scene_director_audio_status.get("managed"):
             lang = str(state_params.get("__lang") or "").lower()
             if lang.startswith("zh") or lang.startswith("cn"):
@@ -3261,6 +3280,8 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
             scene_image_number=scene_image_number,
             scene_steps=None,
             ))
+        if yue2_method == yue2_music.REARRANGE:
+            backend_params["scene_additional_prompt_2"] = scene_additional_prompt_2
         for key, value in (("audio", scene_audio), ("audio2", scene_audio2), ("audio3", scene_audio3)):
             if value:
                 backend_params[key] = value

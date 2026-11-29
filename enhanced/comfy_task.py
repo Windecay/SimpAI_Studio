@@ -1,5 +1,7 @@
 import modules.config as config
+from modules import yue2_music
 from modules.comfy_progress_profile import build_progress_profile
+from modules.localization import localized_text
 from modules.comfy_progress_filter import (
     install_advanced_sampler_known_total_progress_filter,
     install_aio_enhance_uov_progress_filter,
@@ -101,6 +103,24 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
     if progress_profile is not None:
         total_steps = progress_profile.total_steps
     task_method_l = (task_method or "").lower()
+    yue2_method = yue2_music.method_key(task_method_l)
+    if yue2_method == yue2_music.REARRANGE:
+        score = default_params.get("scene_additional_prompt_2")
+        score_error = yue2_music.abc_input_error(score)
+        if score_error:
+            raise ValueError(localized_text(default_params, score_error))
+        default_params["yue2_abc_score"] = score
+    if yue2_method == yue2_music.COVER:
+        audio = default_params.get("audio")
+        if isinstance(audio, dict):
+            audio = audio.get("path") or audio.get("name")
+        audio = audio.strip() if isinstance(audio, str) else ""
+        if not audio or audio.lower() == "none":
+            raise ValueError(localized_text(default_params, yue2_music.AUDIO_REQUIRED))
+        default_params["audio"] = audio
+    if yue2_method in (yue2_music.ORIGINAL, yue2_music.REARRANGE):
+        melody_only = str(default_params.get("switch_option2", False)).strip().lower() in ("true", "1")
+        default_params["yue2_score_mode"] = "melody" if melody_only else "full"
     if task_method_l == "scene_idol" and default_params.get("var_number7") in (None, 0):
         # Older inputs may carry the hidden control's zero. Use the workflow default.
         default_params.pop("var_number7", None)
@@ -146,6 +166,17 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
         else:
             default_params.pop("i2i_clip_type", None)
     comfy_params = ComfyTaskParams(default_params, user_did)
+    if yue2_method in yue2_music.METHODS:
+        comfy_params.update_mapping_rule("base_model", "CheckpointLoaderSimple:YuE2 Checkpoint:ckpt_name")
+        if yue2_method == yue2_music.COVER:
+            comfy_params.update_mapping_rule("audio", "LoadAudio:YuE2 Reference Audio:audio")
+        else:
+            comfy_params.update_mapping_rule("yue2_score_mode", "YuE2GenerateMusic:Render YuE2 Music:mode")
+            comfy_params.update_mapping_rule("yue2_score_mode", "SaveAudioWebsocket:Save YuE2 Audio:abc_mode")
+            if yue2_method == yue2_music.ORIGINAL:
+                comfy_params.update_mapping_rule("yue2_score_mode", "YuE2GenerateABC:Plan YuE2 ABC:mode")
+            else:
+                comfy_params.update_mapping_rule("yue2_abc_score", "PrimitiveStringMultiline:YuE2 ABC Input:value")
     if task_method_l in ("scene_relayvsr_x2", "scene_relayvsr_x4"):
         comfy_params.update_mapping_rule("video", "LoadVideo:RelayVSR Source:file")
     if task_method_l in ("scene_kandinsky_image_x2", "scene_kandinsky_image_x4"):

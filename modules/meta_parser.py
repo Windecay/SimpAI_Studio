@@ -56,6 +56,8 @@ def resolve_engine_class_display(template_engine, task_method):
             return 'H3'
         if normalized_method.removeprefix('scene_').startswith('music3'):
             return 'Music3'
+        if normalized_method.removeprefix('scene_').startswith('yue2_'):
+            return 'YuE2'
         return {
             'sd15_aio': 'SD15',
             'il_v_pre_aio': 'Illustrious',
@@ -79,23 +81,15 @@ get_layout_setting_choices_visible_inter = lambda l,v,x,y,z:dropdown_update(choi
 get_layout_empty_visible_inter_text = lambda x,y,z: gr_update(visible=x not in y, interactive=x not in z) if x not in z else gr_update(value='', visible=x not in y, interactive=x not in z)
 get_layout_empty_visible_inter_image = lambda x,y,z: gr_update(visible=x not in y, interactive=x not in z) if x not in z else gr_update(value=None, visible=x not in y, interactive=x not in z)
 get_layout_update_label_visible_inter = lambda t,v,x,y,z:gr_update(label=t, value='' if v is None else v, visible=x not in y, interactive=x not in z) if t else gr_update(value='' if v is None else v, visible=x not in y, interactive=x not in z)
-get_layout_update_label_inter = lambda t,v,x,z:gr_update(label=t, value='' if v is None else v, interactive=x not in z) if t else gr_update(value='' if v is None else v, interactive=x not in z)
 
 
 def _scene_additional_prompt_update(state, scenes, theme, title, value, control_name, inter):
     scenes = scenes if isinstance(scenes, dict) else {}
     scene_state = {"scene_frontend": scenes}
-    lines_raw = modules.flags.get_value_by_scene_theme(
-        scene_state,
-        theme,
-        "additional_prompt_lines",
-        scenes.get("additional_prompt_lines", 1),
-    )
+    field = control_name.removeprefix("scene_")
+    lines_raw = modules.flags.get_value_by_scene_theme(scene_state, theme, f"{field}_lines", 1)
     max_lines_raw = modules.flags.get_value_by_scene_theme(
-        scene_state,
-        theme,
-        "additional_prompt_max_lines",
-        scenes.get("additional_prompt_max_lines", lines_raw),
+        scene_state, theme, f"{field}_max_lines", lines_raw,
     )
     try:
         lines = max(1, int(lines_raw))
@@ -105,7 +99,7 @@ def _scene_additional_prompt_update(state, scenes, theme, title, value, control_
         max_lines = max(lines, int(max_lines_raw))
     except Exception:
         max_lines = lines
-    placeholder = scene_localized_text(state, scenes, "additional_prompt_placeholder", "", theme=theme)
+    placeholder = scene_localized_text(state, scenes, f"{field}_placeholder", "", theme=theme)
     kwargs = {
         "value": "" if value is None else value,
         "interactive": control_name not in inter,
@@ -767,7 +761,15 @@ def switch_scene_theme(state, image_number, canvas_image, input_image1, addition
     ))
     title_2 = scene_localized_text(state, scenes, 'additional_prompt_title_2', '')
     additional_prompt_2_default = modules.flags.get_value_by_scene_theme(state, theme, 'additional_prompt_2', '')
-    results.append(get_layout_update_label_inter(title_2, additional_prompt_2 if ready_to_gen and switch_flag else additional_prompt_2_default, 'scene_additional_prompt_2', inter))
+    results.append(_scene_additional_prompt_update(
+        state,
+        scenes,
+        theme,
+        title_2,
+        additional_prompt_2 if ready_to_gen and switch_flag else additional_prompt_2_default,
+        'scene_additional_prompt_2',
+        inter,
+    ))
 
     video_duration_title = scene_localized_text(state, scenes, 'video_duration_title', 'Video Duration(s)')
     video_duration_min = scenes.get('video_duration_min', 0.1)
@@ -1336,7 +1338,15 @@ def switch_layout_template(presetdata: dict | str, state_params, preset_url='', 
         ))
 
         title_2 = scene_localized_text(state_params, scenes, 'additional_prompt_title_2', '')
-        results.append(get_layout_update_label_inter(title_2, modules.flags.get_value_by_scene_theme(state_params, theme_default, 'additional_prompt_2', ''), 'scene_additional_prompt_2', inter))
+        results.append(_scene_additional_prompt_update(
+            state_params,
+            scenes,
+            theme_default,
+            title_2,
+            modules.flags.get_value_by_scene_theme(state_params, theme_default, 'additional_prompt_2', ''),
+            'scene_additional_prompt_2',
+            inter,
+        ))
 
         video_duration_title = scene_localized_text(state_params, scenes, 'video_duration_title', 'Video Duration(s)')
         video_duration_min = scenes.get('video_duration_min', 0.1)

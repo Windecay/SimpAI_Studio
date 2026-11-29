@@ -8,6 +8,8 @@ def prompt_target_key(backend_engine, task_method, target_text):
         return "ph3_image"
     if re.search(r"minimax[ ._-]*music|music3_song", haystack):
         return "minimax_music3"
+    if re.search(r"(?<![a-z0-9])yue2(?![a-z0-9])", haystack):
+        return "yue2_music"
     if "minimax" in haystack and "h3" in haystack:
         return "minimax_h3"
     if re.search(r"moss[ ._-]?(?:(?:image[ ._-]?)?edit[ ._-]?charref|(?:character[ ._-]?)?reference)", haystack):
@@ -46,4 +48,6 @@ def prompt_skill_docs_for_target(key):
         return {"default": {"en": ["moss_image_prompting_en.md"], "cn": ["moss_image_prompting_cn.md"]}}
     if key == "minimax_music3":
         return {"default": ["minimax-music3-caption-skill"]}
+    if key == "yue2_music":
+        return {"default": ["yue2-music-skill"]}
     return {}

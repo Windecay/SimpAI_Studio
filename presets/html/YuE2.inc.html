@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>YuE2 Song Generation</title>
+  <style>
+    body { margin: 0; font: 12px/1.6 sans-serif; color: #1f2937; overflow-wrap: anywhere; }
+    h3, p { margin: 0 0 6px; }
+  </style>
+</head>
+<body>
+<section>
+  <h3>YuE2 Song Generation</h3>
+  <p>Describe the style, voice and instrumentation in the main prompt. Put the words to sing in the Lyrics field. The duration is an upper limit.</p>
+  <p>Original Song plans a reusable score by default. Select Save ABC next to a finished track. To make a new arrangement, choose Rearrange from ABC, paste the notation and edit the musical direction. Enable ABC Score Is Melody Only if the pasted score contains only the melody.</p>
+  <p>The YuE2 weights are licensed under CC BY-NC 4.0.</p>
+</section>
+<script>
+  const stage = Object.fromEntries(new URLSearchParams(location.search));
+  if (stage.__theme === 'dark') document.body.style.color = '#d7dce3';
+</script>
+</body>
+</html>

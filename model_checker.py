@@ -4416,6 +4416,27 @@ packages = {'base_package': {'id': 1,
      'info_links': ['https://modelscope.cn/models/windecay/SimpAI_dev/tree/master/SimpleModels', 'https://modelscope.cn/models/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers', 'https://huggingface.co/PedroMarinhoDev/Kandinsky-SR-ComfyUI'],
      'preset_sample': [],
  },
+ 'yue2_music_package': {
+     'id': 59,
+     'name': '[59]YuE2音乐生成预置包',
+     'note': '原创歌曲与按ABC谱重编；默认使用魔搭INT8权重',
+     'files': [
+         'checkpoints,yue2_3b_int8_convrot.safetensors,3960938800,96fe199377309001ed8cd26a944baeee8cc31a20ba7c36d1d3c0a7e1f4149db6,https://modelscope.cn/models/Comfy-Org/YuE2/resolve/8ccf24f3722edf5bffa0ef00fba4616c396fcb21/checkpoints/yue2_3b_int8_convrot.safetensors,https://huggingface.co/Comfy-Org/YuE2/resolve/8e6fcf0f23252ed188b634bd50d44f4b01fba890/checkpoints/yue2_3b_int8_convrot.safetensors',
+     ],
+     'info_links': ['https://modelscope.cn/models/Comfy-Org/YuE2', 'https://huggingface.co/Comfy-Org/YuE2'],
+     'preset_sample': [],
+ },
+ 'yue2_cover_package': {
+     'id': 60,
+     'name': '[60]YuE2参考音频翻唱预置包',
+     'note': '共用YuE2主模型，另需SheetSage2把参考音频转成旋律谱',
+     'files': [
+         'checkpoints,yue2_3b_int8_convrot.safetensors,3960938800,96fe199377309001ed8cd26a944baeee8cc31a20ba7c36d1d3c0a7e1f4149db6,https://modelscope.cn/models/Comfy-Org/YuE2/resolve/8ccf24f3722edf5bffa0ef00fba4616c396fcb21/checkpoints/yue2_3b_int8_convrot.safetensors,https://huggingface.co/Comfy-Org/YuE2/resolve/8e6fcf0f23252ed188b634bd50d44f4b01fba890/checkpoints/yue2_3b_int8_convrot.safetensors',
+         'audio_encoders,sheetsage2_bf16.safetensors,1386868122,5fd960ce3df281e3f3a889d174584d88f96247711480cf96377b12d7e8b6adc5,https://modelscope.cn/models/Comfy-Org/YuE2/resolve/8ccf24f3722edf5bffa0ef00fba4616c396fcb21/audio_encoders/sheetsage2_bf16.safetensors,https://huggingface.co/Comfy-Org/YuE2/resolve/a45d8b161c14c6cab4a373ded84a0f14dafbc6d1/audio_encoders/sheetsage2_bf16.safetensors',
+     ],
+     'info_links': ['https://modelscope.cn/models/Comfy-Org/YuE2', 'https://huggingface.co/Comfy-Org/YuE2'],
+     'preset_sample': [],
+ },
 }
 MANUAL_DOWNLOAD_MAP = {
 }

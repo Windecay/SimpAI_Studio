@@ -20,7 +20,7 @@
       "key": "kandinsky_sr",
       "title": {"en": "Kandinsky Upscale", "cn": "Kandinsky 放大"},
       "priority": 965,
-      "keywords": ["kandinsky", "kandinsky-imagesr", "kandinsky-videosr", "kandinsky image upscale", "kandinsky video upscale", "kandinsky 图像放大", "kandinsky 视频放大"],
+      "keywords": ["kandinsky", "kandinsky-imagesr", "kandinsky-videosr", "kandinsky image upscale", "kandinsky video upscale", "kandinsky图像放大", "kandinsky视频放大"],
       "sections": ["Kandinsky Image Upscale", "Kandinsky Video Upscale"]
     },
     {

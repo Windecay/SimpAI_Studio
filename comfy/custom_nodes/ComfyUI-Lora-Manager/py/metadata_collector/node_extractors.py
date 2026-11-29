@@ -558,10 +558,10 @@ class BaseSamplerExtractor(NodeMetadataExtractor):
         # Extract latent image dimensions if available
         if "latent_image" in inputs and inputs["latent_image"] is not None:
             latent = inputs["latent_image"]
-            if isinstance(latent, dict) and "samples" in latent:
+            if isinstance(latent, dict) and latent.get("type") != "audio" and "samples" in latent:
                 # Extract dimensions from latent tensor
                 samples = latent["samples"]
-                if hasattr(samples, "shape") and len(samples.shape) >= 3:
+                if hasattr(samples, "shape") and len(samples.shape) >= 4:
                     # Correct shape interpretation: [batch_size, channels, height/8, width/8]
                     # Multiply by 8 to get actual pixel dimensions
                     height = int(samples.shape[2] * 8)
