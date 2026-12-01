@@ -7343,6 +7343,7 @@ function beginGalleryMediaSwitchRequest(mode, lockMs) {
 window.beginGalleryMediaSwitchRequest = beginGalleryMediaSwitchRequest;
 
 function isGalleryMediaSwitchModeCurrent(mode) {
+    if (shouldIgnoreClosedGalleryBrowserResponse()) return false;
     const normalizedMode = (mode === "video" || mode === "audio") ? mode : "image";
     const request = window.__simpleaiGalleryMediaSwitchRequest;
     return !request || !request.mode || request.mode === normalizedMode;
@@ -8207,6 +8208,12 @@ function isFinishedGalleryBrowserClosedForSurfaceRefresh() {
 function isFinishedGalleryBrowserOpenOrLoading() {
     const catalogRoot = getFinishedGalleryBrowserElement("finished_images_catalog") || document.getElementById("finished_images_catalog");
     return !!(catalogRoot && isSimpleAIPresetCatalogOpen(catalogRoot));
+}
+
+function shouldIgnoreClosedGalleryBrowserResponse() {
+    // A closed history browser cannot take over the player for a new result.
+    return window.SimpAIStudioAudioSurface?.getMode?.() === "post_generation"
+        && !isFinishedGalleryBrowserOpenOrLoading();
 }
 
 function restoreFinishedGalleryBrowserCatalogOpenAfterLoad(requestId, reason) {
@@ -9928,6 +9935,7 @@ function markFinishedGalleryBrowserLoading() {
 }
 
 function syncFinishedGalleryBrowserAfterLoad(stateJson) {
+    if (shouldIgnoreClosedGalleryBrowserResponse()) return false;
     const data = parseFinishedGalleryBrowserState(stateJson);
     if (data && data.stale) {
         if (Number(data.request_id || 0) !== Number(finishedGalleryBrowserState.activeRequestId || 0)) return false;
@@ -10101,6 +10109,7 @@ function syncFinishedGalleryBrowserAfterLoad(stateJson) {
 }
 
 function syncFinishedGalleryBrowserAfterMediaSwitch(browserStateJson, stat, mode, state, reason) {
+    if (shouldIgnoreClosedGalleryBrowserResponse()) return false;
     if (arguments.length < 5) {
         reason = state;
         state = mode;
@@ -10526,7 +10535,8 @@ window.onFinishedGalleryCatalogExpand = onFinishedGalleryCatalogExpand;
 function onFinishedGalleryCatalogCollapse() {
     cancelFinishedGalleryCatalogOpenRequest();
     cancelFinishedGalleryBrowserPendingRequest("catalog_collapse");
-    if (document.documentElement.classList.contains("simpai-main-gallery-browser-closed")
+    if (window.SimpAIStudioAudioSurface?.getMode?.() === "post_generation"
+        || document.documentElement.classList.contains("simpai-main-gallery-browser-closed")
         || isSimpleAIPresetGallerySuppressed()) return true;
     closeSimpleAICatalogLinkedGallery("catalog_collapse", {
         resetBrowserState: false,

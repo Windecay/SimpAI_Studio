@@ -370,7 +370,7 @@ def f32_pcm(wav: torch.Tensor) -> torch.Tensor:
     raise ValueError(f"Unsupported wav dtype: {wav.dtype}")
 
 def load(filepath: str) -> tuple[torch.Tensor, int]:
-    with av.open(filepath) as af:
+    with av.open(filepath, metadata_errors="replace") as af:
         if not af.streams.audio:
             raise ValueError("No audio stream found in the file.")
 
