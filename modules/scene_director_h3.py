@@ -17,10 +17,12 @@ MODES = ("text", "first_frame", "first_last", "reference", "continue", "avatar",
 DRIVER_MODES = ("avatar", "motion")
 VIDEO_PRESETS = {
     f"MiniMax-H3({name})"
-    for name in ("T2V", "I2V", "R2V", "R2C", "Avatar", "Motion", "Transition")
+    for name in (
+        "T2V", "I2V", "R2V", "R2C", "Avatar", "Motion", "Transition",
+        "Edit", "Swap", "Swap-SAM3", "Region", "Upscale", "Loop",
+    )
 }
-EXCLUDED_PRESETS = {f"MiniMax-H3({name})" for name in
-                    ("Edit", "Swap", "Swap-SAM3", "Region", "Upscale", "R2I", "Pose")}
+EXCLUDED_PRESETS = {f"MiniMax-H3({name})" for name in ("R2I", "Pose")}
 ROUTES = {
     "text": ("T2V", "minimax_h3_t2va"),
     "first_frame": ("I2V", "minimax_h3_frame_anchor"),

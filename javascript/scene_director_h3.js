@@ -26,17 +26,21 @@
     let viewedVersions = {};
     let observedResultValue = "";
     const params = () => root.simpleaiTopbarSystemParams || {};
+    const stage = () => root.stage && typeof root.stage === "object" && root.stage.__lang
+        ? root.stage
+        : params();
     function text(en, cn) {
-        const lang = String(params().__lang || "zh").toLowerCase();
-        return lang.startsWith("en") ? en : cn;
+        const lang = String(stage().__lang || "cn").toLowerCase();
+        if (lang.startsWith("en")) return en;
+        return root.localization?.[en] || cn || en;
     }
     function isFamily(state = params()) {
         const preset = String(state.__preset || state.preset || state.preset_name || "").replace(/\.json$/, "");
         const engine = state.engine_type || (state.default_engine || {}).engine_type;
-        return /^MiniMax-H3\((T2V|I2V|R2V|R2C|Avatar|Motion|Transition)\)$/.test(preset) && engine !== "image";
+        return /^MiniMax-H3\((T2V|I2V|R2V|R2C|Avatar|Motion|Transition|Edit|Swap|Swap-SAM3|Region|Upscale|Loop)\)$/.test(preset) && engine !== "image";
     }
     function capability(state = params()) {
-        if (/^MiniMax-H3\((Edit|Swap|Swap-SAM3|Region|Upscale|R2I|Pose)\)(\.json)?$/.test(String(state.__preset || state.preset || state.preset_name || ""))) {
+        if (/^MiniMax-H3\((R2I|Pose)\)(\.json)?$/.test(String(state.__preset || state.preset || state.preset_name || ""))) {
             return { director_supported: false, source: "h3_excluded" };
         }
         if (!isFamily(state)) return null;

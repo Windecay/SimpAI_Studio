@@ -22,7 +22,7 @@
       "theme": ["MiniMax H3 Auto Face Swap"],
       "theme_title": "MiniMax H3 Auto Face Swap Tools",
       "director_capability": {
-        "director_supported": false,
+        "director_supported": true,
         "image_policy": "required",
         "audio_policy": "forbidden",
         "video_policy": "required",

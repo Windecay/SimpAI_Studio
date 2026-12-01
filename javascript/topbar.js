@@ -3164,6 +3164,11 @@ async function set_language(newLocale) {
         window.localization = newTranslations;
     }
 
+    const stage = window.stage && typeof window.stage === "object"
+        ? window.stage
+        : (window.stage = {});
+    stage.__lang = newLocale;
+
     if (!topbarLocalizationHookInstalled) {
         topbarLocalizationHookInstalled = true;
         onUiUpdate(function(m) {

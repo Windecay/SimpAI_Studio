@@ -14,7 +14,7 @@
       "theme": ["MiniMax H3 SAM3 Face Swap"],
       "theme_title": "MiniMax H3 SAM3 Face Swap Tools",
       "director_capability": {
-        "director_supported": false, "image_policy": "required", "audio_policy": "forbidden",
+        "director_supported": true, "image_policy": "required", "audio_policy": "forbidden",
         "video_policy": "forbidden", "max_images": 9, "max_audios": 0, "max_videos": 0,
         "min_images": 1, "image_modes": ["reference_set"], "video_modes": [],
         "duration_strategy": "video_min", "audio_output": "source_audio", "mixed_segments": false

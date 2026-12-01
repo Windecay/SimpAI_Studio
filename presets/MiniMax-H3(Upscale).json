@@ -39,7 +39,7 @@
         "min_images": 0,
         "image_modes": ["none"],
         "video_modes": ["explicit"],
-        "director_supported": false,
+        "director_supported": true,
         "duration_strategy": "video_min",
         "audio_output": "source_audio",
         "mixed_segments": false

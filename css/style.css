@@ -13937,7 +13937,7 @@ html.simpai-scene-director-mode-enabled #scene_director_accordion.block > button
 #scene_director_accordion.block > div:not(.wrap) > .column,
 #scene_director_accordion.block > div:not(.wrap) > .form {
     display: grid !important;
-    grid-template-columns: max-content minmax(360px, 500px) !important;
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 500px) !important;
     grid-template-areas:
         "toolbar toolbar"
         "media side"
@@ -15165,7 +15165,7 @@ html.simpai-scene-director-mode-enabled #scene_director_accordion.block > button
 @media (max-width: 1520px) and (min-width: 1061px) {
     #scene_director_accordion.block > div:not(.wrap) > .column,
     #scene_director_accordion.block > div:not(.wrap) > .form {
-        grid-template-columns: max-content minmax(340px, 420px) !important;
+        grid-template-columns: minmax(0, 1fr) minmax(340px, 420px) !important;
     }
 }
 

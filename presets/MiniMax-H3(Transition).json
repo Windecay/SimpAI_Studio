@@ -24,7 +24,7 @@
       },
       "video_source_slots": ["scene_video", "scene_reference_video"],
       "director_capability": {
-        "director_supported": false,
+        "director_supported": true,
         "image_policy": "optional", "audio_policy": "optional", "video_policy": "required",
         "min_images": 0, "max_images": 9, "max_audios": 3, "min_videos": 2, "max_videos": 2,
         "image_modes": ["none", "reference_set"],
