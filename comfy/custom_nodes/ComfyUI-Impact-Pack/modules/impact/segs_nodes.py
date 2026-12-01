@@ -7,6 +7,8 @@ from nodes import MAX_RESOLUTION
 from . import core
 from .core import SEG
 import impact.utils as utils
+from impact.node_base import ImpactNode, warn_on_node
+from comfy_api.latest import io
 from . import defs
 from . import segs_upscaler
 from comfy.cli_args import args
@@ -86,7 +88,7 @@ class SEGSDetailer:
         cnet_pil_list = []
 
         if not (isinstance(model, str) and model == "DUMMY") and noise_mask_feather > 0 and 'denoise_mask_function' not in model.model_options:
-            model = nodes_differential_diffusion.DifferentialDiffusion().execute(model)[0]
+            model = utils.apply_differential_diffusion(model)
 
         for i in range(batch_size):
             seed += 1
@@ -106,9 +108,11 @@ class SEGSDetailer:
                 else:
                     cropped_mask = None
 
+                cropped_controls = {}
                 cropped_positive = [
                     [condition, {
-                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else v
+                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else
+                           core.crop_condition_control(v, image, seg.crop_region, cropped_controls) if k == "control" else v
                         for k, v in details.items()
                     }]
                     for condition, details in positive
@@ -116,7 +120,8 @@ class SEGSDetailer:
 
                 cropped_negative = [
                     [condition, {
-                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else v
+                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else
+                           core.crop_condition_control(v, image, seg.crop_region, cropped_controls) if k == "control" else v
                         for k, v in details.items()
                     }]
                     for condition, details in negative
@@ -159,7 +164,6 @@ class SEGSDetailer:
                                                      refiner_basic_pipe_opt=refiner_basic_pipe_opt,
                                                      inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather, scheduler_func_opt=scheduler_func_opt)
 
-        # set fallback image
         if len(cnet_pil_list) == 0:
             cnet_pil_list = [utils.empty_pil_tensor()]
 
@@ -167,28 +171,26 @@ class SEGSDetailer:
 
 
 
-class SEGSPaste:
+class SEGSPaste(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "image": ("IMAGE", ),
-                     "segs": ("SEGS", ),
-                     "feather": ("INT", {"default": 5, "min": 0, "max": 100, "step": 1}),
-                     "alpha": ("INT", {"default": 255, "min": 0, "max": 255, "step": 1}),
-                     },
-                "optional": {"ref_image_opt": ("IMAGE", ), }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="SEGSPaste",
+            display_name="SEGSPaste",
+            category="ImpactPack/Detailer",
+            description="This node provides a function to paste the enhanced SEGS, improved through the SEGS detailer, back onto the original image.",
+            inputs=[
+                io.Image.Input("image"),
+                io.Custom("SEGS").Input("segs"),
+                io.Int.Input("feather", default=5, min=0, max=100, step=1),
+                io.Int.Input("alpha", default=255, min=0, max=255, step=1),
+                io.Image.Input("ref_image_opt", optional=True),
+            ],
+            outputs=[io.Image.Output()],
+        )
 
-    RETURN_TYPES = ("IMAGE", )
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Detailer"
-
-    DESCRIPTION = "This node provides a function to paste the enhanced SEGS, improved through the SEGS detailer, back onto the original image."
-
-    @staticmethod
-    def doit(image, segs, feather, alpha=255, ref_image_opt=None):
-        # Optimized SEGS paste node: preallocates result and avoids repeated concat.
+    @classmethod
+    def execute(cls, image, segs, feather, alpha=255, ref_image_opt=None):
         segs = core.segs_scale_match(segs, image.shape)
 
         batch_size, _, _, _ = image.shape
@@ -196,13 +198,11 @@ class SEGSPaste:
 
         with torch.no_grad():
             for i in range(batch_size):
-                # avoid extra clone/unsqueeze
                 image_i = image[i].unsqueeze(0).clone()
 
                 for seg in segs[1]:
                     ref_image = None
 
-                    # ref_image handling
                     if ref_image_opt is None and seg.cropped_image is not None:
                         cropped_image = seg.cropped_image
                         if isinstance(cropped_image, np.ndarray):
@@ -215,20 +215,16 @@ class SEGSPaste:
                     if ref_image is None:
                         continue
 
-                    # mask handling
                     cmask = seg.cropped_mask
                     if cmask.ndim == 3 and len(cmask) == batch_size:
                         mask = cmask[i]
                     elif cmask.ndim == 3 and len(cmask) > 1:
-                        # statt OR-Schleife → vektorisiert
                         mask = torch.any(cmask > 0.1, dim=0).float()
-                    else:  # ndim == 2
+                    else:
                         mask = cmask
 
-                    # blur + alpha
                     mask = utils.tensor_gaussian_blur_mask(mask, feather) * (alpha / 255.0)
 
-                    # ensure same device
                     mask = mask.to(image_i.device)
                     ref_image = ref_image.to(image_i.device)
 
@@ -240,7 +236,7 @@ class SEGSPaste:
         if not args.highvram and not args.gpu_only:
             result = result.cpu()
 
-        return (result,)
+        return io.NodeOutput(result)
 
 
 class SEGSPreviewCNet:
@@ -380,7 +376,6 @@ class SEGSPreview:
                     if seg.cropped_image is not None:
                         cropped_image = seg.cropped_image[i, None]
                     elif fallback_image_opt is not None:
-                        # take from original image
                         ref_image = fallback_image_opt[i].unsqueeze(0)
                         cropped_image = utils.crop_image(ref_image, seg.crop_region)
 
@@ -472,20 +467,19 @@ class SEGSLabelFilter:
         return SEGSLabelFilter.filter(segs, labels)
 
 
-class SEGSLabelAssign:
+class SEGSLabelAssign(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "segs": ("SEGS", ),
-                        "labels": ("STRING", {"multiline": True, "placeholder": "List the label to be assigned in order of segs, separated by commas"}),
-                     },
-                }
-
-    RETURN_TYPES = ("SEGS",)
-    RETURN_NAMES = ("SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSEGSLabelAssign",
+            display_name="SEGS Assign (label)",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+                io.String.Input("labels", multiline=True, placeholder="List the label to be assigned in order of segs, separated by commas"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
     @staticmethod
     def assign(segs, labels):
@@ -505,28 +499,31 @@ class SEGSLabelAssign:
 
         return ((segs[0], labeled_segs), )
 
-    def doit(self, segs, labels):
-        labels = labels.split(',')
-        return SEGSLabelAssign.assign(segs, labels)
-
-
-class SEGSOrderedFilter:
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "segs": ("SEGS", ),
-                        "target": (["area(=w*h)", "width", "height", "x1", "y1", "x2", "y2", "confidence", "none"],),
-                        "order": ("BOOLEAN", {"default": True, "label_on": "descending", "label_off": "ascending"}),
-                        "take_start": ("INT", {"default": 0, "min": 0, "max": sys.maxsize, "step": 1}),
-                        "take_count": ("INT", {"default": 1, "min": 0, "max": sys.maxsize, "step": 1}),
-                     },
-                }
+    def execute(cls, segs, labels):
+        labels = labels.split(',')
+        return io.NodeOutput(*SEGSLabelAssign.assign(segs, labels))
 
-    RETURN_TYPES = ("SEGS", "SEGS",)
-    RETURN_NAMES = ("filtered_SEGS", "remained_SEGS",)
-    FUNCTION = "doit"
 
-    CATEGORY = "ImpactPack/Util"
+class SEGSOrderedFilter(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSEGSOrderedFilter",
+            display_name="SEGS Filter (ordered)",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+                io.Combo.Input("target", options=["area(=w*h)", "width", "height", "x1", "y1", "x2", "y2", "confidence", "none"]),
+                io.Boolean.Input("order", default=True, label_on="descending", label_off="ascending"),
+                io.Int.Input("take_start", default=0, min=0, max=sys.maxsize, step=1),
+                io.Int.Input("take_count", default=1, min=0, max=sys.maxsize, step=1),
+            ],
+            outputs=[
+                io.Custom("SEGS").Output(display_name="filtered_SEGS"),
+                io.Custom("SEGS").Output(display_name="remained_SEGS"),
+            ],
+        )
 
     @staticmethod
     def get_sort_key_fn(target: str) -> Union[Callable, None]:
@@ -547,37 +544,41 @@ class SEGSOrderedFilter:
 
         return sort_key_fn
 
-    def doit(self, segs, target, order, take_start, take_count):
+    @classmethod
+    def execute(cls, segs, target, order, take_start, take_count):
         sort_key_fn = SEGSOrderedFilter.get_sort_key_fn(target)
 
-        sorted_list = list(segs[1]) # make a shallow copy, so it does not mutate the original list when sort
+        sorted_list = list(segs[1])
         if sort_key_fn is not None:
             sorted_list.sort(key=sort_key_fn, reverse=order)
 
         take_stop = take_start + take_count
-        return (segs[0], sorted_list[take_start:take_stop]), \
-            (segs[0], sorted_list[:take_start] + sorted_list[take_stop:]),
+        return io.NodeOutput((segs[0], sorted_list[take_start:take_stop]),
+                             (segs[0], sorted_list[:take_start] + sorted_list[take_stop:]))
 
 
-class SEGSRangeFilter:
+class SEGSRangeFilter(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "segs": ("SEGS", ),
-                        "target": (["area(=w*h)", "width", "height", "x1", "y1", "x2", "y2", "length_percent", "confidence(0-100)"],),
-                        "mode": ("BOOLEAN", {"default": True, "label_on": "inside", "label_off": "outside"}),
-                        "min_value": ("INT", {"default": 0, "min": 0, "max": sys.maxsize, "step": 1}),
-                        "max_value": ("INT", {"default": 67108864, "min": 0, "max": sys.maxsize, "step": 1}),
-                     },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSEGSRangeFilter",
+            display_name="SEGS Filter (range)",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+                io.Combo.Input("target", options=["area(=w*h)", "width", "height", "x1", "y1", "x2", "y2", "length_percent", "confidence(0-100)"]),
+                io.Boolean.Input("mode", default=True, label_on="inside", label_off="outside"),
+                io.Int.Input("min_value", default=0, min=0, max=sys.maxsize, step=1),
+                io.Int.Input("max_value", default=67108864, min=0, max=sys.maxsize, step=1),
+            ],
+            outputs=[
+                io.Custom("SEGS").Output(display_name="filtered_SEGS"),
+                io.Custom("SEGS").Output(display_name="remained_SEGS"),
+            ],
+        )
 
-    RETURN_TYPES = ("SEGS", "SEGS",)
-    RETURN_NAMES = ("filtered_SEGS", "remained_SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, segs, target, mode, min_value, max_value):
+    @classmethod
+    def execute(cls, segs, target, mode, min_value, max_value):
         new_segs = []
         remained_segs = []
 
@@ -620,26 +621,26 @@ class SEGSRangeFilter:
                 remained_segs.append(seg)
                 logging.info(f"[filter] value={value} / {mode}, {min_value}, {max_value}")
 
-        return (segs[0], new_segs), (segs[0], remained_segs),
+        return io.NodeOutput((segs[0], new_segs), (segs[0], remained_segs))
 
 
-class SEGSIntersectionFilter:
+class SEGSIntersectionFilter(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "segs1": ("SEGS", ),
-                        "segs2": ("SEGS", ),
-                        "ioa_threshold": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01}),
-                     },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSEGSIntersectionFilter",
+            display_name="SEGS Filter (intersection)",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs1"),
+                io.Custom("SEGS").Input("segs2"),
+                io.Float.Input("ioa_threshold", default=0.5, min=0.0, max=1.0, step=0.01),
+            ],
+            outputs=[io.Custom("SEGS").Output(display_name="filtered_SEGS")],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    RETURN_NAMES = ("filtered_SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def compute_ioa(self, mask1, mask2):
+    @staticmethod
+    def compute_ioa(mask1, mask2):
         """Compute Intersection over Area (IoA) between two boxes."""
         inter_mask = utils.bitwise_and_masks(mask1, mask2)
 
@@ -648,49 +649,45 @@ class SEGSIntersectionFilter:
 
         return inter_area / area1 if area1 > 0 else 0
 
-    def doit(self, segs1, segs2, ioa_threshold):
+    @classmethod
+    def execute(cls, segs1, segs2, ioa_threshold):
         """Remove segments from segs1 if their IoA with any segment in segs2 exceeds the threshold."""
-        # Extract bounding boxes for all segments in segs1 and segs2
         keep = []
 
-        # Iterate over all segments in segs1
         for idx1, seg1 in enumerate(segs1[1]):
-            keep_segment = True  # Assume the segment should be kept
+            keep_segment = True
             mask1 = core.segs_to_combined_mask((segs1[0], [seg1]))
 
-            # Compare with every segment in segs2
             for seg2 in segs2[1]:
                 mask2 = core.segs_to_combined_mask((segs2[0], [seg2]))
-                ioa = self.compute_ioa(mask1, mask2)  # IoA between segment 1 and segment 2
+                ioa = SEGSIntersectionFilter.compute_ioa(mask1, mask2)
 
-                if ioa > ioa_threshold:  # If IoA exceeds the threshold, mark the segment for removal
+                if ioa > ioa_threshold:
                     keep_segment = False
-                    break  # If one overlap exceeds threshold, break early and mark for removal
+                    break
 
-            # Keep the segment if it did not exceed the threshold with any other segment
             if keep_segment:
                 keep.append(segs1[1][idx1])
 
-        return (segs1[0], keep),  # Return the updated SEGS
+        return io.NodeOutput((segs1[0], keep))
 
 
-class SEGSNMSFilter:
+class SEGSNMSFilter(ImpactNode):
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "segs": ("SEGS",),
-                "iou_threshold": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01}),
-            },
-        }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSEGSNMSFilter",
+            display_name="SEGS Filter (non max suppression)",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+                io.Float.Input("iou_threshold", default=0.5, min=0.0, max=1.0, step=0.01),
+            ],
+            outputs=[io.Custom("SEGS").Output(display_name="filtered_SEGS")],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    RETURN_NAMES = ("filtered_SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def compute_iou(self, mask1, mask2):
+    @staticmethod
+    def compute_iou(mask1, mask2):
         """Compute IoU between two bounding boxes (x1, y1, x2, y2)."""
         inter_mask = utils.bitwise_and_masks(mask1, mask2)
         union_mask = utils.add_masks(mask1, mask2)
@@ -700,11 +697,11 @@ class SEGSNMSFilter:
 
         return inter_area / union_area if union_area > 0 else 0
 
-    def doit(self, segs, iou_threshold):
+    @classmethod
+    def execute(cls, segs, iou_threshold):
         """Perform NMS to filter overlapping segments."""
         confidences = np.ndarray.flatten(np.array([seg.confidence for seg in segs[1]]))
 
-        # Sort boxes by confidence (high to low)
         sorted_indices = np.argsort(confidences)[::-1].tolist()
         keep = []
 
@@ -714,18 +711,17 @@ class SEGSNMSFilter:
             keep.append(idx)
             sorted_indices = sorted_indices[1:]
 
-            # Filter indices only contain the indices where the bbox does not intersect
             filtered_indices = []
             for i in sorted_indices:
                 mask2 = core.segs_to_combined_mask((segs[0], [segs[1][i]]))
-                iou = self.compute_iou(mask1, mask2)
+                iou = SEGSNMSFilter.compute_iou(mask1, mask2)
                 if iou < iou_threshold:
                     filtered_indices.append(i)
 
             sorted_indices = np.array(filtered_indices)
 
         filtered_segs = [segs[1][i] for i in keep]
-        return (segs[0], filtered_segs),
+        return io.NodeOutput((segs[0], filtered_segs))
 
 
 class SEGSToImageList:
@@ -755,7 +751,6 @@ class SEGSToImageList:
             if seg.cropped_image is not None:
                 cropped_image = utils.to_tensor(seg.cropped_image)
             elif fallback_image_opt is not None:
-                # take from original image
                 cropped_image = utils.to_tensor(utils.crop_image(fallback_image_opt, seg.crop_region))
             else:
                 cropped_image = utils.empty_pil_tensor()
@@ -791,42 +786,86 @@ class SEGSToMaskList:
         return (masks,)
 
 
-class SEGSToMaskBatch:
+class SEGSToMaskBatch(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "segs": ("SEGS", ),
-                     },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSEGSToMaskBatch",
+            display_name="SEGS to Mask Batch",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+            ],
+            outputs=[io.Mask.Output()],
+        )
 
-    RETURN_TYPES = ("MASK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, segs):
+    @classmethod
+    def execute(cls, segs):
         masks = core.segs_to_masklist(segs)
         masks = [utils.make_3d_mask(mask) for mask in masks]
         mask_batch = torch.concat(masks)
-        return (mask_batch,)
+        return io.NodeOutput(mask_batch)
 
 
-class SEGSMerge:
+class SEGSToBoundingBoxes(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "segs": ("SEGS", ),
-                     },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSEGSToBoundingBoxes",
+            display_name="SEGS to Bounding Boxes",
+            category="ImpactPack/Util",
+            description="Gives the box of each SEG as the bounding boxes that ComfyUI's own nodes take, such as SAM3 Detect.\n"
+                        "When the SEGS hold a mask for each frame of a video, each frame gets the box of where its mask lies.",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+            ],
+            outputs=[io.Custom("BOUNDING_BOX").Output(display_name="bboxes", tooltip="A list of boxes for each frame. Each box has x, y, width, height, label and score.")],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    FUNCTION = "doit"
+    @classmethod
+    def execute(cls, segs):
+        return io.NodeOutput(core.segs_to_bounding_boxes(segs))
 
-    CATEGORY = "ImpactPack/Util"
 
-    DESCRIPTION = "SEGS contains multiple SEGs. SEGS Merge integrates several SEGs into a single merged SEG. The label is changed to `merged` and the confidence becomes the minimum confidence. The applied controlnet and cropped_image are removed."
+class BoundingBoxesToSEGS(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactBoundingBoxesToSEGS",
+            display_name="Bounding Boxes to SEGS",
+            category="ImpactPack/Util",
+            description="Makes SEGS from the bounding boxes that ComfyUI's own nodes give, such as SAM3 Detect.\n"
+                        "Each box becomes a SEG whose mask is the box, as BBOX Detector (SEGS) gives them.",
+            inputs=[
+                io.Custom("BOUNDING_BOX").Input("bboxes", extra_dict={"forceInput": True},
+                                                tooltip="A box, a list of boxes, or a list of boxes for a single frame. The label and the score of a box become the label and the confidence of its SEG."),
+                io.Image.Input("image", tooltip="The image the boxes belong to. It gives the SEGS their size, and each SEG the picture of its crop region."),
+                io.Float.Input("crop_factor", default=3.0, min=1.0, max=100, step=0.1, tooltip="How much wider than its box the crop region of each SEG is."),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    def doit(self, segs):
+    @classmethod
+    def execute(cls, bboxes, image, crop_factor):
+        return io.NodeOutput(core.bounding_boxes_to_segs(bboxes, image, crop_factor))
+
+
+class SEGSMerge(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSEGSMerge",
+            display_name="SEGS Merge",
+            category="ImpactPack/Util",
+            description="SEGS contains multiple SEGs. SEGS Merge integrates several SEGs into a single merged SEG. The label is changed to `merged` and the confidence becomes the minimum confidence. The applied controlnet and cropped_image are removed.",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
+
+    @classmethod
+    def execute(cls, segs):
         crop_left = sys.maxsize
         crop_right = 0
         crop_top = sys.maxsize
@@ -870,7 +909,7 @@ class SEGSMerge:
         bbox = [bbox_left, bbox_top, bbox_right, bbox_bottom]
 
         seg = SEG(None, cropped_mask, min_confidence, crop_region, bbox, 'merged', None)
-        return ((segs[0], [seg]),)
+        return io.NodeOutput((segs[0], [seg]))
 
 
 class SEGSConcat:
@@ -910,21 +949,22 @@ class SEGSConcat:
             return ((dim, res), )
 
 
-class Count_Elts_in_SEGS:
+class Count_Elts_in_SEGS(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "segs": ("SEGS", ),
-                     },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactCount_Elts_in_SEGS",
+            display_name="Count Elts in SEGS",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+            ],
+            outputs=[io.Int.Output()],
+        )
 
-    RETURN_TYPES = ("INT",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, segs):
-        return (len(segs[1]), )
+    @classmethod
+    def execute(cls, segs):
+        return io.NodeOutput(len(segs[1]))
 
 
 class DecomposeSEGS:
@@ -967,61 +1007,172 @@ class AssembleSEGS:
         return ((seg_header[0], seg_elt), )
 
 
-class From_SEG_ELT:
+class SEGSHeader(tuple):
+    """The header of one SEGS that Decompose (SEGS list) took apart, with the place it had there."""
+    origin = None
+
+
+class DecomposedSEG(SEG):
+    """A SEG that knows which SEGS Decompose (SEGS list) took it out of."""
+    origin = None
+
+    @classmethod
+    def of(cls, origin, seg):
+        elt = cls._make(seg)
+        elt.origin = origin
+        return elt
+
+    @classmethod
+    def like(cls, source, seg):
+        return cls.of(source.origin, seg) if isinstance(source, cls) else seg
+
+    def _replace(self, **fields):
+        return self.of(self.origin, super()._replace(**fields))
+
+
+class DecomposeSEGSList:
     @classmethod
     def INPUT_TYPES(s):
         return {"required": {
+                     "segs": ("SEGS", ),
+                     },
+                "hidden": {"unique_id": "UNIQUE_ID"},
+                }
+
+    INPUT_IS_LIST = True
+
+    RETURN_TYPES = ("SEGS_HEADER", "SEG_ELT",)
+    OUTPUT_IS_LIST = (True, True, )
+
+    FUNCTION = "doit"
+
+    CATEGORY = "ImpactPack/Util"
+
+    DESCRIPTION = "Decomposes each SEGS of a list as Decompose (SEGS) does, and notes on every header and element which SEGS it is of, so that Assemble (SEGS list) can put the list together again."
+
+    def doit(self, segs, unique_id):
+        headers = []
+        elts = []
+        for index, (header, items) in enumerate(segs):
+            # This node and the place in its list. Not the objects: a cache may run this node again while
+            # elements of the run before are still handed on by the nodes after it.
+            origin = (unique_id[0], index)
+            header = SEGSHeader(header)
+            header.origin = origin
+            headers.append(header)
+            elts += [DecomposedSEG.of(origin, seg) for seg in items]
+        return headers, elts
+
+
+class AssembleSEGSList:
+    @classmethod
+    def INPUT_TYPES(s):
+        return {"required": {
+                     "seg_header": ("SEGS_HEADER", ),
                      "seg_elt": ("SEG_ELT", ),
                      },
                 }
 
-    RETURN_TYPES = ("SEG_ELT", "IMAGE", "MASK", "SEG_ELT_crop_region", "SEG_ELT_bbox", "SEG_ELT_control_net_wrapper", "FLOAT", "STRING")
-    RETURN_NAMES = ("seg_elt", "cropped_image", "cropped_mask", "crop_region", "bbox", "control_net_wrapper", "confidence", "label")
+    INPUT_IS_LIST = True
+
+    RETURN_TYPES = ("SEGS", )
+    OUTPUT_IS_LIST = (True, )
 
     FUNCTION = "doit"
 
     CATEGORY = "ImpactPack/Util"
 
-    def doit(self, seg_elt):
-        cropped_image = utils.to_tensor(seg_elt.cropped_image) if seg_elt.cropped_image is not None else None
-        return (seg_elt, cropped_image, utils.to_tensor(seg_elt.cropped_mask), seg_elt.crop_region, seg_elt.bbox, seg_elt.control_net_wrapper, seg_elt.confidence, seg_elt.label,)
+    DESCRIPTION = "Reassembles what Decompose (SEGS list) took apart into one SEGS per header: a list of SEGS stays a list, and each element returns to the SEGS it came from."
+
+    def doit(self, seg_header, seg_elt):
+        places = [getattr(header, "origin", None) for header in seg_header]
+        origins = [getattr(elt, "origin", None) for elt in seg_elt]
+        if any(origin is None or origin not in places for origin in origins):
+            logging.warning("[Impact Pack] Assemble (SEGS list): an element is of none of the given headers, so all elements go into one SEGS. Take the headers and the elements from Decompose (SEGS list).")
+            return ([(seg_header[0], seg_elt)], )
+        return ([(header, [elt for elt, origin in zip(seg_elt, origins) if origin == place])
+                 for header, place in zip(seg_header, places)], )
 
 
-class From_SEG_ELT_bbox:
+class From_SEG_ELT(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "bbox": ("SEG_ELT_bbox", ),
-                     },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactFrom_SEG_ELT",
+            display_name="From SEG_ELT",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEG_ELT").Input("seg_elt"),
+            ],
+            outputs=[
+                io.Custom("SEG_ELT").Output(display_name="seg_elt"),
+                io.Image.Output(display_name="cropped_image"),
+                io.Mask.Output(display_name="cropped_mask"),
+                io.Custom("SEG_ELT_crop_region").Output(display_name="crop_region"),
+                io.Custom("SEG_ELT_bbox").Output(display_name="bbox"),
+                io.Custom("SEG_ELT_control_net_wrapper").Output(display_name="control_net_wrapper"),
+                io.Float.Output(display_name="confidence"),
+                io.String.Output(display_name="label"),
+            ],
+        )
 
-    RETURN_TYPES = ("INT", "INT", "INT", "INT")
-    RETURN_NAMES = ("left", "top", "right", "bottom")
+    @classmethod
+    def execute(cls, seg_elt):
+        cropped_image = utils.to_tensor(seg_elt.cropped_image) if seg_elt.cropped_image is not None else None
+        return io.NodeOutput(seg_elt, cropped_image, utils.to_tensor(seg_elt.cropped_mask), seg_elt.crop_region, seg_elt.bbox, seg_elt.control_net_wrapper, seg_elt.confidence, seg_elt.label)
 
-    FUNCTION = "doit"
 
-    CATEGORY = "ImpactPack/Util"
+class From_SEG_ELT_bbox(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactFrom_SEG_ELT_bbox",
+            display_name="From SEG_ELT bbox",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEG_ELT_bbox").Input("bbox"),
+            ],
+            outputs=[
+                io.Int.Output(display_name="left"),
+                io.Int.Output(display_name="top"),
+                io.Int.Output(display_name="right"),
+                io.Int.Output(display_name="bottom"),
+            ],
+        )
 
-    def doit(self, bbox):
+    @classmethod
+    def execute(cls, bbox):
+        return io.NodeOutput(*cls.doit(bbox))
+
+    @classmethod
+    def doit(cls, bbox):
         return [int(c) for c in bbox]
 
 
-class From_SEG_ELT_crop_region:
+class From_SEG_ELT_crop_region(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "crop_region": ("SEG_ELT_crop_region", ),
-                     },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactFrom_SEG_ELT_crop_region",
+            display_name="From SEG_ELT crop_region",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEG_ELT_crop_region").Input("crop_region"),
+            ],
+            outputs=[
+                io.Int.Output(display_name="left"),
+                io.Int.Output(display_name="top"),
+                io.Int.Output(display_name="right"),
+                io.Int.Output(display_name="bottom"),
+            ],
+        )
 
-    RETURN_TYPES = ("INT", "INT", "INT", "INT")
-    RETURN_NAMES = ("left", "top", "right", "bottom")
+    @classmethod
+    def execute(cls, crop_region):
+        return io.NodeOutput(*crop_region)
 
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, crop_region):
+    @classmethod
+    def doit(cls, crop_region):
         return crop_region
 
 
@@ -1069,94 +1220,97 @@ class Edit_SEG_ELT:
 
         seg = SEG(cropped_image, cropped_mask, confidence, crop_region, bbox, label, control_net_wrapper)
 
-        return (seg,)
+        return (DecomposedSEG.like(seg_elt, seg),)
 
 
-class DilateMask:
+class DilateMask(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "mask": ("MASK", ),
-                     "dilation": ("INT", {"default": 10, "min": -512, "max": 512, "step": 1}),
-                }}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactDilateMask",
+            display_name="Dilate Mask",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Mask.Input("mask"),
+                io.Int.Input("dilation", default=10, min=-512, max=512, step=1),
+            ],
+            outputs=[io.Mask.Output()],
+        )
 
-    RETURN_TYPES = ("MASK", )
-
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, mask, dilation):
+    @classmethod
+    def execute(cls, mask, dilation):
         mask = utils.dilate_mask(mask.numpy(), dilation)
         mask = torch.from_numpy(mask)
         mask = utils.make_3d_mask(mask)
-        return (mask, )
+        return io.NodeOutput(mask)
 
 
-class GaussianBlurMask:
+class GaussianBlurMask(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "mask": ("MASK", ),
-                     "kernel_size": ("INT", {"default": 10, "min": 0, "max": 100, "step": 1}),
-                     "sigma": ("FLOAT", {"default": 10.0, "min": 0.1, "max": 100.0, "step": 0.1}),
-                }}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactGaussianBlurMask",
+            display_name="Gaussian Blur Mask",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Mask.Input("mask"),
+                io.Int.Input("kernel_size", default=10, min=0, max=100, step=1),
+                io.Float.Input("sigma", default=10.0, min=0.1, max=100.0, step=0.1),
+            ],
+            outputs=[io.Mask.Output()],
+        )
 
-    RETURN_TYPES = ("MASK", )
-
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, mask, kernel_size, sigma):
-        # Some custom nodes use abnormal 4-dimensional masks in the format of b, c, h, w. In the impact pack, internal 4-dimensional masks are required in the format of b, h, w, c. Therefore, normalization is performed using the normal mask format, which is 3-dimensional, before proceeding with the operation.
+    @classmethod
+    def execute(cls, mask, kernel_size, sigma):
         mask = utils.make_3d_mask(mask)
         mask = torch.unsqueeze(mask, dim=-1)
         mask = utils.tensor_gaussian_blur_mask(mask, kernel_size, sigma)
         mask = torch.squeeze(mask, dim=-1)
-        return (mask, )
+        return io.NodeOutput(mask)
 
 
-class DilateMaskInSEGS:
+class DilateMaskInSEGS(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "segs": ("SEGS", ),
-                     "dilation": ("INT", {"default": 10, "min": -512, "max": 512, "step": 1}),
-                }}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactDilateMaskInSEGS",
+            display_name="Dilate Mask (SEGS)",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+                io.Int.Input("dilation", default=10, min=-512, max=512, step=1),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS", )
-
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, segs, dilation):
+    @classmethod
+    def execute(cls, segs, dilation):
         new_segs = []
         for seg in segs[1]:
             mask = utils.dilate_mask(seg.cropped_mask, dilation)
             seg = SEG(seg.cropped_image, mask, seg.confidence, seg.crop_region, seg.bbox, seg.label, seg.control_net_wrapper)
             new_segs.append(seg)
 
-        return ((segs[0], new_segs), )
+        return io.NodeOutput((segs[0], new_segs))
 
 
-class GaussianBlurMaskInSEGS:
+class GaussianBlurMaskInSEGS(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "segs": ("SEGS", ),
-                     "kernel_size": ("INT", {"default": 10, "min": 0, "max": 100, "step": 1}),
-                     "sigma": ("FLOAT", {"default": 10.0, "min": 0.1, "max": 100.0, "step": 0.1}),
-                }}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactGaussianBlurMaskInSEGS",
+            display_name="Gaussian Blur Mask (SEGS)",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+                io.Int.Input("kernel_size", default=10, min=0, max=100, step=1),
+                io.Float.Input("sigma", default=10.0, min=0.1, max=100.0, step=0.1),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS", )
-
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, segs, kernel_size, sigma):
+    @classmethod
+    def execute(cls, segs, kernel_size, sigma):
         new_segs = []
         for seg in segs[1]:
             mask = utils.tensor_gaussian_blur_mask(seg.cropped_mask, kernel_size, sigma)
@@ -1164,42 +1318,43 @@ class GaussianBlurMaskInSEGS:
             seg = SEG(seg.cropped_image, mask, seg.confidence, seg.crop_region, seg.bbox, seg.label, seg.control_net_wrapper)
             new_segs.append(seg)
 
-        return ((segs[0], new_segs), )
+        return io.NodeOutput((segs[0], new_segs))
 
 
-class Dilate_SEG_ELT:
+class Dilate_SEG_ELT(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "seg_elt": ("SEG_ELT", ),
-                     "dilation": ("INT", {"default": 10, "min": -512, "max": 512, "step": 1}),
-                }}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactDilate_Mask_SEG_ELT",
+            display_name="Dilate Mask (SEG_ELT)",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEG_ELT").Input("seg_elt"),
+                io.Int.Input("dilation", default=10, min=-512, max=512, step=1),
+            ],
+            outputs=[io.Custom("SEG_ELT").Output()],
+        )
 
-    RETURN_TYPES = ("SEG_ELT", )
-
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, seg, dilation):
-        mask = utils.dilate_mask(seg.cropped_mask, dilation)
-        seg = SEG(seg.cropped_image, mask, seg.confidence, seg.crop_region, seg.bbox, seg.label, seg.control_net_wrapper)
-        return (seg,)
-
-
-class SEG_ELT_BBOX_ScaleBy:
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "seg": ("SEG_ELT", ),
-                     "scale_by": ("FLOAT", {"default": 1.0, "min": 0.01, "max": 8.0, "step": 0.01}), }
-                }
+    def execute(cls, seg_elt, dilation):
+        mask = utils.dilate_mask(seg_elt.cropped_mask, dilation)
+        seg = SEG(seg_elt.cropped_image, mask, seg_elt.confidence, seg_elt.crop_region, seg_elt.bbox, seg_elt.label, seg_elt.control_net_wrapper)
+        return io.NodeOutput(DecomposedSEG.like(seg_elt, seg))
 
-    RETURN_TYPES = ("SEG_ELT", )
 
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
+class SEG_ELT_BBOX_ScaleBy(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactScaleBy_BBOX_SEG_ELT",
+            display_name="ScaleBy BBOX (SEG_ELT)",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEG_ELT").Input("seg"),
+                io.Float.Input("scale_by", default=1.0, min=0.01, max=8.0, step=0.01),
+            ],
+            outputs=[io.Custom("SEG_ELT").Output()],
+        )
 
     @staticmethod
     def fill_zero_outside_bbox(mask, crop_region, bbox):
@@ -1214,13 +1369,14 @@ class SEG_ELT_BBOX_ScaleBy:
         y2 = int(min(h-1, max(0, y2)))
 
         mask_cropped = mask.copy()
-        mask_cropped[:, :x1] = 0  # zero fill left side
-        mask_cropped[:, x2:] = 0  # zero fill right side
-        mask_cropped[:y1, :] = 0  # zero fill top side
-        mask_cropped[y2:, :] = 0  # zero fill bottom side
+        mask_cropped[:, :x1] = 0
+        mask_cropped[:, x2:] = 0
+        mask_cropped[:y1, :] = 0
+        mask_cropped[y2:, :] = 0
         return mask_cropped
 
-    def doit(self, seg, scale_by):
+    @classmethod
+    def execute(cls, seg, scale_by):
         x1, y1, x2, y2 = seg.bbox
         w = x2-x1
         h = y2-y1
@@ -1231,158 +1387,133 @@ class SEG_ELT_BBOX_ScaleBy:
         bbox = (x1-dw, y1-dh, x2+dw, y2+dh)
 
         cropped_mask = SEG_ELT_BBOX_ScaleBy.fill_zero_outside_bbox(seg.cropped_mask, seg.crop_region, bbox)
-        seg = SEG(seg.cropped_image, cropped_mask, seg.confidence, seg.crop_region, bbox, seg.label, seg.control_net_wrapper)
-        return (seg,)
+        return io.NodeOutput(DecomposedSEG.like(seg, SEG(seg.cropped_image, cropped_mask, seg.confidence, seg.crop_region, bbox, seg.label, seg.control_net_wrapper)))
 
 
-class EmptySEGS:
+class EmptySEGS(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {}, }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="EmptySegs",
+            display_name="EmptySegs",
+            category="ImpactPack/Util",
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self):
+    @classmethod
+    def execute(cls):
         shape = 0, 0
-        return ((shape, []),)
+        return io.NodeOutput((shape, []))
 
 
-class SegsToCombinedMask:
+class SegsToCombinedMask(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {"segs": ("SEGS",), }}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="SegsToCombinedMask",
+            display_name="SEGS to MASK (combined)",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+            ],
+            outputs=[io.Mask.Output()],
+        )
 
-    RETURN_TYPES = ("MASK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    def doit(self, segs):
+    @classmethod
+    def execute(cls, segs):
         mask = core.segs_to_combined_mask(segs)
         mask = utils.make_3d_mask(mask)
-        return (mask,)
+        return io.NodeOutput(mask)
 
 
-class MediaPipeFaceMeshToSEGS:
+class MediaPipeFaceMeshToSEGS(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        bool_true_widget = ("BOOLEAN", {"default": True, "label_on": "Enabled", "label_off": "Disabled"})
-        bool_false_widget = ("BOOLEAN", {"default": False, "label_on": "Enabled", "label_off": "Disabled"})
-        return {"required": {
-                                "image": ("IMAGE",),
-                                "crop_factor": ("FLOAT", {"default": 3.0, "min": 1.0, "max": 100, "step": 0.1}),
-                                "bbox_fill": ("BOOLEAN", {"default": False, "label_on": "enabled", "label_off": "disabled"}),
-                                "crop_min_size": ("INT", {"min": 10, "max": MAX_RESOLUTION, "step": 1, "default": 50}),
-                                "drop_size": ("INT", {"min": 1, "max": MAX_RESOLUTION, "step": 1, "default": 1}),
-                                "dilation": ("INT", {"default": 0, "min": -512, "max": 512, "step": 1}),
-                                "face": bool_true_widget,
-                                "mouth": bool_false_widget,
-                                "left_eyebrow": bool_false_widget,
-                                "left_eye": bool_false_widget,
-                                "left_pupil": bool_false_widget,
-                                "right_eyebrow": bool_false_widget,
-                                "right_eye": bool_false_widget,
-                                "right_pupil": bool_false_widget,
-                             },
-                # "optional": {"reference_image_opt": ("IMAGE", ), }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MediaPipeFaceMeshToSEGS",
+            display_name="MediaPipe FaceMesh to SEGS",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Image.Input("image"),
+                io.Float.Input("crop_factor", default=3.0, min=1.0, max=100, step=0.1),
+                io.Boolean.Input("bbox_fill", default=False, label_on="enabled", label_off="disabled"),
+                io.Int.Input("crop_min_size", min=10, max=MAX_RESOLUTION, step=1, default=50),
+                io.Int.Input("drop_size", min=1, max=MAX_RESOLUTION, step=1, default=1),
+                io.Int.Input("dilation", default=0, min=-512, max=512, step=1),
+                io.Boolean.Input("face", default=True, label_on="Enabled", label_off="Disabled"),
+                io.Boolean.Input("mouth", default=False, label_on="Enabled", label_off="Disabled"),
+                io.Boolean.Input("left_eyebrow", default=False, label_on="Enabled", label_off="Disabled"),
+                io.Boolean.Input("left_eye", default=False, label_on="Enabled", label_off="Disabled"),
+                io.Boolean.Input("left_pupil", default=False, label_on="Enabled", label_off="Disabled"),
+                io.Boolean.Input("right_eyebrow", default=False, label_on="Enabled", label_off="Disabled"),
+                io.Boolean.Input("right_eye", default=False, label_on="Enabled", label_off="Disabled"),
+                io.Boolean.Input("right_pupil", default=False, label_on="Enabled", label_off="Disabled"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    def doit(self, image, crop_factor, bbox_fill, crop_min_size, drop_size, dilation, face, mouth, left_eyebrow, left_eye, left_pupil, right_eyebrow, right_eye, right_pupil):
-        # padding is obsolete now
-        # https://github.com/Fannovel16/comfyui_controlnet_aux/blob/1ec41fceff1ee99596445a0c73392fd91df407dc/utils.py#L33
-        # def calc_pad(h_raw, w_raw):
-        #     resolution = normalize_size_base_64(h_raw, w_raw)
-        #
-        #     def pad64(x):
-        #         return int(np.ceil(float(x) / 64.0) * 64 - x)
-        #
-        #     k = float(resolution) / float(min(h_raw, w_raw))
-        #     h_target = int(np.round(float(h_raw) * k))
-        #     w_target = int(np.round(float(w_raw) * k))
-        #
-        #     return pad64(h_target), pad64(w_target)
-
-        # if reference_image_opt is not None:
-        #     if image.shape[1:] != reference_image_opt.shape[1:]:
-        #         scale_by1 = reference_image_opt.shape[1] / image.shape[1]
-        #         scale_by2 = reference_image_opt.shape[2] / image.shape[2]
-        #         scale_by = min(scale_by1, scale_by2)
-        #
-        #         # padding is obsolete now
-        #         # h_pad, w_pad = calc_pad(reference_image_opt.shape[1], reference_image_opt.shape[2])
-        #         # if h_pad != 0:
-        #         #     # height padded
-        #         #     image = image[:, :-h_pad, :, :]
-        #         # elif w_pad != 0:
-        #         #     # width padded
-        #         #     image = image[:, :, :-w_pad, :]
-        #
-        #         image = nodes.ImageScaleBy().upscale(image, "bilinear", scale_by)[0]
+    @classmethod
+    def execute(cls, image, crop_factor, bbox_fill, crop_min_size, drop_size, dilation, face, mouth, left_eyebrow, left_eye, left_pupil, right_eyebrow, right_eye, right_pupil):
+        if len(image) > 1:
+            warn_on_node("MediaPipeFaceMeshToSEGS", f"used the first of {len(image)} images: put Image Batch to Image List before this node")
+            image = image[:1]
 
         result = core.mediapipe_facemesh_to_segs(image, crop_factor, bbox_fill, crop_min_size, drop_size, dilation, face, mouth, left_eyebrow, left_eye, left_pupil, right_eyebrow, right_eye, right_pupil)
-        return (result, )
+        return io.NodeOutput(result)
 
 
-class MaskToSEGS:
+class MaskToSEGS(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                                "mask": ("MASK",),
-                                "combined": ("BOOLEAN", {"default": False, "label_on": "True", "label_off": "False"}),
-                                "crop_factor": ("FLOAT", {"default": 3.0, "min": 1.0, "max": 100, "step": 0.1}),
-                                "bbox_fill": ("BOOLEAN", {"default": False, "label_on": "enabled", "label_off": "disabled"}),
-                                "drop_size": ("INT", {"min": 1, "max": MAX_RESOLUTION, "step": 1, "default": 10}),
-                                "contour_fill": ("BOOLEAN", {"default": False, "label_on": "enabled", "label_off": "disabled"}),
-                             }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MaskToSEGS",
+            display_name="MASK to SEGS",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Mask.Input("mask"),
+                io.Boolean.Input("combined", default=False, label_on="True", label_off="False"),
+                io.Float.Input("crop_factor", default=3.0, min=1.0, max=100, step=0.1),
+                io.Boolean.Input("bbox_fill", default=False, label_on="enabled", label_off="disabled"),
+                io.Int.Input("drop_size", min=1, max=MAX_RESOLUTION, step=1, default=10),
+                io.Boolean.Input("contour_fill", default=False, label_on="enabled", label_off="disabled"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    @staticmethod
-    def doit(mask, combined, crop_factor, bbox_fill, drop_size, contour_fill=False):
+    @classmethod
+    def execute(cls, mask, combined, crop_factor, bbox_fill, drop_size, contour_fill=False):
         mask = utils.make_2d_mask(mask)
         result = core.mask_to_segs(mask, combined, crop_factor, bbox_fill, drop_size, is_contour=contour_fill)
 
-        return (result, )
+        return io.NodeOutput(result)
 
 
-class MaskToSEGS_for_AnimateDiff:
+class MaskToSEGS_for_AnimateDiff(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                                "mask": ("MASK",),
-                                "combined": ("BOOLEAN", {"default": False, "label_on": "True", "label_off": "False"}),
-                                "crop_factor": ("FLOAT", {"default": 3.0, "min": 1.0, "max": 100, "step": 0.1}),
-                                "bbox_fill": ("BOOLEAN", {"default": False, "label_on": "enabled", "label_off": "disabled"}),
-                                "drop_size": ("INT", {"min": 1, "max": MAX_RESOLUTION, "step": 1, "default": 10}),
-                                "contour_fill": ("BOOLEAN", {"default": False, "label_on": "enabled", "label_off": "disabled"}),
-                             }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MaskToSEGS_for_AnimateDiff",
+            display_name="MASK to SEGS for Video",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Mask.Input("mask"),
+                io.Boolean.Input("combined", default=False, label_on="True", label_off="False"),
+                io.Float.Input("crop_factor", default=3.0, min=1.0, max=100, step=0.1),
+                io.Boolean.Input("bbox_fill", default=False, label_on="enabled", label_off="disabled"),
+                io.Int.Input("drop_size", min=1, max=MAX_RESOLUTION, step=1, default=10),
+                io.Boolean.Input("contour_fill", default=False, label_on="enabled", label_off="disabled"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    @staticmethod
-    def doit(mask, combined, crop_factor, bbox_fill, drop_size, contour_fill=False):
+    @classmethod
+    def execute(cls, mask, combined, crop_factor, bbox_fill, drop_size, contour_fill=False):
         if (len(mask.shape) == 4 and mask.shape[1] > 1) or (len(mask.shape) == 3 and mask.shape[0] > 1):
             mask = utils.make_3d_mask(mask)
             if contour_fill:
                 logging.info("[Impact Pack] MaskToSEGS_for_AnimateDiff: 'contour_fill' is ignored because batch mask 'contour_fill' is not supported.")
             result = core.batch_mask_to_segs(mask, combined, crop_factor, bbox_fill, drop_size)
-            return (result, )
+            return io.NodeOutput(result)
 
         mask = utils.make_2d_mask(mask)
         segs = core.mask_to_segs(mask, combined, crop_factor, bbox_fill, drop_size, is_contour=contour_fill)
@@ -1395,7 +1526,7 @@ class MaskToSEGS_for_AnimateDiff:
         result_mask = (result_mask/255.0).to(torch.float32)
         result_mask = utils.to_binary_mask(result_mask, 0.1)[0]
 
-        return MaskToSEGS.doit(result_mask, False, crop_factor, False, drop_size, contour_fill)
+        return io.NodeOutput(*MaskToSEGS.doit(result_mask, False, crop_factor, False, drop_size, contour_fill))
 
 
 class IPAdapterApplySEGS:
@@ -1441,7 +1572,6 @@ class IPAdapterApplySEGS:
             reference_image = utils.tensor_resize(reference_image, w, h)
 
         for seg in segs[1]:
-            # The context_crop_region sets how much wider the IPAdapter context will reflect compared to the crop_region, not the bbox
             context_crop_region = utils.make_crop_region(w, h, seg.crop_region, context_crop_factor)
             cropped_image = utils.crop_image(reference_image, context_crop_region)
 
@@ -1499,7 +1629,8 @@ class ControlNetApplyAdvancedSEGS:
                 "optional": {
                     "segs_preprocessor": ("SEGS_PREPROCESSOR",),
                     "control_image": ("IMAGE",),
-                    "vae": ("VAE",)
+                    "vae": ("VAE",),
+                    "attn_mask": ("MASK", {"tooltip": "A mask of the whole picture. The ControlNet acts only where it is set. Without it the ControlNet acts on the whole crop of each SEG."}),
                     }
                 }
 
@@ -1509,38 +1640,41 @@ class ControlNetApplyAdvancedSEGS:
     CATEGORY = "ImpactPack/Util"
 
     @staticmethod
-    def doit(segs, control_net, strength, start_percent, end_percent, segs_preprocessor=None, control_image=None, vae=None):
+    def doit(segs, control_net, strength, start_percent, end_percent, segs_preprocessor=None, control_image=None, vae=None, attn_mask=None):
         new_segs = []
 
         for seg in segs[1]:
             control_net_wrapper = core.ControlNetAdvancedWrapper(control_net, strength, start_percent, end_percent, segs_preprocessor,
                                                                  seg.control_net_wrapper, original_size=segs[0], crop_region=seg.crop_region,
-                                                                 control_image=control_image, vae=vae)
+                                                                 control_image=control_image, vae=vae, attn_mask=attn_mask)
             new_seg = SEG(seg.cropped_image, seg.cropped_mask, seg.confidence, seg.crop_region, seg.bbox, seg.label, control_net_wrapper)
             new_segs.append(new_seg)
 
         return ((segs[0], new_segs), )
 
 
-class ControlNetClearSEGS:
+class ControlNetClearSEGS(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {"segs": ("SEGS",), }, }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactControlNetClearSEGS",
+            display_name="ImpactControlNetClearSEGS",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    @staticmethod
-    def doit(segs):
+    @classmethod
+    def execute(cls, segs):
         new_segs = []
 
         for seg in segs[1]:
             new_seg = SEG(seg.cropped_image, seg.cropped_mask, seg.confidence, seg.crop_region, seg.bbox, seg.label, None)
             new_segs.append(new_seg)
 
-        return ((segs[0], new_segs), )
+        return io.NodeOutput((segs[0], new_segs))
 
 
 class SEGSSwitch:
@@ -1596,13 +1730,11 @@ class SEGSPicker:
         if fallback_image_opt is not None:
             segs = core.segs_scale_match(segs, fallback_image_opt.shape)
 
-        # generate candidates image
         cands = []
         for seg in segs[1]:
             if seg.cropped_image is not None:
                 cropped_image = seg.cropped_image
             elif fallback_image_opt is not None:
-                # take from original image
                 cropped_image = utils.crop_image(fallback_image_opt, seg.crop_region)
             else:
                 cropped_image = utils.empty_pil_tensor()
@@ -1616,7 +1748,6 @@ class SEGSPicker:
 
         impact.impact_server.segs_picker_map[unique_id] = cands
 
-        # pass only selected
         pick_ids = set()
 
         for pick in picks.split(","):
@@ -1633,24 +1764,24 @@ class SEGSPicker:
         return ((segs[0], new_segs),)
 
 
-class DefaultImageForSEGS:
+class DefaultImageForSEGS(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                    "segs": ("SEGS", ),
-                    "image": ("IMAGE", ),
-                    "override": ("BOOLEAN", {"default": True}),
-                }}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="SetDefaultImageForSEGS",
+            display_name="Set Default Image for SEGS",
+            category="ImpactPack/Util",
+            description="If the SEGS have not passed through the detailer, they contain only detection area information without an image. This node sets a default image for the SEGS.",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+                io.Image.Input("image"),
+                io.Boolean.Input("override", default=True),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS", )
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    DESCRIPTION = "If the SEGS have not passed through the detailer, they contain only detection area information without an image. This node sets a default image for the SEGS."
-
-    @staticmethod
-    def doit(segs, image, override):
+    @classmethod
+    def execute(cls, segs, image, override):
         results = []
 
         segs = core.segs_scale_match(segs, image.shape)
@@ -1667,7 +1798,6 @@ class DefaultImageForSEGS:
                 else:
                     cropped_image = None
                     for i in range(0, batch_count):
-                        # take from original image
                         ref_image = image[i].unsqueeze(0)
                         cropped_image2 = utils.crop_image(ref_image, seg.crop_region)
 
@@ -1679,23 +1809,26 @@ class DefaultImageForSEGS:
                 new_seg = SEG(cropped_image, seg.cropped_mask, seg.confidence, seg.crop_region, seg.bbox, seg.label, seg.control_net_wrapper)
                 results.append(new_seg)
 
-            return ((segs[0], results), )
+            return io.NodeOutput((segs[0], results))
         else:
-            return (segs, )
+            return io.NodeOutput(segs)
 
 
-class RemoveImageFromSEGS:
+class RemoveImageFromSEGS(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {"segs": ("SEGS", ), }}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="RemoveImageFromSEGS",
+            display_name="Remove Image from SEGS",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS", )
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    @staticmethod
-    def doit(segs):
+    @classmethod
+    def execute(cls, segs):
         results = []
 
         if len(segs[1]) > 0:
@@ -1703,37 +1836,73 @@ class RemoveImageFromSEGS:
                 new_seg = SEG(None, seg.cropped_mask, seg.confidence, seg.crop_region, seg.bbox, seg.label, seg.control_net_wrapper)
                 results.append(new_seg)
 
-            return ((segs[0], results), )
+            return io.NodeOutput((segs[0], results))
         else:
-            return (segs, )
+            return io.NodeOutput(segs)
 
 
-class MakeTileSEGS:
+class SEGSApplyCropRegionHook(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "images": ("IMAGE", ),
-                     "bbox_size": ("INT", {"default": 512, "min": 64, "max": 4096, "step": 8}),
-                     "crop_factor": ("FLOAT", {"default": 3.0, "min": 1.0, "max": 10, "step": 0.01}),
-                     "min_overlap": ("INT", {"default": 5, "min": 0, "max": 512, "step": 1}),
-                     "filter_segs_dilation": ("INT", {"default": 20, "min": -255, "max": 255, "step": 1}),
-                     "mask_irregularity": ("FLOAT", {"default": 0, "min": 0, "max": 1.0, "step": 0.01}),
-                     "irregular_mask_mode": (["Reuse fast", "Reuse quality", "All random fast", "All random quality"],)
-                    },
-                "optional": {
-                    "filter_in_segs_opt": ("SEGS", ),
-                    "filter_out_segs_opt": ("SEGS", ),
-                    }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSEGSApplyCropRegionHook",
+            display_name="Apply Crop Region Hook (SEGS)",
+            category="ImpactPack/Util",
+            description="Gives each SEG the crop region that the detailer hook makes of it, as a detector with that hook does.\n"
+                        "Use it on SEGS from nodes that take no detailer hook, such as Make Tile SEGS or MASK to SEGS.\n"
+                        "Place it before Control Net Apply (SEGS), which crops its control image for the crop region the SEG has then.",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+                io.Custom("DETAILER_HOOK").Input("detailer_hook", tooltip="A hook that changes crop regions, such as CropRegionMultipleDetailerHookProvider. Its other effects are not applied here."),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS",)
+    @classmethod
+    def execute(cls, segs, detailer_hook):
+        h, w = segs[0]
+        new_segs = []
+        for seg in segs[1]:
+            crop_region = detailer_hook.post_crop_region(w, h, seg.bbox, seg.crop_region)
+            if list(crop_region) != list(seg.crop_region):
+                x1, y1, x2, y2 = crop_region
+                ox1, oy1, ox2, oy2 = seg.crop_region
+                ix1, iy1 = max(x1, ox1), max(y1, oy1)
+                ix2, iy2 = max(ix1, min(x2, ox2)), max(iy1, min(y2, oy2))
 
-    FUNCTION = "doit"
+                old_mask = seg.cropped_mask
+                shape = (*old_mask.shape[:-2], y2 - y1, x2 - x1)
+                mask = old_mask.new_zeros(shape) if isinstance(old_mask, torch.Tensor) else np.zeros(shape, dtype=old_mask.dtype)
+                mask[..., iy1 - y1:iy2 - y1, ix1 - x1:ix2 - x1] = old_mask[..., iy1 - oy1:iy2 - oy1, ix1 - ox1:ix2 - ox1]
+                seg = seg._replace(cropped_image=None, cropped_mask=mask, crop_region=crop_region)
+            new_segs.append(seg)
 
-    CATEGORY = "ImpactPack/__for_testing"
+        return io.NodeOutput((segs[0], new_segs))
 
-    @staticmethod
-    def doit(images, bbox_size, crop_factor, min_overlap, filter_segs_dilation, mask_irregularity=0, irregular_mask_mode="Reuse fast", filter_in_segs_opt=None, filter_out_segs_opt=None):
+
+class MakeTileSEGS(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactMakeTileSEGS",
+            display_name="Make Tile SEGS",
+            category="ImpactPack/__for_testing",
+            inputs=[
+                io.Image.Input("images"),
+                io.Int.Input("bbox_size", default=512, min=64, max=4096, step=8),
+                io.Float.Input("crop_factor", default=3.0, min=1.0, max=10, step=0.01),
+                io.Int.Input("min_overlap", default=5, min=0, max=512, step=1),
+                io.Int.Input("filter_segs_dilation", default=20, min=-255, max=255, step=1),
+                io.Float.Input("mask_irregularity", default=0, min=0, max=1.0, step=0.01),
+                io.Combo.Input("irregular_mask_mode", options=["Reuse fast", "Reuse quality", "All random fast", "All random quality"]),
+                io.Custom("SEGS").Input("filter_in_segs_opt", optional=True),
+                io.Custom("SEGS").Input("filter_out_segs_opt", optional=True),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
+
+    @classmethod
+    def execute(cls, images, bbox_size, crop_factor, min_overlap, filter_segs_dilation, mask_irregularity=0, irregular_mask_mode="Reuse fast", filter_in_segs_opt=None, filter_out_segs_opt=None):
         if bbox_size <= 2*min_overlap:
             new_min_overlap = bbox_size / 2
             logging.info(f"[MakeTileSEGS] min_overlap should be greater than bbox_size. (value changed: {min_overlap} => {new_min_overlap})")
@@ -1755,13 +1924,11 @@ class MakeTileSEGS:
             elif irregular_mask_mode == "All random fast":
                 mask_quality = 512
 
-        # compensate overlap/bbox_size for irregular mask
         if mask_irregularity > 0:
             compensate = max(6, int(mask_quality * mask_irregularity / 4))
             min_overlap += compensate
             bbox_size += compensate*2
 
-        # create exclusion mask
         if filter_out_segs_opt is not None:
             exclusion_mask = core.segs_to_combined_mask(filter_out_segs_opt)
             exclusion_mask = utils.make_3d_mask(exclusion_mask)
@@ -1778,7 +1945,7 @@ class MakeTileSEGS:
 
             a, b = core.mask_to_segs(and_mask, True, 1.0, False, 0)
             if len(b) == 0:
-                return ((a, b),)
+                return io.NodeOutput((a, b))
 
             start_x, start_y, c, d = b[0].crop_region
             w = c - start_x
@@ -1789,7 +1956,6 @@ class MakeTileSEGS:
             h, w = ih, iw
             and_mask = None
 
-        # calculate tile factors
         if bbox_size > h or bbox_size > w:
             new_bbox_size = min(bbox_size, min(w, h))
             logging.info(f"[MaskTileSEGS] bbox_size is greater than resolution (value changed: {bbox_size} => {new_bbox_size}")
@@ -1854,9 +2020,8 @@ class MakeTileSEGS:
                     if mask_cache is not None:
                         core.adaptive_mask_paste(mask, mask_cache, (rel_left, rel_top, rel_right, rel_bot))
                     else:
-                        core.random_mask(mask, (rel_left, rel_top, rel_right, rel_bot), factor=mask_irregularity, size=mask_quality)
+                        core.random_mask(mask, (rel_left, rel_top, rel_right, rel_bot), factor=mask_irregularity, size=mask_quality, seed=j * n_horizontal + i)
 
-                    # corner filling
                     if rel_left == 0:
                         pad = int((x2 - x1) / 8)
                         mask[rel_top:rel_bot, :pad] = 1.0
@@ -1894,8 +2059,8 @@ class MakeTileSEGS:
                 x += bbox_size - w_overlap_size
             y += bbox_size - h_overlap_size
 
-        res = (ih, iw), new_segs  # segs
-        return (res,)
+        res = (ih, iw), new_segs
+        return io.NodeOutput(res)
 
 
 class SEGSUpscaler:
@@ -1963,8 +2128,27 @@ class SEGSUpscaler:
 
             seg_seed = seed + i
 
+            cropped_controls = {}
+            cropped_positive = [
+                [condition, {
+                    k: core.crop_condition_mask(v, new_image, seg.crop_region) if k == "mask" else
+                       core.crop_condition_control(v, new_image, seg.crop_region, cropped_controls) if k == "control" else v
+                    for k, v in details.items()
+                }]
+                for condition, details in positive
+            ]
+
+            cropped_negative = [
+                [condition, {
+                    k: core.crop_condition_mask(v, new_image, seg.crop_region) if k == "mask" else
+                       core.crop_condition_control(v, new_image, seg.crop_region, cropped_controls) if k == "control" else v
+                    for k, v in details.items()
+                }]
+                for condition, details in negative
+            ]
+
             enhanced_image = segs_upscaler.img2img_segs(cropped_image, model, clip, vae, seg_seed, steps, cfg, sampler_name, scheduler,
-                                                        positive, negative, denoise,
+                                                        cropped_positive, cropped_negative, denoise,
                                                         noise_mask=cropped_mask, control_net_wrapper=seg.control_net_wrapper,
                                                         inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather, scheduler_func_opt=scheduler_func_opt)
             if enhanced_image is not None:

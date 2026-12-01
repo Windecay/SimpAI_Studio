@@ -7,8 +7,11 @@ import traceback
 from io import BytesIO
 
 import comfy
+import comfy.model_base
+import comfy.sd
 import folder_paths
 import impact
+import impact.bridge_nodes as bridge_nodes
 import impact.core as core
 import impact.impact_pack as impact_pack
 import impact.utils as utils
@@ -16,84 +19,207 @@ import nodes
 import numpy as np
 import torchvision
 from aiohttp import web
+from comfy_execution.graph_utils import is_link
 from impact.utils import to_tensor
 from PIL import Image
-from segment_anything import SamPredictor, sam_model_registry
+from segment_anything import SamPredictor
 from server import PromptServer
 
-sam_predictor = None
-default_sam_model_name = os.path.join(impact_pack.model_path, "sams", "sam_vit_b_01ec64.pth")
+# the masks of the prompt points on the image of the last /sam/prepare.
+# The editor places its models itself and never goes through ComfyUI's model management: it runs beside a workflow,
+# whose models it must not load, unload or move.
+predict_masks = None
 
 sam_lock = threading.Condition()
 
 last_prepare_data = None
 
+# from the answer of /sam/prepare until its thread has loaded the model or failed: /sam/detect waits for it
+sam_loading = False
 
-def async_prepare_sam(image_dir, model_name, filename):
+sam_kinds = ('sam', 'sam2', 'sam3')
+
+# where the README tells to download the models of each kind
+sam_model_sources = {
+    'sam': {"links": [["sam_vit_b_01ec64.pth", "https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth"],
+                      ["The SAM models converted to .safetensors (kornia/sam)", "https://huggingface.co/kornia/sam"],
+                      ["MobileSAM (mobile_sam.pt)", "https://github.com/ChaoningZhang/MobileSAM"]]},
+    'sam2': {"links": [["The SAM2 models (facebookresearch/sam2)", "https://github.com/facebookresearch/sam2"]],
+             "names": list(impact_pack.sam2_config_table)},
+    'sam3': {"links": [["sam3.1_multiplex_fp16.safetensors (1.75 GB)", "https://huggingface.co/Comfy-Org/sam3.1/resolve/main/checkpoints/sam3.1_multiplex_fp16.safetensors"],
+                       ["SAM License", "https://huggingface.co/Comfy-Org/sam3.1/blob/main/LICENSE"]],
+             "command": "hf download Comfy-Org/sam3.1 checkpoints/sam3.1_multiplex_fp16.safetensors --local-dir models"},
+}
+
+
+def sam_kind_of(model_name):
+    if impact_pack.is_sam3(model_name):
+        return 'sam3'
+    if model_name in impact_pack.sam2_config_table:
+        return 'sam2'
+    return 'sam'
+
+
+def sam_editor_models():
+    """The only models that the SAM editor loads, as {kind: {name: path}}: the files that SAMLoader lists, of a kind that the pack can build."""
+    models = {kind: {} for kind in sam_kinds}
+    model_files = impact_pack.sam_model_files()
+    if "inpaint" in folder_paths.folder_names_and_paths:
+        model_files.extend(
+            name for name in folder_paths.get_filename_list("inpaint")
+            if 'hq' not in name and name.endswith(('.pt', '.pth', '.safetensors')) and name not in model_files
+        )
+    for name in model_files:
+        kind = sam_kind_of(name)
+        # a SAM2 file that sam2_config_table does not name has no config to build it with
+        if kind == 'sam' and os.path.basename(name).lower().startswith('sam2'):
+            continue
+        path = folder_paths.get_full_path("sams", name)
+        if path is None and "inpaint" in folder_paths.folder_names_and_paths:
+            path = folder_paths.get_full_path("inpaint", name)
+        if path is None and kind == 'sam3':
+            path = folder_paths.get_full_path("checkpoints", name)
+        if path is not None:
+            models[kind][name] = path
+    return models
+
+
+def sam_editor_model(kind, model_name):
+    """The path of the model to load and what keeps the editor from loading it.
+    The name is only looked up in sam_editor_models(), never made into a path, so no other file is loaded."""
+    models = sam_editor_models()[kind]
+    path = models.get(model_name)
+    missing = []
+    if path is None:
+        missing.append('model_not_found' if models else 'no_model_of_kind')
+    if kind == 'sam2' and not core.is_sam2_available:
+        missing.append('sam2_package_missing')
+    if kind == 'sam3' and not hasattr(comfy.model_base, 'SAM3'):
+        missing.append('sam3_unsupported')
+    return path, missing
+
+
+def async_prepare_sam(*args):
+    global sam_loading
     with sam_lock:
-        global sam_predictor
+        try:
+            prepare_sam(*args)
+        finally:
+            sam_loading = False
+            sam_lock.notify_all()
 
-        if 'vit_h' in model_name:
-            model_kind = 'vit_h'
-        elif 'vit_l' in model_name:
-            model_kind = 'vit_l'
-        else:
-            model_kind = 'vit_b'
 
-        sam_model = sam_model_registry[model_kind](checkpoint=model_name)
-        sam_predictor = SamPredictor(sam_model)
+def prepare_sam(kind, model_name, model_path, cpu, filename):
+    with sam_lock:
+        global predict_masks
+        predict_masks = None
 
-        image_path = os.path.join(image_dir, filename)
-        image = nodes.LoadImage().load_image(image_path)[0]
+        image = nodes.LoadImage().load_image(filename)[0]
         image = np.clip(255. * image.cpu().numpy().squeeze(), 0, 255).astype(np.uint8)
 
-        if impact.config.get_config()['sam_editor_cpu']:
-            device = 'cpu'
-        else:
+        if kind == 'sam3':
+            # SAMLoader's checkpoint loader may hand the model to the model management at once; this loader never does
+            sam = core.SAM3Wrapper(comfy.sd.load_diffusion_model(model_path))
+            # SAM3 takes its input on ComfyUI's device and encodes the image with every prompt
+            model = sam.model.model
             device = comfy.model_management.get_torch_device()
 
-        sam_predictor.model.to(device=device)
-        sam_predictor.set_image(image, "RGB")
-        sam_predictor.model.cpu()
+            def predict(points, plabs, threshold):
+                return sam.predict(image, points, plabs, None, threshold)
+        else:
+            if kind == 'sam2':
+                predictor = core.SAM2ImagePredictor(core.build_sam2(impact_pack.sam2_config_table[model_name], model_path, device="cpu"))
+            else:
+                predictor = SamPredictor(core.load_sam(impact_pack.sam_vit_kind(model_name), model_path))
+
+            model = predictor.model
+            device = 'cpu' if cpu else comfy.model_management.get_torch_device()
+
+            model.to(device=device)
+            predictor.set_image(image)
+            model.cpu()
+
+            def predict(points, plabs, threshold):
+                return core.sam_predict(predictor, points, plabs, None, threshold)
+
+        def predict_on_device(points, plabs, threshold):
+            model.to(device=device)
+            try:
+                return predict(points, plabs, threshold)
+            finally:
+                model.cpu()
+
+        predict_masks = predict_on_device
+
+
+@PromptServer.instance.routes.get("/impact/sam/models")
+async def sam_models(request):
+    config = impact.config.get_config()
+    return web.json_response({"models": {kind: list(models) for kind, models in sam_editor_models().items()},
+                              "ini": {"model": config['sam_editor_model'], "cpu": config['sam_editor_cpu']}})
 
 
 @PromptServer.instance.routes.post("/sam/prepare")
 async def sam_prepare(request):
-    global sam_predictor
-    global last_prepare_data
+    global last_prepare_data, sam_loading
     data = await request.json()
+    accepted = data.pop('accept_running_workflow', False) is True
 
     with sam_lock:
-        if last_prepare_data is not None and last_prepare_data == data:
-            # already loaded: skip -- prevent redundant loading
+        if predict_masks is not None and last_prepare_data == data:
             return web.Response(status=200)
 
-        last_prepare_data = data
-
-        model_name = 'sam_vit_b_01ec64.pth'
+        config = impact.config.get_config()
         if data['sam_model_name'] == 'auto':
-            model_name = impact.config.get_config()['sam_editor_model']
+            model_name = config['sam_editor_model']
+            kind = sam_kind_of(model_name)
+        else:
+            model_name, kind = data['sam_model_name'], data.get('sam_kind')
+            if kind not in sam_kinds or not isinstance(model_name, str):
+                return web.Response(status=400, text="Unknown SAM kind or model")
 
-        model_path = folder_paths.get_full_path("inpaint", model_name)
+        model_path, missing = sam_editor_model(kind, model_name)
+        if missing:
+            logging.error(f"[Impact Pack] The SAM editor cannot use the selected {kind} model: {', '.join(missing)}")
+            guide = {"kind": kind, "missing": missing}
+            if model_path is None:
+                folders = folder_paths.get_folder_paths("sams")
+                if "inpaint" in folder_paths.folder_names_and_paths:
+                    folders += folder_paths.get_folder_paths("inpaint")
+                if kind == 'sam3':
+                    folders += folder_paths.get_folder_paths("checkpoints")
+                guide.update(sam_model_sources[kind], folders=folders)
+            if 'sam2_package_missing' in missing:
+                guide["install"] = core.sam2_install_command
+            if 'sam3_unsupported' in missing:
+                guide["message"] = core.sam3_unavailable_message
+            return web.json_response(guide, status=400)
 
-        if model_path is None:
-            logging.error(f"[Impact Pack] The '{model_name}' model file cannot be found in any sams model path.")
-            return web.Response(status=400)
-
-        logging.info(f"[Impact Pack] Loading SAM model '{model_path}'")
-
-        filename, image_dir = folder_paths.annotated_filepath(data["filename"])
+        filename = data["filename"]
+        _, image_dir = folder_paths.annotated_filepath(filename)
 
         if image_dir is None:
             typ = data['type'] if data['type'] != '' else 'output'
-            image_dir = folder_paths.get_directory_by_type(typ)
-            if data['subfolder'] is not None and data['subfolder'] != '':
-                image_dir += f"/{data['subfolder']}"
+            if folder_paths.get_directory_by_type(typ) is None:
+                return web.Response(status=400)
+            filename = f"{os.path.join(data['subfolder'] or '', filename)} [{typ}]"
 
-        if image_dir is None:
+        try:
+            folder_paths.get_annotated_filepath(filename)
+        except ValueError:
             return web.Response(status=400)
 
-        thread = threading.Thread(target=async_prepare_sam, args=(image_dir, model_path, filename,))
+        # a running workflow needs its memory: the editor loads beside it only when the user accepts that
+        running, _ = PromptServer.instance.prompt_queue.get_current_queue_volatile()
+        if running and not accepted:
+            return web.json_response({"reason": "workflow_running"}, status=409)
+
+        logging.info(f"[Impact Pack] Loading SAM model '{model_path}'")
+        cpu = data.get('sam_editor_cpu', config['sam_editor_cpu']) is True
+
+        last_prepare_data = data
+        sam_loading = True
+        thread = threading.Thread(target=async_prepare_sam, args=(kind, model_name, model_path, cpu, filename,))
         thread.start()
 
         logging.info("[Impact Pack] SAM model loaded. ")
@@ -102,67 +228,49 @@ async def sam_prepare(request):
 
 @PromptServer.instance.routes.post("/sam/release")
 async def release_sam(request):
-    global sam_predictor
+    global predict_masks
 
     with sam_lock:
-        temp = sam_predictor
-        del temp
-        sam_predictor = None
+        predict_masks = None
 
     logging.info("[Impact Pack]: unloading SAM model")
+    return web.Response(status=200)
 
 
 @PromptServer.instance.routes.post("/sam/detect")
 async def sam_detect(request):
-    global sam_predictor
+    data = await request.json()
+
+    points = []
+    plabs = []
+
+    for p in data['positive_points']:
+        points.append(p)
+        plabs.append(1)
+
+    for p in data['negative_points']:
+        points.append(p)
+        plabs.append(0)
+
     with sam_lock:
-        if sam_predictor is not None:
-            if impact.config.get_config()['sam_editor_cpu']:
-                device = 'cpu'
-            else:
-                device = comfy.model_management.get_torch_device()
-
-            sam_predictor.model.to(device=device)
-            try:
-                data = await request.json()
-
-                positive_points = data['positive_points']
-                negative_points = data['negative_points']
-                threshold = data['threshold']
-
-                points = []
-                plabs = []
-
-                for p in positive_points:
-                    points.append(p)
-                    plabs.append(1)
-
-                for p in negative_points:
-                    points.append(p)
-                    plabs.append(0)
-
-                detected_masks = core.sam_predict(sam_predictor, points, plabs, None, threshold)
-                mask = utils.combine_masks2(detected_masks)
-
-                if mask is None:
-                    return web.Response(status=400)
-
-                image = mask.reshape((-1, 1, mask.shape[-2], mask.shape[-1])).movedim(1, -1).expand(-1, -1, -1, 3)
-                i = 255. * image.cpu().numpy()
-
-                img = Image.fromarray(np.clip(i[0], 0, 255).astype(np.uint8))
-
-                img_buffer = io.BytesIO()
-                img.save(img_buffer, format='png')
-
-                headers = {'Content-Type': 'image/png'}
-            finally:
-                sam_predictor.model.to(device="cpu")
-
-            return web.Response(body=img_buffer.getvalue(), headers=headers)
-
-        else:
+        sam_lock.wait_for(lambda: not sam_loading)
+        if predict_masks is None:
             return web.Response(status=400)
+
+        mask = utils.combine_masks2(predict_masks(points, plabs, data['threshold']))
+
+    if mask is None:
+        return web.Response(status=400)
+
+    image = mask.reshape((-1, 1, mask.shape[-2], mask.shape[-1])).movedim(1, -1).expand(-1, -1, -1, 3)
+    i = 255. * image.cpu().numpy()
+
+    img = Image.fromarray(np.clip(i[0], 0, 255).astype(np.uint8))
+
+    img_buffer = io.BytesIO()
+    img.save(img_buffer, format='png')
+
+    return web.Response(body=img_buffer.getvalue(), headers={'Content-Type': 'image/png'})
 
 
 @PromptServer.instance.routes.get("/impact/wildcards/refresh")
@@ -288,7 +396,11 @@ async def set_previewbridge_image(request):
                 else:
                     output_dir = folder_paths.get_temp_directory()
 
-            file = os.path.join(output_dir, subfolder, filename)
+            output_dir = os.path.abspath(output_dir)
+            file = os.path.abspath(os.path.join(output_dir, subfolder, filename))
+            if os.path.commonpath((output_dir, file)) != output_dir:
+                return web.Response(status=400)
+
             item = {
                 'filename': filename,
                 'type': path_type,
@@ -313,6 +425,20 @@ async def get_previewbridge_image(request):
             return web.json_response(path_item)
 
     return web.Response(status=400)
+
+
+@PromptServer.instance.routes.get("/impact/view/pb_alpha_preview")
+async def view_previewbridge_alpha_preview(request):
+    query = request.rel_url.query
+    try:
+        picture = bridge_nodes.PreviewBridge.alpha_preview(query["node_id"], query["alpha_as_mask"] == "true", int(query.get("index", 0)))
+    except (KeyError, ValueError):
+        return web.Response(status=400)
+    if picture is None:
+        return web.Response(status=404)
+    data = BytesIO()
+    Image.fromarray(np.clip(255. * picture[0].cpu().numpy(), 0, 255).astype(np.uint8)).save(data, "PNG", compress_level=1)
+    return web.Response(body=data.getvalue(), content_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @PromptServer.instance.routes.get("/impact/view/pb_id_image")
@@ -343,10 +469,8 @@ def onprompt_for_switch(json_data):
 
         cls = v['class_type']
         if cls == 'ImpactInversedSwitch':
-            # if 'sel_mode' is 'select_on_prompt'
             if 'sel_mode' in v['inputs'] and v['inputs']['sel_mode'] and 'select' in v['inputs']:
                 select_input = v['inputs']['select']
-                # if 'select' is converted input
                 if isinstance(select_input, list) and len(select_input) == 2:
                     input_node = json_data['prompt'][select_input[0]]
                     if input_node['class_type'] == 'ImpactInt' and 'inputs' in input_node and 'value' in input_node['inputs']:
@@ -357,10 +481,8 @@ def onprompt_for_switch(json_data):
                     inversed_switch_info[k] = select_input
 
         elif cls in ['ImpactSwitch', 'LatentSwitch', 'SEGSSwitch', 'ImpactMakeImageList']:
-            # if 'sel_mode' is 'select_on_prompt'
             if 'sel_mode' in v['inputs'] and v['inputs']['sel_mode'] and 'select' in v['inputs']:
                 select_input = v['inputs']['select']
-                # if 'select' is converted input
                 if isinstance(select_input, list) and len(select_input) == 2:
                     input_node = json_data['prompt'][select_input[0]]
                     if input_node['class_type'] == 'ImpactInt' and 'inputs' in input_node and 'value' in input_node['inputs']:
@@ -374,7 +496,6 @@ def onprompt_for_switch(json_data):
                     onprompt_switch_info[k] = select_input
 
                 if k in onprompt_switch_info and f'input{onprompt_switch_info[k]}' not in v['inputs']:
-                    # disconnect output
                     disabled_switch.add(k)
 
         elif cls == 'ImpactConditionalBranchSelMode':
@@ -392,6 +513,7 @@ def onprompt_for_switch(json_data):
                 else:
                     onprompt_cond_branch_info[k] = cond_input
 
+    unused_inversed_switches = set(inversed_switch_info)
     for k, v in json_data['prompt'].items():
         disable_targets = set()
 
@@ -401,7 +523,7 @@ def onprompt_for_switch(json_data):
                     if vv[1] + 1 != inversed_switch_info[vv[0]]:
                         disable_targets.add(kk)
                     else:
-                        del inversed_switch_info[k]
+                        unused_inversed_switches.discard(vv[0])
 
                 if vv[0] in disabled_switch:
                     disable_targets.add(kk)
@@ -421,9 +543,8 @@ def onprompt_for_switch(json_data):
         for kk in disable_targets:
             del v['inputs'][kk]
 
-    # inversed_switch - select out of range
-    for target in inversed_switch_info.keys():
-        del json_data['prompt'][target]['inputs']['input']
+    for target in unused_inversed_switches:
+        json_data['prompt'][target]['inputs'].pop('input', None)
 
 
 def onprompt_for_pickers(json_data):
@@ -437,7 +558,6 @@ def onprompt_for_pickers(json_data):
         if cls == 'ImpactSEGSPicker':
             detected_pickers.add(k)
 
-    # garbage collection
     keys_to_remove = [key for key in segs_picker_map if key not in detected_pickers]
     for key in keys_to_remove:
         del segs_picker_map[key]
@@ -448,12 +568,10 @@ def gc_preview_bridge_cache(json_data):
 
     for key in list(core.preview_bridge_cache.keys()):
         if key not in prompt_keys:
-            # print(f"key deleted [PB]: {key}")
             del core.preview_bridge_cache[key]
 
     for key in list(core.preview_bridge_last_mask_cache.keys()):
         if key not in prompt_keys:
-            # print(f"key deleted [PB_last_mask]: {key}")
             del core.preview_bridge_last_mask_cache[key]
 
 
@@ -508,6 +626,18 @@ def find_input_value(input_node, prompt, input_type=int, input_keys=('value',)):
     return input_val
 
 
+def _constant_text(value, prompt):
+    if isinstance(value, str):
+        return value
+    if not is_link(value) or type(value[1]) is not int or value[1] != 0:
+        return None
+    source = prompt.get(value[0], {})
+    if source.get('class_type') not in ('PrimitiveString', 'PrimitiveStringMultiline'):
+        return None
+    text = source.get('inputs', {}).get('value')
+    return text if isinstance(text, str) else None
+
+
 def onprompt_populate_wildcards(json_data):
     prompt = json_data['prompt']
 
@@ -516,7 +646,6 @@ def onprompt_populate_wildcards(json_data):
         if 'class_type' in v and (v['class_type'] == 'ImpactWildcardEncode' or v['class_type'] == 'ImpactWildcardProcessor'):
             inputs = v['inputs']
 
-            # legacy adapter
             if isinstance(inputs['mode'], bool):
                 if inputs['mode']:
                     new_mode = 'populate'
@@ -526,17 +655,19 @@ def onprompt_populate_wildcards(json_data):
                 inputs['mode'] = new_mode
 
             if inputs['mode'] == 'populate' and isinstance(inputs['populated_text'], str):
+                wildcard_text = _constant_text(inputs['wildcard_text'], prompt)
+                if wildcard_text is None:
+                    logging.info("[Impact Pack] Node %s: wildcard_text requires text or a core string constant. "
+                                 "Connect runtime text to populated_text.", k)
+                    continue
+
                 if isinstance(inputs['seed'], list):
                     try:
                         input_node = prompt[inputs['seed'][0]]
                         if input_node['class_type'] == 'ImpactInt':
                             input_seed = int(input_node['inputs']['value'])
-                            if not isinstance(input_seed, int):
-                                continue
                         elif input_node['class_type'] == 'Seed (rgthree)':
                             input_seed = int(input_node['inputs']['seed'])
-                            if not isinstance(input_seed, int):
-                                continue
                         else:
                             input_seed = find_input_value(input_node, prompt=prompt, input_type=int, input_keys=('int', 'seed', 'value'))
                             if input_seed is None:
@@ -547,11 +678,20 @@ def onprompt_populate_wildcards(json_data):
                 else:
                     input_seed = int(inputs['seed'])
 
-                inputs['populated_text'] = impact.wildcards.process(inputs['wildcard_text'], input_seed)
+                inputs['populated_text'] = impact.wildcards.process(wildcard_text, input_seed)
                 inputs['mode'] = 'reproduce'
 
                 PromptServer.instance.send_sync("impact-node-feedback", {"node_id": k, "widget_name": "populated_text", "type": "STRING", "value": inputs['populated_text']})
                 updated_widget_values[k] = inputs['populated_text']
+
+            populated_text = _constant_text(inputs['populated_text'], prompt)
+            if isinstance(inputs['seed'], int) and populated_text is not None:
+                if impact.wildcards.is_static_text(populated_text):
+                    inputs['seed'] = 0
+            elif isinstance(inputs['seed'], int):
+                seed = impact.wildcards.recorded_static_seed(prompt, k)
+                if seed is not None:
+                    inputs['seed'] = seed
 
             if inputs['mode'] == 'reproduce':
                 PromptServer.instance.send_sync("impact-node-feedback", {"node_id": k, "widget_name": "mode", "type": "STRING", "value": 'populate'})
@@ -567,6 +707,9 @@ def onprompt_populate_wildcards(json_data):
                         if key in updated_widget_values:
                             widgets_values[1] = updated_widget_values[key]
                             widgets_values[2] = "reproduce"
+                            if "widgets_values_named" in node:
+                                node["widgets_values_named"].update(
+                                    populated_text=updated_widget_values[key], mode="reproduce")
 
 
 def onprompt_for_remote(json_data):
@@ -594,15 +737,19 @@ def onprompt_for_remote(json_data):
                         widget_type = 'INT'
 
                     if widget_type is None:
-                        break
+                        continue
 
                     target_inputs[widget_name] = inputs['value']
                     PromptServer.instance.send_sync("impact-node-feedback", {"node_id": node_id, "widget_name": widget_name, "type": widget_type, "value": inputs['value']})
 
 
 def onprompt(json_data):
+    # ComfyUI calls the handlers with every POST /prompt, and refuses one without a prompt afterwards
+    if 'prompt' not in json_data:
+        return json_data
+
     try:
-        onprompt_for_remote(json_data)  # NOTE: top priority
+        onprompt_for_remote(json_data)
         onprompt_for_switch(json_data)
         onprompt_for_pickers(json_data)
         onprompt_populate_wildcards(json_data)

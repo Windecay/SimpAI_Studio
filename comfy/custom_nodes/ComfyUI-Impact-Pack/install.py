@@ -8,16 +8,17 @@ import traceback
 
 
 if sys.argv[0] == 'install.py':
-    sys.path.append('.')   # for portable version
+    sys.path.append('.')
 
 
-impact_path = os.path.join(os.path.dirname(__file__), "modules")
+pack_path = os.path.dirname(os.path.abspath(__file__))
+impact_path = os.path.join(pack_path, "modules")
 
 
 comfy_path = os.environ.get('COMFYUI_PATH')
 if comfy_path is None:
-    print(f"\nWARN: The `COMFYUI_PATH` environment variable is not set. Assuming `{os.path.dirname(__file__)}/../../` as the ComfyUI path.", file=sys.stderr)
-    comfy_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+    comfy_path = os.path.dirname(os.path.dirname(pack_path))
+    print(f"\nWARN: The `COMFYUI_PATH` environment variable is not set. Assuming `{comfy_path}` as the ComfyUI path.", file=sys.stderr)
 
 model_path = os.environ.get('COMFYUI_MODEL_PATH')
 if model_path is None:
@@ -36,7 +37,6 @@ sys.path.append(impact_path)
 sys.path.append(comfy_path)
 
 
-# ---
 def handle_stream(stream, is_stdout):
     stream.reconfigure(encoding=locale.getpreferredencoding(), errors='replace')
 
@@ -64,7 +64,6 @@ def process_wrap(cmd_str, cwd=None, handler=None, env=None):
     stderr_thread.join()
 
     return process.wait()
-# ---
 
 
 try:
@@ -77,14 +76,14 @@ try:
         new_env["COMFYUI_PATH"] = comfy_path
         new_env["COMFYUI_MODEL_PATH"] = model_path
 
-        # Download model
         print("### ComfyUI-Impact-Pack: Check basic models")
         sam_path = os.path.join(model_path, "sams")
         onnx_path = os.path.join(model_path, "onnx")
 
-        if not os.path.exists(os.path.join(os.path.dirname(__file__), '..', 'skip_download_model')):
+        if not os.path.exists(os.path.join(os.path.dirname(pack_path), 'skip_download_model')):
             try:
                 if not os.path.exists(os.path.join(sam_path, "sam_vit_b_01ec64.pth")):
+                    print(f"### ComfyUI-Impact-Pack: Downloading sam_vit_b_01ec64.pth (375 MB) to '{sam_path}'. This can take a while.", flush=True)
                     download_url("https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth", sam_path)
             except:
                 print("[Impact Pack] Failed to auto-download model files. Please download them manually.")
@@ -95,14 +94,13 @@ try:
 
         impact.config.write_config()
 
-        # Remove legacy subpack
         try:
-            subpack_path = os.path.join(os.path.dirname(__file__), 'impact_subpack')
+            subpack_path = os.path.join(pack_path, 'impact_subpack')
             if os.path.exists(subpack_path):
                 shutil.rmtree(subpack_path)
                 print(f"Legacy subpack is detected. '{subpack_path}' is removed.")
                 
-            subpack_path = os.path.join(os.path.dirname(__file__), 'subpack')
+            subpack_path = os.path.join(pack_path, 'subpack')
             if os.path.exists(subpack_path):
                 shutil.rmtree(subpack_path)
                 print(f"Legacy subpack is detected. '{subpack_path}' is removed.")

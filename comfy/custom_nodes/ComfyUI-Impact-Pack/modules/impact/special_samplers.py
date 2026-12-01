@@ -1,9 +1,11 @@
 import math
 import impact.core as core
+from impact.node_base import ImpactNode
+from comfy_api.latest import io
 from comfy_extras.nodes_custom_sampler import Noise_RandomNoise
 from nodes import MAX_RESOLUTION
 import nodes
-from impact.impact_sampling import KSamplerWrapper, KSamplerAdvancedWrapper, separated_sample, impact_sample
+from impact.impact_sampling import KSamplerWrapper, KSamplerAdvancedWrapper, separated_sample, impact_sample, composite_masked, scheduler_node_sigmas
 import comfy
 import torch
 import numpy as np
@@ -125,8 +127,9 @@ class TwoSamplersForMask:
     def doit(latent_image, base_sampler, mask_sampler, mask):
         inv_mask = torch.where(mask != 1.0, torch.tensor(1.0), torch.tensor(0.0))
 
-        latent_image['noise_mask'] = inv_mask
-        new_latent_image = base_sampler.sample(latent_image)
+        new_latent_image = latent_image.copy()
+        new_latent_image['noise_mask'] = inv_mask
+        new_latent_image = base_sampler.sample(new_latent_image)
 
         new_latent_image['noise_mask'] = mask
         new_latent_image = mask_sampler.sample(new_latent_image)
@@ -169,31 +172,27 @@ class TwoAdvancedSamplersForMask:
                                       additional_sampler="AUTO", additional_sigma_ratio=0.3)
 
 
-class RegionalPrompt:
+class RegionalPrompt(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                    "mask": ("MASK", {"tooltip": "region mask"}),
-                    "advanced_sampler": ("KSAMPLER_ADVANCED", {"tooltip": "sampler for specified region"}),
-                    },
-                "optional": {
-                    "variation_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "Sets the extra seed to be used for noise variation."}),
-                    "variation_strength": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "Sets the strength of the noise variation."}),
-                    "variation_method": (["linear", "slerp"], {"tooltip": "Sets how the original noise and extra noise are blended together."}),
-                    }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="RegionalPrompt",
+            display_name="RegionalPrompt",
+            category="ImpactPack/Regional",
+            inputs=[
+                io.Mask.Input("mask", tooltip="region mask"),
+                io.Custom("KSAMPLER_ADVANCED").Input("advanced_sampler", tooltip="sampler for specified region"),
+                io.Int.Input("variation_seed", optional=True, default=0, min=0, max=0xffffffffffffffff, tooltip="Sets the extra seed to be used for noise variation."),
+                io.Float.Input("variation_strength", optional=True, default=0.0, min=0.0, max=1.0, step=0.01, tooltip="Sets the strength of the noise variation."),
+                io.Combo.Input("variation_method", options=["linear", "slerp"], optional=True, tooltip="Sets how the original noise and extra noise are blended together."),
+            ],
+            outputs=[io.Custom("REGIONAL_PROMPTS").Output(tooltip="regional prompts. (Can be used in the RegionalSampler.)")],
+        )
 
-    OUTPUT_TOOLTIPS = ("regional prompts. (Can be used in the RegionalSampler.)", )
-
-    RETURN_TYPES = ("REGIONAL_PROMPTS", )
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Regional"
-
-    @staticmethod
-    def doit(mask, advanced_sampler, variation_seed=0, variation_strength=0.0, variation_method="linear"):
+    @classmethod
+    def execute(cls, mask, advanced_sampler, variation_seed=0, variation_strength=0.0, variation_method="linear"):
         regional_prompt = core.REGIONAL_PROMPT(mask, advanced_sampler, variation_seed=variation_seed, variation_strength=variation_strength, variation_method=variation_method)
-        return ([regional_prompt], )
+        return io.NodeOutput([regional_prompt])
 
 
 class CombineRegionalPrompts:
@@ -278,7 +277,24 @@ class ConcatConditionings:
 
             conditioning_to = out
 
-        return (out, )
+        return (conditioning_to, )
+
+
+def seed_of_step(sampler, seed, step):
+    if sampler.draws_noise_in_each_call():
+        # ComfyUI adds 1 to the seed of noise that it draws on the CPU
+        return (seed + step) % (2**64 - 1)
+    return seed
+
+
+def take_back_outside_of_mask(sampler, before, after, mask):
+    if not sampler.draws_noise_in_each_call():
+        return after
+
+    inside = comfy.utils.reshape_mask(mask, after['samples'].shape) > 0
+    result = after.copy()
+    result['samples'] = torch.where(inside.to(after['samples'].device), after['samples'], before['samples'].to(after['samples'].device))
+    return result
 
 
 class RegionalSampler:
@@ -339,11 +355,6 @@ class RegionalSampler:
         samples = samples.copy()
         samples['samples'] = comfy.sample.fix_empty_latent_channels(base_sampler.params[0], samples['samples'])
 
-        if restore_latent:
-            latent_compositor = nodes.NODE_CLASS_MAPPINGS['LatentCompositeMasked']()
-        else:
-            latent_compositor = None
-
         masks = [regional_prompt.mask.numpy() for regional_prompt in regional_prompts]
         masks = [np.ceil(mask).astype(np.int32) for mask in masks]
         combined_mask = torch.from_numpy(np.bitwise_or.reduce(masks))
@@ -393,12 +404,15 @@ class RegionalSampler:
             noise = None
 
         for i in range(start_at_step+base_only_steps, adv_steps):
-            core.update_node_status(unique_id, f"{i}/{steps} steps  |         ", ((i-start_at_step)*region_len)/total)
+            core.update_node_status(unique_id, f"{i-start_at_step}/{steps} steps  |         ", ((i-start_at_step)*region_len)/total)
 
+            before_step = new_latent_image
             new_latent_image['noise_mask'] = inv_mask
-            new_latent_image = base_sampler.sample_advanced(add_noise, seed, adv_steps, new_latent_image,
+            new_latent_image = base_sampler.sample_advanced(add_noise, seed_of_step(base_sampler, seed, i), adv_steps, new_latent_image,
                                                             start_at_step=i, end_at_step=i + 1, return_with_leftover_noise=True,
                                                             recovery_mode=additional_mode, recovery_sampler=additional_sampler, recovery_sigma_ratio=additional_sigma_ratio, noise=noise)
+            if not add_noise:
+                new_latent_image = take_back_outside_of_mask(base_sampler, before_step, new_latent_image, inv_mask)
 
             if restore_latent:
                 if 'noise_mask' in new_latent_image:
@@ -410,24 +424,25 @@ class RegionalSampler:
                 if restore_latent:
                     new_latent_image = base_latent_image.copy()
 
-                core.update_node_status(unique_id, f"{i}/{steps} steps  |  {j}/{region_len}", ((i-start_at_step)*region_len + j)/total)
+                core.update_node_status(unique_id, f"{i-start_at_step}/{steps} steps  |  {j}/{region_len}", ((i-start_at_step)*region_len + j)/total)
 
                 region_mask = regional_prompt.get_mask_erosion(overlap_factor).squeeze(0).squeeze(0)
 
+                before_step = new_latent_image
                 new_latent_image['noise_mask'] = region_mask
-                new_latent_image = regional_prompt.sampler.sample_advanced(False, seed, adv_steps, new_latent_image, i, i + 1, True,
+                new_latent_image = regional_prompt.sampler.sample_advanced(False, seed_of_step(regional_prompt.sampler, seed, i), adv_steps, new_latent_image, i, i + 1, True,
                                                                            recovery_mode=additional_mode, recovery_sampler=additional_sampler, recovery_sigma_ratio=additional_sigma_ratio)
+                new_latent_image = take_back_outside_of_mask(regional_prompt.sampler, before_step, new_latent_image, region_mask)
 
                 if restore_latent:
                     del new_latent_image['noise_mask']
-                    base_latent_image = latent_compositor.composite(base_latent_image, new_latent_image, 0, 0, False, region_mask)[0]
+                    base_latent_image = composite_masked(base_latent_image, new_latent_image, region_mask)
                     new_latent_image = base_latent_image
 
                 j += 1
 
             add_noise = False
 
-        # finalize
         core.update_node_status(unique_id, "finalize")
         if base_latent_image is not None:
             new_latent_image = base_latent_image
@@ -486,11 +501,6 @@ class RegionalSamplerAdvanced:
         new_latent_image = latent_image.copy()
         new_latent_image['samples'] = comfy.sample.fix_empty_latent_channels(base_sampler.params[0], new_latent_image['samples'])
 
-        if restore_latent:
-            latent_compositor = nodes.NODE_CLASS_MAPPINGS['LatentCompositeMasked']()
-        else:
-            latent_compositor = None
-
         masks = [regional_prompt.mask.numpy() for regional_prompt in regional_prompts]
         masks = [np.ceil(mask).astype(np.int32) for mask in masks]
         combined_mask = torch.from_numpy(np.bitwise_or.reduce(masks))
@@ -505,7 +515,7 @@ class RegionalSamplerAdvanced:
         region_masks = {}
 
         for i in range(start_at_step, end_at_step-1):
-            core.update_node_status(unique_id, f"{start_at_step+i}/{end_at_step} steps  |         ", ((i-start_at_step)*region_len)/total)
+            core.update_node_status(unique_id, f"{i}/{end_at_step} steps  |         ", ((i-start_at_step)*region_len)/total)
 
             cur_add_noise = True if i == start_at_step and add_noise else False
 
@@ -516,9 +526,12 @@ class RegionalSamplerAdvanced:
             else:
                 noise = None
 
+            before_step = new_latent_image
             new_latent_image['noise_mask'] = inv_mask
-            new_latent_image = base_sampler.sample_advanced(cur_add_noise, noise_seed, steps, new_latent_image, i, i + 1, True,
+            new_latent_image = base_sampler.sample_advanced(cur_add_noise, seed_of_step(base_sampler, noise_seed, i), steps, new_latent_image, i, i + 1, True,
                                                             recovery_mode=additional_mode, recovery_sampler=additional_sampler, recovery_sigma_ratio=additional_sigma_ratio, noise=noise)
+            if not cur_add_noise:
+                new_latent_image = take_back_outside_of_mask(base_sampler, before_step, new_latent_image, inv_mask)
 
             if restore_latent:
                 del new_latent_image['noise_mask']
@@ -529,7 +542,7 @@ class RegionalSamplerAdvanced:
                 if restore_latent:
                     new_latent_image = base_latent_image.copy()
 
-                core.update_node_status(unique_id, f"{start_at_step+i}/{end_at_step} steps  |  {j}/{region_len}", ((i-start_at_step)*region_len + j)/total)
+                core.update_node_status(unique_id, f"{i}/{end_at_step} steps  |  {j}/{region_len}", ((i-start_at_step)*region_len + j)/total)
 
                 if j not in region_masks:
                     region_mask = regional_prompt.get_mask_erosion(overlap_factor).squeeze(0).squeeze(0)
@@ -537,18 +550,19 @@ class RegionalSamplerAdvanced:
                 else:
                     region_mask = region_masks[j]
 
+                before_step = new_latent_image
                 new_latent_image['noise_mask'] = region_mask
-                new_latent_image = regional_prompt.sampler.sample_advanced(False, noise_seed, steps, new_latent_image, i, i + 1, True,
+                new_latent_image = regional_prompt.sampler.sample_advanced(False, seed_of_step(regional_prompt.sampler, noise_seed, i), steps, new_latent_image, i, i + 1, True,
                                                                            recovery_mode=additional_mode, recovery_sampler=additional_sampler, recovery_sigma_ratio=additional_sigma_ratio)
+                new_latent_image = take_back_outside_of_mask(regional_prompt.sampler, before_step, new_latent_image, region_mask)
 
                 if restore_latent:
                     del new_latent_image['noise_mask']
-                    base_latent_image = latent_compositor.composite(base_latent_image, new_latent_image, 0, 0, False, region_mask)[0]
+                    base_latent_image = composite_masked(base_latent_image, new_latent_image, region_mask)
                     new_latent_image = base_latent_image
 
                 j += 1
 
-        # finalize
         core.update_node_status(unique_id, "finalize")
         if base_latent_image is not None:
             new_latent_image = base_latent_image
@@ -641,46 +655,45 @@ class KSamplerAdvancedBasicPipe:
         return basic_pipe, latent, vae
 
 
-class GITSSchedulerFuncProvider:
+class GITSSchedulerFuncProvider(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "coeff": ("FLOAT", {"default": 1.20, "min": 0.80, "max": 1.50, "step": 0.05, "tooltip": "coeff factor of GITS Scheduler"}),
-                        "denoise": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "denoise amount for noise schedule"}),
-                    }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="GITSSchedulerFuncProvider",
+            display_name="GITSScheduler Func Provider",
+            category="ImpactPack/sampling",
+            inputs=[
+                io.Float.Input("coeff", default=1.20, min=0.80, max=1.50, step=0.05, tooltip="The coeff value of GITSScheduler."),
+                io.Float.Input("denoise", default=1.0, min=0.0, max=1.0, step=0.01, tooltip="The denoise amount of the noise schedule."),
+            ],
+            outputs=[
+                io.Custom("SCHEDULER_FUNC").Output(tooltip="Returns a function that generates a noise schedule using GITSScheduler. This can be used in place of a predetermined noise schedule to dynamically generate a noise schedule based on the steps."),
+            ],
+        )
 
-    OUTPUT_TOOLTIPS = ("Returns a function that generates a noise schedule using GITSScheduler. This can be used in place of a predetermined noise schedule to dynamically generate a noise schedule based on the steps.",)
-
-    RETURN_TYPES = ("SCHEDULER_FUNC",)
-    CATEGORY = "ImpactPack/sampling"
-
-    FUNCTION = "doit"
-
-    @staticmethod
-    def doit(coeff, denoise):
+    @classmethod
+    def execute(cls, coeff, denoise):
         def f(model, sampler, steps):
             if 'GITSScheduler' not in nodes.NODE_CLASS_MAPPINGS:
                 raise Exception("[Impact Pack] ComfyUI is an outdated version. Cannot use GITSScheduler.")
 
-            scheduler = nodes.NODE_CLASS_MAPPINGS['GITSScheduler']()
-            return scheduler.get_sigmas(coeff, steps, denoise)[0]
+            return scheduler_node_sigmas('GITSScheduler', coeff, steps, denoise)
 
-        return (f, )
+        return io.NodeOutput(f)
 
 
-class NegativeConditioningPlaceholder:
+class NegativeConditioningPlaceholder(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {}}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactNegativeConditioningPlaceholder",
+            display_name="Negative Cond Placeholder",
+            category="ImpactPack/sampling",
+            outputs=[
+                io.Conditioning.Output(tooltip="A placeholder for models that do not use negative conditioning, such as FLUX.1."),
+            ],
+        )
 
-    OUTPUT_TOOLTIPS = ("This is a Placeholder for the FLUX model that does not use Negative Conditioning.",)
-
-    RETURN_TYPES = ("CONDITIONING",)
-    CATEGORY = "ImpactPack/sampling"
-
-    FUNCTION = "doit"
-
-    @staticmethod
-    def doit():
-        return ("NegativePlaceholder", )
+    @classmethod
+    def execute(cls):
+        return io.NodeOutput("NegativePlaceholder")

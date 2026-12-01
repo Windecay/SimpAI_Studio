@@ -3,8 +3,8 @@ import sys
 
 import comfy.samplers
 import comfy.sd
+import comfy.model_base
 import warnings
-from segment_anything import sam_model_registry
 from io import BytesIO
 import piexif
 import zipfile
@@ -25,8 +25,12 @@ from PIL.PngImagePlugin import PngInfo
 import comfy.model_management
 import base64
 import impact.wildcards as wildcards
+from . import bridge_nodes
 from . import hooks
 from . import utils
+from .node_base import ImpactNode, warn_on_node
+from comfy_api.internal import classproperty
+from comfy_api.latest import io
 import inspect
 import folder_paths
 import torch
@@ -47,12 +51,10 @@ warnings.filterwarnings('ignore', category=UserWarning, message='TypedStorage is
 model_path = folder_paths.models_dir
 
 
-# folder_paths.supported_pt_extensions
 utils.add_folder_path_and_extensions("sams", [os.path.join(model_path, "sams")], folder_paths.supported_pt_extensions)
 utils.add_folder_path_and_extensions("onnx", [os.path.join(model_path, "onnx")], {'.onnx'})
 
 
-# Nodes
 class ONNXDetectorProvider:
     @classmethod
     def INPUT_TYPES(s):
@@ -68,30 +70,30 @@ class ONNXDetectorProvider:
         return (core.ONNXDetector(model), )
 
 
-class CLIPSegDetectorProvider:
+class CLIPSegDetectorProvider(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "text": ("STRING", {"multiline": False, "tooltip": "Enter the targets to be detected, separated by commas"}),
-                        "blur": ("FLOAT", {"min": 0, "max": 15, "step": 0.1, "default": 7, "tooltip": "Blurs the detected mask"}),
-                        "threshold": ("FLOAT", {"min": 0, "max": 1, "step": 0.05, "default": 0.4, "tooltip": "Detects only areas that are certain above the threshold."}),
-                        "dilation_factor": ("INT", {"min": 0, "max": 10, "step": 1, "default": 4, "tooltip": "Dilates the detected mask."}),
-                    }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="CLIPSegDetectorProvider",
+            display_name="CLIPSegDetectorProvider",
+            category="ImpactPack/Util",
+            description="Provides a BBOX_DETECTOR that finds areas from a text prompt with CLIPSeg.\nTo use this node, the CLIPSeg custom node must be installed.",
+            inputs=[
+                io.String.Input("text", multiline=False, tooltip="The text prompt that describes what to detect. If it is empty, FaceDetailer looks for a face."),
+                io.Float.Input("blur", min=0, max=15, step=0.1, default=7, tooltip="Blurs the detected mask."),
+                io.Float.Input("threshold", min=0, max=1, step=0.05, default=0.4, tooltip="Keeps only the areas that CLIPSeg is more certain of than this value."),
+                io.Int.Input("dilation_factor", min=0, max=10, step=1, default=4, tooltip="Dilates the detected mask."),
+            ],
+            outputs=[io.Custom("BBOX_DETECTOR").Output()],
+        )
 
-    RETURN_TYPES = ("BBOX_DETECTOR", )
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    DESCRIPTION = "Provides a detection function using CLIPSeg, which generates masks based on text prompts.\nTo use this node, the CLIPSeg custom node must be installed."
-
-    def doit(self, text, blur, threshold, dilation_factor):
+    @classmethod
+    def execute(cls, text, blur, threshold, dilation_factor):
         if "CLIPSeg" in nodes.NODE_CLASS_MAPPINGS:
-            return (core.BBoxDetectorBasedOnCLIPSeg(text, blur, threshold, dilation_factor), )
+            return io.NodeOutput(core.BBoxDetectorBasedOnCLIPSeg(text, blur, threshold, dilation_factor))
         else:
-            logging.error("[ERROR] CLIPSegToBboxDetector: CLIPSeg custom node isn't installed. You must install biegert/ComfyUI-CLIPSeg extension to use this node.")
-            raise Exception("[ERROR] CLIPSegToBboxDetector: CLIPSeg custom node isn't installed. You must install biegert/ComfyUI-CLIPSeg extension to use this node.")
+            logging.error("[ERROR] CLIPSegToBboxDetector: CLIPSeg custom node isn't installed. You must install time-river/ComfyUI-CLIPSeg extension to use this node.")
+            raise Exception("[ERROR] CLIPSegToBboxDetector: CLIPSeg custom node isn't installed. You must install time-river/ComfyUI-CLIPSeg extension to use this node.")
 
 
 sam2_config_table = {
@@ -105,25 +107,45 @@ sam2_config_table = {
     'sam2_hiera_large.pt': 'configs/sam2/sam2_hiera_l.yaml'
 }
 
+def is_sam3(model_name):
+    return os.path.basename(model_name).lower().startswith('sam3')
+
+
+def sam_model_files():
+    models = [x for x in folder_paths.get_filename_list("sams") if 'hq' not in x and (x.endswith('.pt') or x.endswith('.pth') or x.endswith('.safetensors'))]
+    # ComfyUI's own SAM3 nodes load the same file from the checkpoints folder
+    models += [x for x in folder_paths.get_filename_list("checkpoints") if is_sam3(x) and x not in models]
+    return models
+
+
+def sam_vit_kind(model_name):
+    if 'vit_h' in model_name:
+        return 'vit_h'
+    elif 'vit_l' in model_name:
+        return 'vit_l'
+    return 'vit_b'
+
+
 class SAMLoader:
     @classmethod
     def INPUT_TYPES(cls):
-        # 获取sams目录下的模型
-        sams_models = [x for x in folder_paths.get_filename_list("sams") if 'hq' not in x and (x.endswith('.pt') or x.endswith('.pth') or x.endswith('.safetensors'))]
-        # 获取inpaint目录下的模型
-        inpaint_models = [x for x in folder_paths.get_filename_list("inpaint") if 'hq' not in x and (x.endswith('.pt') or x.endswith('.pth') or x.endswith('.safetensors'))]
-
-        # 合并两个目录下的模型列表
-        models = sams_models + inpaint_models
+        models = sam_model_files()
+        inpaint_models = [
+            x for x in folder_paths.get_filename_list("inpaint")
+            if 'hq' not in x and (x.endswith('.pt') or x.endswith('.pth') or x.endswith('.safetensors')) and x not in models
+        ]
+        models.extend(inpaint_models)
         if 'ESAM_ModelLoader_Zho' in nodes.NODE_CLASS_MAPPINGS:
             models.append('ESAM')
 
         return {
             "required": {
-                "model_name": (models, {"tooltip": "The detection accuracy varies depending on the SAM model. ESAM can only be used if ComfyUI-YoloWorld-EfficientSAM is installed."}),
+                "model_name": (models, {"tooltip": "The detection accuracy varies depending on the SAM model. ESAM can only be used if ComfyUI-YoloWorld-EfficientSAM is installed.\n"
+                                                   "A file whose name starts with `sam3` is loaded as SAM3, from `models/sams` or `models/checkpoints`."}),
                 "device_mode": (["AUTO", "Prefer GPU", "CPU"], {"tooltip": "AUTO: Only applicable when a GPU is available. It temporarily loads the SAM_MODEL into VRAM only when the detection function is used.\n"
                                                                            "Prefer GPU: Tries to keep the SAM_MODEL on the GPU whenever possible. This can be used when there is sufficient VRAM available.\n"
-                                                                           "CPU: Always loads only on the CPU."}),
+                                                                           "CPU: Always loads only on the CPU.\n"
+                                                                           "A SAM3 model is placed by ComfyUI's model management, and this setting does not apply to it."}),
             }
         }
 
@@ -154,37 +176,36 @@ class SAMLoader:
 
             logging.info(f"Loads EfficientSAM model: (device:{device_mode})")
             return (esam, )
+        elif is_sam3(model_name):
+            if not hasattr(comfy.model_base, 'SAM3'):
+                raise Exception(core.sam3_unavailable_message)
+
+            modelname = (
+                folder_paths.get_full_path("sams", model_name)
+                or folder_paths.get_full_path("inpaint", model_name)
+                or folder_paths.get_full_path_or_raise("checkpoints", model_name)
+            )
+            sam = core.SAM3Wrapper(comfy.sd.load_checkpoint_guess_config_model_only(modelname))
+
+            logging.info(f"Loads SAM3 model: {modelname}")
+            return (sam, )
         elif model_name in sam2_config_table:
             model_kind = 'sam2'
             config = sam2_config_table[model_name]
             modelname = folder_paths.get_full_path("sams", model_name)
         else:
-            # 首先尝试从sams目录查找模型
             modelname = folder_paths.get_full_path("sams", model_name)
-            # 如果在sams目录找不到，则尝试从inpaint目录查找
             if modelname is None:
                 modelname = folder_paths.get_full_path("inpaint", model_name)
 
             if modelname is None:
-                raise Exception(f"Model '{model_name}' not found in either sams or inpaint directory")
+                raise FileNotFoundError(f"SAM model '{model_name}' was not found in the sams or inpaint directories")
 
-            if 'vit_h' in model_name:
-                model_kind = 'vit_h'
-            elif 'vit_l' in model_name:
-                model_kind = 'vit_l'
-            else:
-                model_kind = 'vit_b'
-
-            sam = sam_model_registry[model_kind](checkpoint=modelname)
+            model_kind = sam_vit_kind(model_name)
+            sam = core.load_sam(model_kind, modelname)
 
         size = os.path.getsize(modelname)
         safe_to = core.SafeToGPU(size)
-
-        # Unless user explicitly wants to use CPU, we use GPU
-        device = comfy.model_management.get_torch_device() if device_mode == "Prefer GPU" else "CPU"
-
-        if device_mode == "Prefer GPU":
-            safe_to.to_device(sam, device)
 
         is_auto_mode = device_mode == "AUTO"
 
@@ -192,6 +213,9 @@ class SAMLoader:
             sam = core.SAM2Wrapper(config=config, modelname=modelname, is_auto_mode=is_auto_mode, safe_to_gpu=safe_to, device_mode=device_mode)
             logging.info(f"Loads SAM2 model: {modelname} (device:{device_mode})")
         else:
+            if device_mode == "Prefer GPU":
+                safe_to.to_device(sam, comfy.model_management.get_torch_device())
+
             sam_obj = core.SAMWrapper(sam, is_auto_mode=is_auto_mode, safe_to_gpu=safe_to)
             sam.sam_wrapper = sam_obj
             logging.info(f"Loads SAM model: {modelname} (device:{device_mode})")
@@ -222,6 +246,30 @@ class ONNXDetectorForEach:
     def doit(self, onnx_detector, image, threshold, dilation, crop_factor, drop_size):
         segs = onnx_detector.detect(image, threshold, dilation, crop_factor, drop_size)
         return (segs, )
+
+
+def _detailer_cycle_images(image, detailer_hook, cycle):
+    if hooks.get_detailer_options(detailer_hook).get("return_by_cycle_step", False):
+        image = image.cpu()
+        return [image.clone() for _ in range(cycle)]
+    return None
+
+
+def _paste_detail_images(image, enhanced_image, mask, crop_region, detailer_hook, images_by_cycle, cycle_images):
+    targets = [image] if images_by_cycle is None else images_by_cycle
+    patches = cycle_images if cycle_images else [enhanced_image] * len(targets)
+    for i, (target, patch) in enumerate(zip(targets, patches)):
+        utils.tensor_paste(target, patch, (crop_region[0], crop_region[1]), mask)
+        if detailer_hook is not None:
+            if images_by_cycle is not None:
+                detailer_hook.set_steps((i, len(targets)))
+            target = detailer_hook.post_paste(target)
+        targets[i] = target
+    return targets[-1]
+
+
+def _sorted_by_crop_size(outputs):
+    return [image for _, image in sorted(outputs, key=lambda output: output[0], reverse=True)]
 
 
 class DetailerForEach:
@@ -282,6 +330,8 @@ class DetailerForEach:
             raise Exception('[Impact Pack] ERROR: DetailerForEach does not allow image batches.\nPlease refer to https://github.com/ltdrdata/ComfyUI-extension-tutorials/blob/Main/ComfyUI-Impact-Pack/tutorial/batching-detailer.md for more information.')
 
         image = image.clone()
+        images_by_cycle = _detailer_cycle_images(image, detailer_hook, cycle)
+        upscaled_crops = hooks.get_detailer_options(detailer_hook).get("return_upscaled_crops", False)
         enhanced_alpha_list = []
         enhanced_list = []
         cropped_list = []
@@ -307,16 +357,16 @@ class DetailerForEach:
             elif wmode == 'ASC-SIZE':
                 ordered_segs = sorted(segs[1], key=lambda x: (x.bbox[2]-x.bbox[0]) * (x.bbox[3]-x.bbox[1]))
 
-            else:   # wmode == 'DSC-SIZE'
+            else:
                 ordered_segs = sorted(segs[1], key=lambda x: (x.bbox[2]-x.bbox[0]) * (x.bbox[3]-x.bbox[1]), reverse=True)
         else:
             ordered_segs = segs[1]
 
         if not (isinstance(model, str) and model == "DUMMY") and noise_mask_feather > 0 and 'denoise_mask_function' not in model.model_options:
-            model = nodes_differential_diffusion.DifferentialDiffusion().execute(model)[0]
+            model = utils.apply_differential_diffusion(model)
 
         for i, seg in enumerate(ordered_segs):
-            cropped_image = utils.crop_ndarray4(image.cpu().numpy(), seg.crop_region)  # Never use seg.cropped_image to handle overlapping area
+            cropped_image = utils.crop_ndarray4(image.cpu().numpy(), seg.crop_region)
             cropped_image = utils.to_tensor(cropped_image)
             mask = utils.to_tensor(seg.cropped_mask)
             mask = utils.tensor_gaussian_blur_mask(mask, feather)
@@ -340,10 +390,12 @@ class DetailerForEach:
 
             seg_seed = seed + i if seg_seed is None else seg_seed
 
+            cropped_controls = {}
             if not isinstance(positive, str):
                 cropped_positive = [
                     [condition, {
-                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else v
+                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else
+                           core.crop_condition_control(v, image, seg.crop_region, cropped_controls) if k == "control" else v
                         for k, v in details.items()
                     }]
                     for condition, details in positive
@@ -354,13 +406,13 @@ class DetailerForEach:
             if not isinstance(negative, str):
                 cropped_negative = [
                     [condition, {
-                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else v
+                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else
+                           core.crop_condition_control(v, image, seg.crop_region, cropped_controls) if k == "control" else v
                         for k, v in details.items()
                     }]
                     for condition, details in negative
                 ]
             else:
-                # Negative Conditioning is placeholder such as FLUX.1
                 cropped_negative = negative
 
             if wildcard_item and wildcard_item.strip() == '[SKIP]':
@@ -370,6 +422,8 @@ class DetailerForEach:
                 break
 
             orig_cropped_image = cropped_image.clone()
+            cycle_images = [] if images_by_cycle is not None else None
+            upscaled_images = [] if upscaled_crops else None
             if not (isinstance(model, str) and model == "DUMMY"):
                 enhanced_image, cnet_pils = core.enhance_detail(cropped_image, model, clip, vae, guide_size, guide_size_for_bbox, max_size,
                                                                 seg.bbox, seg_seed, steps, cfg, sampler_name, scheduler,
@@ -381,7 +435,8 @@ class DetailerForEach:
                                                                 refiner_negative=refiner_negative, control_net_wrapper=seg.control_net_wrapper,
                                                                 cycle=cycle, inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather,
                                                                 scheduler_func=scheduler_func_opt, vae_tiled_encode=tiled_encode,
-                                                                vae_tiled_decode=tiled_decode)
+                                                                vae_tiled_decode=tiled_decode, cycle_images=cycle_images,
+                                                                upscaled_images=upscaled_images)
             else:
                 enhanced_image = cropped_image
                 cnet_pils = None
@@ -390,37 +445,30 @@ class DetailerForEach:
                 cnet_pil_list.extend(cnet_pils)
 
             if enhanced_image is not None:
-                # don't latent composite-> converting to latent caused poor quality
-                # use image paste
                 image = image.cpu()
                 enhanced_image = enhanced_image.cpu()
-                utils.tensor_paste(image, enhanced_image, (seg.crop_region[0], seg.crop_region[1]), mask)  # this code affecting to `cropped_image`.
-                enhanced_list.append(enhanced_image)
-
-                if detailer_hook is not None:
-                    image = detailer_hook.post_paste(image)
+                image = _paste_detail_images(image, enhanced_image, mask, seg.crop_region, detailer_hook, images_by_cycle, cycle_images)
+                enhanced_list.append((enhanced_image.shape, upscaled_images[1] if upscaled_images else enhanced_image))
 
             if enhanced_image is not None:
-                # Convert enhanced_pil_alpha to RGBA mode
                 enhanced_image_alpha = utils.tensor_convert_rgba(enhanced_image)
-                new_seg_image = enhanced_image.numpy()  # alpha should not be applied to seg_image
+                new_seg_image = enhanced_image.numpy()
 
-                # Apply the mask
                 mask = utils.tensor_resize(mask, *utils.tensor_get_size(enhanced_image))
                 utils.tensor_putalpha(enhanced_image_alpha, mask)
                 enhanced_alpha_list.append(enhanced_image_alpha)
             else:
                 new_seg_image = None
 
-            cropped_list.append(orig_cropped_image) # NOTE: Don't use `cropped_image`
+            cropped_list.append((orig_cropped_image.shape, upscaled_images[0] if upscaled_images else orig_cropped_image))
 
             new_seg = SEG(new_seg_image, seg.cropped_mask, seg.confidence, seg.crop_region, seg.bbox, seg.label, seg.control_net_wrapper)
             new_segs.append(new_seg)
 
-        image_tensor = utils.tensor_convert_rgb(image)
+        image_tensor = utils.tensor_convert_rgb(image if images_by_cycle is None else torch.cat(images_by_cycle))
 
-        cropped_list.sort(key=lambda x: x.shape, reverse=True)
-        enhanced_list.sort(key=lambda x: x.shape, reverse=True)
+        cropped_list = _sorted_by_crop_size(cropped_list)
+        enhanced_list = _sorted_by_crop_size(enhanced_list)
         enhanced_alpha_list.sort(key=lambda x: x.shape, reverse=True)
 
         return image_tensor, cropped_list, enhanced_list, enhanced_alpha_list, cnet_pil_list, (segs[0], new_segs)
@@ -483,7 +531,8 @@ class DetailerForEachAutoRetry:
 
     CATEGORY = "ImpactPack/Detailer"
 
-    DESCRIPTION = "It enhances details by inpainting each region within the detected area bundle (SEGS) after enlarging them based on the guide size."
+    DESCRIPTION = ("It enhances details by inpainting each region within the detected area bundle (SEGS) after enlarging them based on the guide size.\n"
+                   "If the connected detailer_hook rejects a result (e.g. BlackPatchRetryHook), the region is regenerated with the next seed. An error is raised once max_retries attempts are used up.")
 
     @staticmethod
     def get_core_module():
@@ -499,6 +548,8 @@ class DetailerForEachAutoRetry:
             raise Exception('[Impact Pack] ERROR: DetailerForEach does not allow image batches.\nPlease refer to https://github.com/ltdrdata/ComfyUI-extension-tutorials/blob/Main/ComfyUI-Impact-Pack/tutorial/batching-detailer.md for more information.')
 
         image = image.clone()
+        images_by_cycle = _detailer_cycle_images(image, detailer_hook, cycle)
+        upscaled_crops = hooks.get_detailer_options(detailer_hook).get("return_upscaled_crops", False)
         enhanced_alpha_list = []
         enhanced_list = []
         cropped_list = []
@@ -524,16 +575,16 @@ class DetailerForEachAutoRetry:
             elif wmode == 'ASC-SIZE':
                 ordered_segs = sorted(segs[1], key=lambda x: (x.bbox[2]-x.bbox[0]) * (x.bbox[3]-x.bbox[1]))
 
-            else:   # wmode == 'DSC-SIZE'
+            else:
                 ordered_segs = sorted(segs[1], key=lambda x: (x.bbox[2]-x.bbox[0]) * (x.bbox[3]-x.bbox[1]), reverse=True)
         else:
             ordered_segs = segs[1]
 
         if not (isinstance(model, str) and model == "DUMMY") and noise_mask_feather > 0 and 'denoise_mask_function' not in model.model_options:
-            model = nodes_differential_diffusion.DifferentialDiffusion().execute(model)[0]
+            model = utils.apply_differential_diffusion(model)
 
         for i, seg in enumerate(ordered_segs):
-            cropped_image = utils.crop_ndarray4(image.cpu().numpy(), seg.crop_region)  # Never use seg.cropped_image to handle overlapping area
+            cropped_image = utils.crop_ndarray4(image.cpu().numpy(), seg.crop_region)
             cropped_image = utils.to_tensor(cropped_image)
             mask = utils.to_tensor(seg.cropped_mask)
             mask = utils.tensor_gaussian_blur_mask(mask, feather)
@@ -557,10 +608,12 @@ class DetailerForEachAutoRetry:
 
             seg_seed = seed + i if seg_seed is None else seg_seed
 
+            cropped_controls = {}
             if not isinstance(positive, str):
                 cropped_positive = [
                     [condition, {
-                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else v
+                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else
+                           core.crop_condition_control(v, image, seg.crop_region, cropped_controls) if k == "control" else v
                         for k, v in details.items()
                     }]
                     for condition, details in positive
@@ -571,13 +624,13 @@ class DetailerForEachAutoRetry:
             if not isinstance(negative, str):
                 cropped_negative = [
                     [condition, {
-                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else v
+                        k: core.crop_condition_mask(v, image, seg.crop_region) if k == "mask" else
+                           core.crop_condition_control(v, image, seg.crop_region, cropped_controls) if k == "control" else v
                         for k, v in details.items()
                     }]
                     for condition, details in negative
                 ]
             else:
-                # Negative Conditioning is placeholder such as FLUX.1
                 cropped_negative = negative
 
             if wildcard_item and wildcard_item.strip() == '[SKIP]':
@@ -588,12 +641,15 @@ class DetailerForEachAutoRetry:
 
             orig_cropped_image = cropped_image.clone()
 
-            # initialize
             enhanced_image = cropped_image
             cnet_pils = None
+            cycle_images = None
+            upscaled_images = None
 
             if not (isinstance(model, str) and model == "DUMMY"):
                 for retry in range(max_retries):
+                    cycle_images = [] if images_by_cycle is not None else None
+                    upscaled_images = [] if upscaled_crops else None
                     enhanced_image, cnet_pils = core.enhance_detail(cropped_image, model, clip, vae, guide_size, guide_size_for_bbox, max_size,
                                                                     seg.bbox, seg_seed + retry, steps, cfg, sampler_name, scheduler,
                                                                     cropped_positive, cropped_negative, denoise, cropped_mask, force_inpaint,
@@ -604,9 +660,10 @@ class DetailerForEachAutoRetry:
                                                                     refiner_negative=refiner_negative, control_net_wrapper=seg.control_net_wrapper,
                                                                     cycle=cycle, inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather,
                                                                     scheduler_func=scheduler_func_opt, vae_tiled_encode=tiled_encode,
-                                                                    vae_tiled_decode=tiled_decode)
+                                                                    vae_tiled_decode=tiled_decode, cycle_images=cycle_images,
+                                                                    upscaled_images=upscaled_images)
 
-                    if detailer_hook is None or not detailer_hook.should_retry_patch(enhanced_image):
+                    if enhanced_image is None or detailer_hook is None or not detailer_hook.should_retry_patch(enhanced_image):
                         break
 
                     if retry + 1 == max_retries:
@@ -618,37 +675,30 @@ class DetailerForEachAutoRetry:
                 cnet_pil_list.extend(cnet_pils)
 
             if enhanced_image is not None:
-                # don't latent composite-> converting to latent caused poor quality
-                # use image paste
                 image = image.cpu()
                 enhanced_image = enhanced_image.cpu()
-                utils.tensor_paste(image, enhanced_image, (seg.crop_region[0], seg.crop_region[1]), mask)  # this code affecting to `cropped_image`.
-                enhanced_list.append(enhanced_image)
-
-                if detailer_hook is not None:
-                    image = detailer_hook.post_paste(image)
+                image = _paste_detail_images(image, enhanced_image, mask, seg.crop_region, detailer_hook, images_by_cycle, cycle_images)
+                enhanced_list.append((enhanced_image.shape, upscaled_images[1] if upscaled_images else enhanced_image))
 
             if enhanced_image is not None:
-                # Convert enhanced_pil_alpha to RGBA mode
                 enhanced_image_alpha = utils.tensor_convert_rgba(enhanced_image)
-                new_seg_image = enhanced_image.numpy()  # alpha should not be applied to seg_image
+                new_seg_image = enhanced_image.numpy()
 
-                # Apply the mask
                 mask = utils.tensor_resize(mask, *utils.tensor_get_size(enhanced_image))
                 utils.tensor_putalpha(enhanced_image_alpha, mask)
                 enhanced_alpha_list.append(enhanced_image_alpha)
             else:
                 new_seg_image = None
 
-            cropped_list.append(orig_cropped_image) # NOTE: Don't use `cropped_image`
+            cropped_list.append((orig_cropped_image.shape, upscaled_images[0] if upscaled_images else orig_cropped_image))
 
             new_seg = SEG(new_seg_image, seg.cropped_mask, seg.confidence, seg.crop_region, seg.bbox, seg.label, seg.control_net_wrapper)
             new_segs.append(new_seg)
 
-        image_tensor = utils.tensor_convert_rgb(image)
+        image_tensor = utils.tensor_convert_rgb(image if images_by_cycle is None else torch.cat(images_by_cycle))
 
-        cropped_list.sort(key=lambda x: x.shape, reverse=True)
-        enhanced_list.sort(key=lambda x: x.shape, reverse=True)
+        cropped_list = _sorted_by_crop_size(cropped_list)
+        enhanced_list = _sorted_by_crop_size(enhanced_list)
         enhanced_alpha_list.sort(key=lambda x: x.shape, reverse=True)
 
         return image_tensor, cropped_list, enhanced_list, enhanced_alpha_list, cnet_pil_list, (segs[0], new_segs)
@@ -737,7 +787,6 @@ class DetailerForEachPipe:
                                       cycle=cycle, inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather, scheduler_func_opt=scheduler_func_opt,
                                       tiled_encode=tiled_encode, tiled_decode=tiled_decode)
 
-        # set fallback image
         if len(cnet_pil_list) == 0:
             cnet_pil_list = [utils.empty_pil_tensor()]
 
@@ -815,12 +864,12 @@ class FaceDetailer:
                      refiner_ratio=None, refiner_model=None, refiner_clip=None, refiner_positive=None, refiner_negative=None, cycle=1,
                      inpaint_model=False, noise_mask_feather=0, scheduler_func_opt=None, tiled_encode=False, tiled_decode=False):
 
-        # make default prompt as 'face' if empty prompt for CLIPSeg
         bbox_detector.setAux('face')
-        segs = bbox_detector.detect(image, bbox_threshold, bbox_dilation, bbox_crop_factor, drop_size, detailer_hook=detailer_hook)
-        bbox_detector.setAux(None)
+        try:
+            segs = bbox_detector.detect(image, bbox_threshold, bbox_dilation, bbox_crop_factor, drop_size, detailer_hook=detailer_hook)
+        finally:
+            bbox_detector.setAux(None)
 
-        # bbox + sam combination
         if sam_model_opt is not None:
             sam_mask = core.make_sam_mask(sam_model_opt, segs, image, sam_detection_hint, sam_dilation,
                                           sam_threshold, sam_bbox_expansion, sam_mask_hint_threshold,
@@ -829,9 +878,10 @@ class FaceDetailer:
 
         elif segm_detector is not None:
             segm_segs = segm_detector.detect(image, bbox_threshold, bbox_dilation, bbox_crop_factor, drop_size)
+            detection_hook = hooks.get_detailer_detection_hook(detailer_hook)
 
             if (hasattr(segm_detector, 'override_bbox_by_segm') and segm_detector.override_bbox_by_segm and
-                    not (detailer_hook is not None and not hasattr(detailer_hook, 'override_bbox_by_segm'))):
+                    not (detection_hook is not None and not hasattr(detection_hook, 'override_bbox_by_segm'))):
                 segs = segm_segs
             else:
                 segm_mask = core.segs_to_combined_mask(segm_segs)
@@ -848,13 +898,15 @@ class FaceDetailer:
                                           cycle=cycle, inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather,
                                           scheduler_func_opt=scheduler_func_opt, tiled_encode=tiled_encode, tiled_decode=tiled_decode)
         else:
-            enhanced_img = image
+            images_by_cycle = _detailer_cycle_images(image, detailer_hook, cycle)
+            enhanced_img = image if images_by_cycle is None else torch.cat(images_by_cycle)
             cropped_enhanced = []
             cropped_enhanced_alpha = []
             cnet_pil_list = []
 
-        # Mask Generator
         mask = core.segs_to_combined_mask(segs)
+        if hooks.get_detailer_options(detailer_hook).get("return_by_cycle_step", False):
+            mask = mask.unsqueeze(0).repeat(len(enhanced_img), 1, 1)
 
         if len(cropped_enhanced) == 0:
             cropped_enhanced = [utils.empty_pil_tensor()]
@@ -904,34 +956,33 @@ class FaceDetailer:
         return result_img, result_cropped_enhanced, result_cropped_enhanced_alpha, result_mask, pipe, result_cnet_images
 
 
-class LatentPixelScale:
+class LatentPixelScale(ImpactNode):
     upscale_methods = ["nearest-exact", "bilinear", "lanczos", "area"]
 
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "samples": ("LATENT", ),
-                     "scale_method": (s.upscale_methods,),
-                     "scale_factor": ("FLOAT", {"default": 1.5, "min": 0.1, "max": 10000, "step": 0.05}),
-                     "vae": ("VAE", ),
-                     "use_tiled_vae": ("BOOLEAN", {"default": False, "label_on": "enabled", "label_off": "disabled"}),
-                    },
-                "optional": {
-                        "upscale_model_opt": ("UPSCALE_MODEL", ),
-                    }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="LatentPixelScale",
+            display_name="Latent Scale (on Pixel Space)",
+            category="ImpactPack/Upscale",
+            inputs=[
+                io.Latent.Input("samples"),
+                io.Combo.Input("scale_method", options=cls.upscale_methods),
+                io.Float.Input("scale_factor", default=1.5, min=0.1, max=10000, step=0.05),
+                io.Vae.Input("vae"),
+                io.Boolean.Input("use_tiled_vae", default=False, label_on="enabled", label_off="disabled"),
+                io.UpscaleModel.Input("upscale_model_opt", optional=True),
+            ],
+            outputs=[io.Latent.Output(), io.Image.Output()],
+        )
 
-    RETURN_TYPES = ("LATENT", "IMAGE")
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Upscale"
-
-    def doit(self, samples, scale_method, scale_factor, vae, use_tiled_vae, upscale_model_opt=None):
+    @classmethod
+    def execute(cls, samples, scale_method, scale_factor, vae, use_tiled_vae, upscale_model_opt=None):
         if upscale_model_opt is None:
             latimg = core.latent_upscale_on_pixel_space2(samples, scale_method, scale_factor, vae, use_tile=use_tiled_vae)
         else:
             latimg = core.latent_upscale_on_pixel_space_with_model2(samples, scale_method, upscale_model_opt, scale_factor, vae, use_tile=use_tiled_vae)
-        return latimg
+        return io.NodeOutput(*latimg)
 
 
 class NoiseInjectionDetailerHookProvider:
@@ -960,23 +1011,6 @@ class NoiseInjectionDetailerHookProvider:
             return (hook, )
         except Exception as e:
             logging.error(f"[Impact Pack] NoiseInjectionDetailerHookProvider: 'ComfyUI Noise' custom node isn't installed. You must install 'BlenderNeko/ComfyUI Noise' extension to use this node.\t{e}")
-
-
-# class CustomNoiseDetailerHookProvider:
-#     @classmethod
-#     def INPUT_TYPES(s):
-#         return {"required": {
-#                     "noise": ("NOISE",)},
-#                 }
-#
-#     RETURN_TYPES = ("DETAILER_HOOK",)
-#     FUNCTION = "doit"
-#
-#     CATEGORY = "ImpactPack/Detailer"
-#
-#     def doit(self, noise):
-#         hook = hooks.CustomNoiseDetailerHookProvider(noise)
-#         return (hook, )
 
 
 class VariationNoiseDetailerHookProvider:
@@ -1034,84 +1068,151 @@ class UnsamplerDetailerHookProvider:
             pass
 
 
-class DenoiseSchedulerDetailerHookProvider:
+class DenoiseSchedulerDetailerHookProvider(ImpactNode):
     schedules = ["simple"]
 
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "schedule_for_cycle": (s.schedules,),
-                     "target_denoise": ("FLOAT", {"default": 0.3, "min": 0.0, "max": 1.0, "step": 0.01}),
-                    },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="DenoiseSchedulerDetailerHookProvider",
+            display_name="DenoiseSchedulerDetailerHookProvider",
+            category="ImpactPack/Detailer",
+            inputs=[
+                io.Combo.Input("schedule_for_cycle", options=cls.schedules),
+                io.Float.Input("target_denoise", default=0.3, min=0.0, max=1.0, step=0.01),
+            ],
+            outputs=[io.Custom("DETAILER_HOOK").Output()],
+        )
 
-    RETURN_TYPES = ("DETAILER_HOOK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Detailer"
-
-    def doit(self, schedule_for_cycle, target_denoise):
+    @classmethod
+    def execute(cls, schedule_for_cycle, target_denoise):
         hook = hooks.SimpleDetailerDenoiseSchedulerHook(target_denoise)
-        return (hook, )
+        return io.NodeOutput(hook)
 
 
-class CoreMLDetailerHookProvider:
+class CoreMLDetailerHookProvider(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {"mode": (["512x512", "768x768", "512x768", "768x512"], )}, }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="CoreMLDetailerHookProvider",
+            display_name="CoreMLDetailerHookProvider",
+            category="ImpactPack/Detailer",
+            inputs=[
+                io.Combo.Input("mode", options=["512x512", "768x768", "512x768", "768x512"]),
+            ],
+            outputs=[io.Custom("DETAILER_HOOK").Output()],
+        )
 
-    RETURN_TYPES = ("DETAILER_HOOK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Detailer"
-
-    def doit(self, mode):
+    @classmethod
+    def execute(cls, mode):
         hook = hooks.CoreMLHook(mode)
-        return (hook, )
+        return io.NodeOutput(hook)
 
 
-class CustomSamplerDetailerHookProvider:
+class CropRegionEqualMarginDetailerHookProvider(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                    "sampler": ("SAMPLER", ),
-                    },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="CropRegionEqualMarginDetailerHookProvider",
+            display_name="CropRegionEqualMarginDetailerHookProvider",
+            category="ImpactPack/Detailer",
+            description="Provides a hook that gives the long side of each crop region the margin that the crop_factor gives the short side, "
+                        "so a tall or wide bbox gets the same margin on all sides. Connect it to the detailer_hook of FaceDetailer or a detector.",
+            outputs=[io.Custom("DETAILER_HOOK").Output()],
+        )
 
-    RETURN_TYPES = ("DETAILER_HOOK",)
-    FUNCTION = "doit"
+    @classmethod
+    def execute(cls):
+        return io.NodeOutput(hooks.CropRegionEqualMarginHook())
 
-    CATEGORY = "ImpactPack/Detailer"
 
-    DESCRIPTION = "Apply a hook that allows you to use a custom sampler in the Detailer nodes. When using `DetailerHookCombine`, the sampler from the first hook is applied."
+class CropRegionXYFactorDetailerHookProvider(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="CropRegionXYFactorDetailerHookProvider",
+            display_name="CropRegionXYFactorDetailerHookProvider",
+            category="ImpactPack/Detailer",
+            description="Provides a hook that makes the crop region of each detected area from its box with `crop_factor_x` for the width and `crop_factor_y` for the height. "
+                        "This region replaces the one that the detector or FaceDetailer made with its own crop factor.",
+            inputs=[
+                io.Float.Input("crop_factor_x", default=3.0, min=1.0, max=100, step=0.1),
+                io.Float.Input("crop_factor_y", default=3.0, min=1.0, max=100, step=0.1),
+            ],
+            outputs=[io.Custom("DETAILER_HOOK").Output()],
+        )
 
-    def doit(self, sampler):
+    @classmethod
+    def execute(cls, crop_factor_x, crop_factor_y):
+        hook = hooks.CropRegionXYFactorDetailerHook(crop_factor_x, crop_factor_y)
+        return io.NodeOutput(hook)
+
+
+class CropRegionMultipleDetailerHookProvider(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="CropRegionMultipleDetailerHookProvider",
+            display_name="CropRegionMultipleDetailerHookProvider",
+            category="ImpactPack/Detailer",
+            description="Provides a hook that makes the width and the height of each crop region a multiple of the given size. "
+                        "A crop region grows on both sides and stays inside the image. Where the image is too small for the grown size, "
+                        "the crop region takes the largest multiple that fits. Where a side of the image is shorter than the size, that side stays as it is.",
+            inputs=[
+                io.Int.Input("multiple", default=64, min=8, max=1024, step=8,
+                             tooltip="The width and the height of each crop region become a multiple of this size."),
+            ],
+            outputs=[io.Custom("DETAILER_HOOK").Output()],
+        )
+
+    @classmethod
+    def execute(cls, multiple):
+        return io.NodeOutput(hooks.CropRegionMultipleHook(multiple))
+
+
+class CustomSamplerDetailerHookProvider(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="CustomSamplerDetailerHookProvider",
+            display_name="CustomSamplerDetailerHookProvider",
+            category="ImpactPack/Detailer",
+            description="Provides a hook that makes the Detailer nodes sample with the given sampler. When hooks are joined by `DetailerHookCombine`, the sampler of the first hook that has one is used.",
+            inputs=[
+                io.Sampler.Input("sampler"),
+            ],
+            outputs=[io.Custom("DETAILER_HOOK").Output()],
+        )
+
+    @classmethod
+    def execute(cls, sampler):
         hook = hooks.CustomSamplerDetailerHookProvider(sampler)
-        return (hook, )
+        return io.NodeOutput(hook)
 
 
-class CfgScheduleHookProvider:
+class CfgScheduleHookProvider(ImpactNode):
     schedules = ["simple"]
 
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "schedule_for_iteration": (s.schedules,),
-                     "target_cfg": ("FLOAT", {"default": 3.0, "min": 0.0, "max": 100.0}),
-                    },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="CfgScheduleHookProvider",
+            display_name="CfgScheduleHookProvider",
+            category="ImpactPack/Upscale",
+            inputs=[
+                io.Combo.Input("schedule_for_iteration", options=cls.schedules),
+                io.Float.Input("target_cfg", default=3.0, min=0.0, max=100.0),
+            ],
+            outputs=[io.Custom("PK_HOOK").Output()],
+        )
 
-    RETURN_TYPES = ("PK_HOOK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Upscale"
-
-    def doit(self, schedule_for_iteration, target_cfg):
+    @classmethod
+    def execute(cls, schedule_for_iteration, target_cfg):
         hook = None
         if schedule_for_iteration == "simple":
             hook = hooks.SimpleCfgScheduleHook(target_cfg)
 
-        return (hook, )
+        return io.NodeOutput(hook)
 
 
 class UnsamplerHookProvider:
@@ -1181,90 +1282,94 @@ class NoiseInjectionHookProvider:
             logging.error(f"[Impact Pack] NoiseInjectionHookProvider: 'ComfyUI Noise' custom node isn't installed. You must install 'BlenderNeko/ComfyUI Noise' extension to use this node.\t{e}")
 
 
-class DenoiseScheduleHookProvider:
+class DenoiseScheduleHookProvider(ImpactNode):
     schedules = ["simple"]
 
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "schedule_for_iteration": (s.schedules,),
-                     "target_denoise": ("FLOAT", {"default": 0.2, "min": 0.0, "max": 1.0, "step": 0.01}),
-                    },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="DenoiseScheduleHookProvider",
+            display_name="DenoiseScheduleHookProvider",
+            category="ImpactPack/Upscale",
+            inputs=[
+                io.Combo.Input("schedule_for_iteration", options=cls.schedules),
+                io.Float.Input("target_denoise", default=0.2, min=0.0, max=1.0, step=0.01),
+            ],
+            outputs=[io.Custom("PK_HOOK").Output()],
+        )
 
-    RETURN_TYPES = ("PK_HOOK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Upscale"
-
-    def doit(self, schedule_for_iteration, target_denoise):
+    @classmethod
+    def execute(cls, schedule_for_iteration, target_denoise):
         hook = None
         if schedule_for_iteration == "simple":
             hook = hooks.SimpleDenoiseScheduleHook(target_denoise)
 
-        return (hook, )
+        return io.NodeOutput(hook)
 
 
-class StepsScheduleHookProvider:
+class StepsScheduleHookProvider(ImpactNode):
     schedules = ["simple"]
 
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "schedule_for_iteration": (s.schedules,),
-                     "target_steps": ("INT", {"default": 20, "min": 1, "max": 10000}),
-                    },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="StepsScheduleHookProvider",
+            display_name="StepsScheduleHookProvider",
+            category="ImpactPack/Upscale",
+            inputs=[
+                io.Combo.Input("schedule_for_iteration", options=cls.schedules),
+                io.Int.Input("target_steps", default=20, min=1, max=10000),
+            ],
+            outputs=[io.Custom("PK_HOOK").Output()],
+        )
 
-    RETURN_TYPES = ("PK_HOOK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Upscale"
-
-    def doit(self, schedule_for_iteration, target_steps):
+    @classmethod
+    def execute(cls, schedule_for_iteration, target_steps):
         hook = None
         if schedule_for_iteration == "simple":
             hook = hooks.SimpleStepsScheduleHook(target_steps)
 
-        return (hook, )
+        return io.NodeOutput(hook)
 
 
-class DetailerHookCombine:
+class DetailerHookCombine(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "hook1": ("DETAILER_HOOK",),
-                     "hook2": ("DETAILER_HOOK",),
-                    },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="DetailerHookCombine",
+            display_name="DetailerHookCombine",
+            category="ImpactPack/Upscale",
+            inputs=[
+                io.Custom("DETAILER_HOOK").Input("hook1"),
+                io.Custom("DETAILER_HOOK").Input("hook2"),
+            ],
+            outputs=[io.Custom("DETAILER_HOOK").Output()],
+        )
 
-    RETURN_TYPES = ("DETAILER_HOOK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Upscale"
-
-    def doit(self, hook1, hook2):
+    @classmethod
+    def execute(cls, hook1, hook2):
         hook = hooks.DetailerHookCombine(hook1, hook2)
-        return (hook, )
+        return io.NodeOutput(hook)
 
 
-class PixelKSampleHookCombine:
+class PixelKSampleHookCombine(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                     "hook1": ("PK_HOOK",),
-                     "hook2": ("PK_HOOK",),
-                    },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="PixelKSampleHookCombine",
+            display_name="PixelKSampleHookCombine",
+            category="ImpactPack/Upscale",
+            inputs=[
+                io.Custom("PK_HOOK").Input("hook1"),
+                io.Custom("PK_HOOK").Input("hook2"),
+            ],
+            outputs=[io.Custom("PK_HOOK").Output()],
+        )
 
-    RETURN_TYPES = ("PK_HOOK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Upscale"
-
-    def doit(self, hook1, hook2):
+    @classmethod
+    def execute(cls, hook1, hook2):
         hook = hooks.PixelKSampleHookCombine(hook1, hook2)
-        return (hook, )
+        return io.NodeOutput(hook)
 
 
 class PixelTiledKSampleUpscalerProvider:
@@ -1304,16 +1409,10 @@ class PixelTiledKSampleUpscalerProvider:
 
     def doit(self, scale_method, model, vae, seed, steps, cfg, sampler_name, scheduler, positive, negative, denoise, tile_width, tile_height, tiling_strategy, upscale_model_opt=None,
              pk_hook_opt=None, tile_cnet_opt=None, tile_cnet_strength=1.0, overlap=64):
-        if "BNK_TiledKSampler" in nodes.NODE_CLASS_MAPPINGS:
-            upscaler = core.PixelTiledKSampleUpscaler(scale_method, model, vae, seed, steps, cfg, sampler_name, scheduler, positive, negative, denoise,
-                                                      tile_width, tile_height, tiling_strategy, upscale_model_opt, pk_hook_opt, tile_cnet_opt,
-                                                      tile_size=max(tile_width, tile_height), tile_cnet_strength=tile_cnet_strength, overlap=overlap)
-            return (upscaler, )
-        else:
-            utils.try_install_custom_node('https://github.com/BlenderNeko/ComfyUI_TiledKSampler',
-                                          "To use 'PixelTiledKSampleUpscalerProvider' node, 'BlenderNeko/ComfyUI_TiledKSampler' extension is required.")
-
-            raise Exception("[ERROR] PixelTiledKSampleUpscalerProvider: ComfyUI_TiledKSampler custom node isn't installed. You must install BlenderNeko/ComfyUI_TiledKSampler extension to use this node.")
+        upscaler = core.PixelTiledKSampleUpscaler(scale_method, model, vae, seed, steps, cfg, sampler_name, scheduler, positive, negative, denoise,
+                                                  tile_width, tile_height, tiling_strategy, upscale_model_opt, pk_hook_opt, tile_cnet_opt,
+                                                  tile_size=max(tile_width, tile_height), tile_cnet_strength=tile_cnet_strength, overlap=overlap)
+        return (upscaler, )
 
 
 class PixelTiledKSampleUpscalerProviderPipe:
@@ -1349,15 +1448,11 @@ class PixelTiledKSampleUpscalerProviderPipe:
 
     def doit(self, scale_method, seed, steps, cfg, sampler_name, scheduler, denoise, tile_width, tile_height, tiling_strategy, basic_pipe, upscale_model_opt=None, pk_hook_opt=None,
              tile_cnet_opt=None, tile_cnet_strength=1.0):
-        if "BNK_TiledKSampler" in nodes.NODE_CLASS_MAPPINGS:
-            model, _, vae, positive, negative = basic_pipe
-            upscaler = core.PixelTiledKSampleUpscaler(scale_method, model, vae, seed, steps, cfg, sampler_name, scheduler, positive, negative, denoise,
-                                                      tile_width, tile_height, tiling_strategy, upscale_model_opt, pk_hook_opt, tile_cnet_opt,
-                                                      tile_size=max(tile_width, tile_height), tile_cnet_strength=tile_cnet_strength)
-            return (upscaler, )
-        else:
-            logging.error("[Impact Pack] PixelTiledKSampleUpscalerProviderPipe: ComfyUI_TiledKSampler custom node isn't installed. You must install BlenderNeko/ComfyUI_TiledKSampler extension to use this node.")
-            raise Exception("[Impact Pack] PixelTiledKSampleUpscalerProviderPipe: ComfyUI_TiledKSampler custom node isn't installed. You must install BlenderNeko/ComfyUI_TiledKSampler extension to use this node.")
+        model, _, vae, positive, negative = basic_pipe
+        upscaler = core.PixelTiledKSampleUpscaler(scale_method, model, vae, seed, steps, cfg, sampler_name, scheduler, positive, negative, denoise,
+                                                  tile_width, tile_height, tiling_strategy, upscale_model_opt, pk_hook_opt, tile_cnet_opt,
+                                                  tile_size=max(tile_width, tile_height), tile_cnet_strength=tile_cnet_strength)
+        return (upscaler, )
 
 
 class PixelKSampleUpscalerProvider:
@@ -1551,7 +1646,6 @@ class IterativeLatentUpscale:
 
     CATEGORY = "ImpactPack/Upscale"
 
-    # dim_reduction_factor=8 for SD1/SDXL, used to calculate actual dims from latents based on VAE
     def doit(self, samples, upscale_factor, steps, temp_prefix, upscaler, step_mode="simple", vae_compression=8, unique_id=None):
         h, w = samples['samples'].shape[-2:]
         w, h = w * vae_compression, h * vae_compression
@@ -1561,7 +1655,7 @@ class IterativeLatentUpscale:
 
         if step_mode == "geometric":
             upscale_factor_unit = pow(upscale_factor, 1.0/steps)
-        else:  # simple
+        else:
             upscale_factor_unit = max(0, (upscale_factor - 1.0) / steps)
 
         current_latent = samples
@@ -1571,7 +1665,7 @@ class IterativeLatentUpscale:
         for i in range(steps-1):
             if step_mode == "geometric":
                 scale *= upscale_factor_unit
-            else:  # simple
+            else:
                 scale += upscale_factor_unit
 
             new_w = w*scale
@@ -1811,7 +1905,6 @@ class MaskDetailerPipe:
         else:
             refiner_model, refiner_clip, _, refiner_positive, refiner_negative = refiner_basic_pipe_opt
 
-        # create segs
         if mask is not None:
             mask = utils.make_2d_mask(mask)
             segs = core.mask_to_segs(mask, False, crop_factor, bbox_fill, drop_size, is_contour=contour_fill)
@@ -1832,7 +1925,9 @@ class MaskDetailerPipe:
                                               refiner_positive=refiner_positive, refiner_negative=refiner_negative,
                                               cycle=cycle, inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather, scheduler_func_opt=scheduler_func_opt)
             else:
-                enhanced_img, cropped_enhanced, cropped_enhanced_alpha = image, [], []
+                images_by_cycle = _detailer_cycle_images(image, detailer_hook, cycle)
+                enhanced_img = image if images_by_cycle is None else torch.cat(images_by_cycle)
+                cropped_enhanced, cropped_enhanced_alpha = [], []
 
             if enhanced_img_batch is None:
                 enhanced_img_batch = enhanced_img
@@ -1842,7 +1937,6 @@ class MaskDetailerPipe:
             cropped_enhanced_list += cropped_enhanced
             cropped_enhanced_alpha_list += cropped_enhanced_alpha
 
-        # set fallback image
         if len(cropped_enhanced_list) == 0:
             cropped_enhanced_list = [utils.empty_pil_tensor()]
 
@@ -1875,7 +1969,6 @@ class DetailerForEachTest(DetailerForEach):
                                       cycle=cycle, inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather,
                                       scheduler_func_opt=scheduler_func_opt, tiled_encode=tiled_encode, tiled_decode=tiled_decode)
 
-        # set fallback image
         if len(cropped) == 0:
             cropped = [utils.empty_pil_tensor()]
 
@@ -1927,7 +2020,6 @@ class DetailerForEachTestPipe(DetailerForEachPipe):
                                       cycle=cycle, inpaint_model=inpaint_model, noise_mask_feather=noise_mask_feather,
                                       scheduler_func_opt=scheduler_func_opt, tiled_encode=tiled_encode, tiled_decode=tiled_decode)
 
-        # set fallback image
         if len(cropped) == 0:
             cropped = [utils.empty_pil_tensor()]
 
@@ -1943,181 +2035,198 @@ class DetailerForEachTestPipe(DetailerForEachPipe):
         return enhanced_img, new_segs, basic_pipe, cropped, cropped_enhanced, cropped_enhanced_alpha, cnet_pil_list
 
 
-class SegsBitwiseAndMask:
+class SegsBitwiseAndMask(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "segs": ("SEGS",),
-                        "mask": ("MASK",),
-                    }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSegsAndMask",
+            display_name="Pixelwise(SEGS & MASK)",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+                io.Mask.Input("mask"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    def doit(self, segs, mask):
-        return (core.segs_bitwise_and_mask(segs, mask), )
-
-
-class SegsBitwiseAndMaskForEach:
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "segs": ("SEGS",),
-                        "masks": ("MASK",),
-                    }
-                }
-
-    RETURN_TYPES = ("SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    def doit(self, segs, masks):
-        return (core.apply_mask_to_each_seg(segs, masks), )
+    def execute(cls, segs, mask):
+        return io.NodeOutput(core.segs_bitwise_and_mask(segs, mask))
 
 
-class BitwiseAndMaskForEach:
+class SegsBitwiseAndMaskForEach(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required":
-            {
-                "base_segs": ("SEGS",),
-                "mask_segs": ("SEGS",),
-            }
-        }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactSegsAndMaskForEach",
+            display_name="Pixelwise(SEGS & MASKS ForEach)",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+                io.Mask.Input("masks"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    FUNCTION = "doit"
+    @classmethod
+    def execute(cls, segs, masks):
+        return io.NodeOutput(core.apply_mask_to_each_seg(segs, masks))
 
-    CATEGORY = "ImpactPack/Operation"
 
-    DESCRIPTION = "Retains only the overlapping areas between the masks included in base_segs and the mask regions of mask_segs. SEGS with no overlapping mask areas are filtered out."
+class BitwiseAndMaskForEach(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="BitwiseAndMaskForEach",
+            display_name="Pixelwise(SEGS & SEGS)",
+            category="ImpactPack/Operation",
+            description="Keeps, in each mask of base_segs, only the part that overlaps the masks of mask_segs.",
+            inputs=[
+                io.Custom("SEGS").Input("base_segs"),
+                io.Custom("SEGS").Input("mask_segs"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    def doit(self, base_segs, mask_segs):
+    @classmethod
+    def execute(cls, base_segs, mask_segs):
         mask = core.segs_to_combined_mask(mask_segs)
         mask = utils.make_3d_mask(mask)
 
-        return SegsBitwiseAndMask().doit(base_segs, mask)
+        return io.NodeOutput(*SegsBitwiseAndMask().doit(base_segs, mask))
 
 
-class SubtractMaskForEach:
+class SubtractMaskForEach(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "base_segs": ("SEGS",),
-                        "mask_segs": ("SEGS",),
-                    }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="SubtractMaskForEach",
+            display_name="Pixelwise(SEGS - SEGS)",
+            category="ImpactPack/Operation",
+            description="Removes, from each mask of base_segs, the part that overlaps the masks of mask_segs.",
+            inputs=[
+                io.Custom("SEGS").Input("base_segs"),
+                io.Custom("SEGS").Input("mask_segs"),
+            ],
+            outputs=[io.Custom("SEGS").Output()],
+        )
 
-    RETURN_TYPES = ("SEGS",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    DESCRIPTION = "Removes only the overlapping areas between the masks included in base_segs and the mask regions of mask_segs. SEGS with no overlapping mask areas are filtered out."
-
-    def doit(self, base_segs, mask_segs):
+    @classmethod
+    def execute(cls, base_segs, mask_segs):
         mask = core.segs_to_combined_mask(mask_segs)
         mask = utils.make_3d_mask(mask)
-        return (core.segs_bitwise_subtract_mask(base_segs, mask), )
+        return io.NodeOutput(core.segs_bitwise_subtract_mask(base_segs, mask))
 
 
-class ToBinaryMask:
+class ToBinaryMask(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                      "mask": ("MASK",),
-                      "threshold": ("INT", {"default": 20, "min": 1, "max": 255}),
-                    }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ToBinaryMask",
+            display_name="ToBinaryMask",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Mask.Input("mask"),
+                io.Int.Input("threshold", default=20, min=1, max=255),
+            ],
+            outputs=[io.Mask.Output()],
+        )
 
-    RETURN_TYPES = ("MASK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    def doit(self, mask, threshold):
+    @classmethod
+    def execute(cls, mask, threshold):
         mask = utils.to_binary_mask(mask, threshold/255.0)
-        return (mask,)
+        return io.NodeOutput(mask)
 
 
-class FlattenMask:
+class FlattenMask(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "masks": ("MASK",),
-                    }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactFlattenMask",
+            display_name="Flatten Mask Batch",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Mask.Input("masks"),
+            ],
+            outputs=[io.Mask.Output()],
+        )
 
-    RETURN_TYPES = ("MASK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    def doit(self, masks):
+    @classmethod
+    def execute(cls, masks):
         masks = utils.make_3d_mask(masks)
         masks = utils.flatten_mask(masks)
-        return (masks,)
+        return io.NodeOutput(masks)
 
 
-class BitwiseAndMask:
+def warn_of_unpaired_batches(mask1, mask2):
+    count1, count2 = mask1.shape[:-2].numel(), mask2.shape[:-2].numel()
+    if count1 == count2 or 1 in (count1, count2):
+        return
+
+    warn_on_node("Pixelwise", f"returned mask1 unchanged: mask1 is a batch of {count1} and mask2 a batch of {count2}")
+
+
+class BitwiseAndMask(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "mask1": ("MASK",),
-                        "mask2": ("MASK",),
-                    }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="BitwiseAndMask",
+            display_name="Pixelwise(MASK & MASK)",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Mask.Input("mask1"),
+                io.Mask.Input("mask2"),
+            ],
+            outputs=[io.Mask.Output()],
+        )
 
-    RETURN_TYPES = ("MASK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    def doit(self, mask1, mask2):
+    @classmethod
+    def execute(cls, mask1, mask2):
+        warn_of_unpaired_batches(mask1, mask2)
         mask = utils.bitwise_and_masks(mask1, mask2)
-        return (mask,)
+        return io.NodeOutput(mask)
 
 
-class SubtractMask:
+class SubtractMask(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "mask1": ("MASK", ),
-                        "mask2": ("MASK", ),
-                      }
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="SubtractMask",
+            display_name="Pixelwise(MASK - MASK)",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Mask.Input("mask1"),
+                io.Mask.Input("mask2"),
+            ],
+            outputs=[io.Mask.Output()],
+        )
 
-    RETURN_TYPES = ("MASK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    def doit(self, mask1, mask2):
+    @classmethod
+    def execute(cls, mask1, mask2):
+        warn_of_unpaired_batches(mask1, mask2)
         mask = utils.subtract_masks(mask1, mask2)
-        return (mask,)
+        return io.NodeOutput(mask)
 
 
-class AddMask:
+class AddMask(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-            "mask1": ("MASK",),
-            "mask2": ("MASK",),
-        }
-        }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="AddMask",
+            display_name="Pixelwise(MASK + MASK)",
+            category="ImpactPack/Operation",
+            inputs=[
+                io.Mask.Input("mask1"),
+                io.Mask.Input("mask2"),
+            ],
+            outputs=[io.Mask.Output()],
+        )
 
-    RETURN_TYPES = ("MASK",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Operation"
-
-    def doit(self, mask1, mask2):
+    @classmethod
+    def execute(cls, mask1, mask2):
+        warn_of_unpaired_batches(mask1, mask2)
         mask = utils.add_masks(mask1, mask2)
-        return (mask,)
+        return io.NodeOutput(mask)
 
 
 def get_image_hash(arr):
@@ -2128,7 +2237,6 @@ def get_image_hash(arr):
     part3 = arr[split_index1:, :split_index2]
     part4 = arr[split_index1:, split_index2:]
 
-    # 각 부분을 합산
     sum1 = np.sum(part1)
     sum2 = np.sum(part2)
     sum3 = np.sum(part3)
@@ -2161,7 +2269,6 @@ def get_file_item(base_type, path):
 
 
 class MaskRectArea:
-    # Creates a rectangle mask using percentage.
     def __init__(self):
         pass
 
@@ -2169,6 +2276,11 @@ class MaskRectArea:
     def INPUT_TYPES(cls):
         return {
             "required": {
+                "x": ("INT", {"default": 0, "min": 0, "max": 100, "step": 1}),
+                "y": ("INT", {"default": 0, "min": 0, "max": 100, "step": 1}),
+                "width": ("INT", {"default": 50, "min": 0, "max": 100, "step": 1}),
+                "height": ("INT", {"default": 50, "min": 0, "max": 100, "step": 1}),
+                "blur_radius": ("INT", {"default": 0, "min": 0, "step": 1})
             },
             "hidden": {"extra_pnginfo": "EXTRA_PNGINFO", "unique_id": "UNIQUE_ID"}
         }
@@ -2178,55 +2290,76 @@ class MaskRectArea:
     CATEGORY = "ImpactPack/Operation"
     FUNCTION = "create_mask"
 
-    def create_mask(self, extra_pnginfo, unique_id, **kwargs):
-        # search for node
-        node_found = False
-        for node in extra_pnginfo["workflow"]["nodes"]:
-            if str(node["id"]) == unique_id:
-                min_x = node["properties"].get("x", 0) / 100
-                min_y = node["properties"].get("y", 0) / 100
-                width = node["properties"].get("w", 0) / 100
-                height = node["properties"].get("h", 0) / 100
-                blur_radius = node["properties"].get("blur_radius", 0)
-                node_found = True
-                break
+    def create_mask(self, x, y, width, height, blur_radius, extra_pnginfo, unique_id):
+        try:
+            for node in extra_pnginfo["workflow"]["nodes"]:
+                if str(node["id"]) == str(unique_id):
+                    props = node.get("properties", {})
+                    x = int(props.get("x", x))
+                    y = int(props.get("y", y))
+                    width = int(props.get("w", width))
+                    height = int(props.get("h", height))
+                    blur_radius = int(props.get("blur_radius", blur_radius))
+                    break
+        except Exception:
+            pass
 
-        if not node_found:
-            raise ValueError(f"No node found with unique_id {unique_id}.")
+        if x < 0:
+            x = 0
+        if y < 0:
+            y = 0
+        if width < 0:
+            width = 0
+        if height < 0:
+            height = 0
+        if x > 100:
+            x = 100
+        if y > 100:
+            y = 100
+        if width > 100:
+            width = 100
+        if height > 100:
+            height = 100
 
-        # Create a mask with standard resolution (e.g., 512x512)
+        min_x = x / 100.0
+        min_y = y / 100.0
+        w_ratio = width / 100.0
+        h_ratio = height / 100.0
+
         resolution = 512
-        mask = torch.zeros((resolution, resolution))
+        mask = torch.zeros((resolution, resolution), dtype=torch.float32)
 
-        # Calculate pixel coordinates
         min_x_px = int(min_x * resolution)
         min_y_px = int(min_y * resolution)
-        max_x_px = int((min_x + width) * resolution)
-        max_y_px = int((min_y + height) * resolution)
+        max_x_px = int((min_x + w_ratio) * resolution)
+        max_y_px = int((min_y + h_ratio) * resolution)
 
-        # Draw the rectangle on the mask
-        mask[min_y_px:max_y_px, min_x_px:max_x_px] = 1
+        if min_x_px < 0:
+            min_x_px = 0
+        if min_y_px < 0:
+            min_y_px = 0
+        if max_x_px > resolution:
+            max_x_px = resolution
+        if max_y_px > resolution:
+            max_y_px = resolution
 
-        # Apply blur if the radii are greater than 0
+        if max_x_px > min_x_px and max_y_px > min_y_px:
+            mask[min_y_px:max_y_px, min_x_px:max_x_px] = 1.0
+
         if blur_radius > 0:
             dx = blur_radius * 2 + 1
             dy = blur_radius * 2 + 1
 
-            # Convert the mask to a format compatible with OpenCV (numpy array)
             mask_np = mask.cpu().numpy().astype("float32")
 
-            # Apply Gaussian Blur
             blurred_mask = cv2.GaussianBlur(mask_np, (dx, dy), 0)
 
-            # Convert back to tensor
             mask = torch.from_numpy(blurred_mask)
 
-        # Return the mask as a tensor with an additional channel
         return (mask.unsqueeze(0),)
 
 
 class MaskRectAreaAdvanced:
-    # Creates a rectangle mask using pixels relative to image size.
     def __init__(self):
         pass
 
@@ -2234,6 +2367,13 @@ class MaskRectAreaAdvanced:
     def INPUT_TYPES(cls):
         return {
             "required": {
+                "x": ("INT", {"default": 0, "min": 0, "step": 1}),
+                "y": ("INT", {"default": 0, "min": 0, "step": 1}),
+                "width": ("INT", {"default": 256, "min": 0, "step": 1}),
+                "height": ("INT", {"default": 256, "min": 0, "step": 1}),
+                "image_width": ("INT", {"default": 512, "min": 1, "step": 1}),
+                "image_height": ("INT", {"default": 512, "min": 1, "step": 1}),
+                "blur_radius": ("INT", {"default": 0, "min": 0, "step": 1})
             },
             "hidden": {"extra_pnginfo": "EXTRA_PNGINFO", "unique_id": "UNIQUE_ID"}
         }
@@ -2243,49 +2383,49 @@ class MaskRectAreaAdvanced:
     CATEGORY = "ImpactPack/Operation"
     FUNCTION = "create_mask_advanced"
 
-    def create_mask_advanced(self, extra_pnginfo, unique_id, **kwargs):
-        # search for node
-        node_found = False
-        for node in extra_pnginfo["workflow"]["nodes"]:
-            if node["id"] == int(unique_id):
-                min_x = node["properties"]["x"]
-                min_y = node["properties"]["y"]
-                width = node["properties"]["w"]
-                height = node["properties"]["h"]
-                image_width = node["properties"]["width"]
-                image_height = node["properties"]["height"]
-                blur_radius = node["properties"]["blur_radius"]
-                node_found = True
-                break
+    def create_mask_advanced(self, x, y, width, height, image_width, image_height, blur_radius, extra_pnginfo, unique_id):
+        try:
+            for node in extra_pnginfo["workflow"]["nodes"]:
+                if node["id"] == int(unique_id):
+                    props = node.get("properties", {})
+                    x = int(props.get("x", x))
+                    y = int(props.get("y", y))
+                    width = int(props.get("w", width))
+                    height = int(props.get("h", height))
+                    image_width = int(props.get("width", image_width))
+                    image_height = int(props.get("height", image_height))
+                    blur_radius = int(props.get("blur_radius", blur_radius))
+                    break
+        except Exception:
+            pass
 
-        if not node_found:
-            raise ValueError(f"No node found with unique_id {unique_id}.")
+        if image_width < 1:
+            image_width = 1
+        if image_height < 1:
+            image_height = 1
+        if width < 0:
+            width = 0
+        if height < 0:
+            height = 0
+        if x < 0:
+            x = 0
+        if y < 0:
+            y = 0
 
-        # Calculate maximum coordinates
-        max_x = min_x + width
-        max_y = min_y + height
+        max_x = min(x + width, image_width)
+        max_y = min(y + height, image_height)
 
-        # Create a mask with the image dimensions
-        mask = torch.zeros((image_height, image_width))
+        mask = torch.zeros((image_height, image_width), dtype=torch.float32)
 
-        # Draw the rectangle on the mask
-        mask[int(min_y):int(max_y), int(min_x):int(max_x)] = 1
+        if max_x > x and max_y > y:
+            mask[y:max_y, x:max_x] = 1.0
 
-        # Apply blur if the radii are greater than 0
         if blur_radius > 0:
-            dx = blur_radius * 2 + 1
-            dy = blur_radius * 2 + 1
-
-            # Convert the mask to a format compatible with OpenCV (numpy array)
+            k = blur_radius * 2 + 1
             mask_np = mask.cpu().numpy().astype("float32")
-
-            # Apply Gaussian Blur
-            blurred_mask = cv2.GaussianBlur(mask_np, (dx, dy), 0)
-
-            # Convert back to tensor
+            blurred_mask = cv2.GaussianBlur(mask_np, (k, k), 0)
             mask = torch.from_numpy(blurred_mask)
 
-        # Return the mask as a tensor with an additional channel
         return (mask.unsqueeze(0),)
 
 
@@ -2366,6 +2506,8 @@ class ImageSender(nodes.PreviewImage):
     FUNCTION = "doit"
 
     CATEGORY = "ImpactPack/Util"
+
+    DESCRIPTION = "Previews the images and sends them to the ImageReceiver nodes with the same link_id."
 
     def doit(self, images, filename_prefix="ImgSender", link_id=0, prompt=None, extra_pnginfo=None):
         result = nodes.PreviewImage().save_images(images, filename_prefix, prompt, extra_pnginfo)
@@ -2491,7 +2633,9 @@ class LatentSender(nodes.SaveLatent):
                                                  "Latent2RGB-SD-X4", "Latent2RGB-Playground-2.5",
                                                  "Latent2RGB-SC-Prior", "Latent2RGB-SC-B",
                                                  "Latent2RGB-LTXV",
-                                                 "TAEF1", "TAESDXL", "TAESD15", "TAESD3"],)
+                                                 "TAEF1", "TAESDXL", "TAESD15", "TAESD3",
+                                                 "Latent2RGB-Mochi", "Latent2RGB-Wan2.1", "Latent2RGB-Wan2.2",
+                                                 "None"],)
                              },
                 "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO"},
                 }
@@ -2524,47 +2668,34 @@ class LatentSender(nodes.SaveLatent):
 
     @staticmethod
     def prepare_preview(latent_tensor, preview_method):
-        from comfy.cli_args import LatentPreviewMethod
-        import comfy.latent_formats as latent_formats
+        if preview_method == "None":
+            return Image.open(latent_letter_path).convert('RGB')
 
         lower_bound = 128
         upper_bound = 256
 
-        if preview_method == "Latent2RGB-SD15":
-            latent_format = latent_formats.SD15()
-            method = LatentPreviewMethod.Latent2RGB
-        elif preview_method == "Latent2RGB-SDXL":
-            latent_format = latent_formats.SDXL()
-            method = LatentPreviewMethod.Latent2RGB
-        elif preview_method == "Latent2RGB-SD3":
-            latent_format = latent_formats.SD3()
-            method = LatentPreviewMethod.Latent2RGB
-        elif preview_method == "Latent2RGB-SD-X4":
-            latent_format = latent_formats.SD_X4()
-            method = LatentPreviewMethod.Latent2RGB
-        elif preview_method == "Latent2RGB-Playground-2.5":
-            latent_format = latent_formats.SDXL_Playground_2_5()
-            method = LatentPreviewMethod.Latent2RGB
-        elif preview_method == "Latent2RGB-SC-Prior":
-            latent_format = latent_formats.SC_Prior()
-            method = LatentPreviewMethod.Latent2RGB
-        elif preview_method == "Latent2RGB-SC-B":
-            latent_format = latent_formats.SC_B()
-            method = LatentPreviewMethod.Latent2RGB
-        elif preview_method == "Latent2RGB-FLUX.1":
-            latent_format = latent_formats.Flux()
-            method = LatentPreviewMethod.Latent2RGB
-        elif preview_method == "Latent2RGB-LTXV":
-            latent_format = latent_formats.LTXV()
-            method = LatentPreviewMethod.Latent2RGB
-        else:
-            logging.warning(f"[Impact Pack] LatentSender: '{preview_method}' is unsupported preview method.")
-            latent_format = latent_formats.SD15()
-            method = LatentPreviewMethod.Latent2RGB
+        shape = (latent_tensor.shape[1], latent_tensor.ndim - 2)
+        fitting = [name for name, latent_format in bridge_nodes.latent2rgb_formats.items()
+                   if (latent_format.latent_channels, latent_format.latent_dimensions) == shape]
+        latent2rgb = bridge_nodes.tae_methods[preview_method][1] if preview_method in bridge_nodes.tae_methods else preview_method
+        if latent2rgb not in fitting:
+            what = f"a latent of {shape[0]} channels" + (" with frames" if shape[1] == 3 else "")
+            if len(fitting) != 1:
+                choose = f", choose one of Latent2RGB-{'/'.join(name.removeprefix('Latent2RGB-') for name in fitting)}" if fitting else ""
+                warn_on_node("LatentSender", f"sent without a preview: {preview_method} does not fit {what}{choose}")
+                return Image.open(latent_letter_path).convert('RGB')
+            warn_on_node("LatentSender", f"showed {fitting[0]}: {preview_method} does not fit {what}")
+            preview_method = fitting[0]
 
-        previewer = core.get_previewer("cpu", latent_format=latent_format, force=True, method=method)
+        if preview_method in bridge_nodes.tae_methods:
+            decoder, latent2rgb = bridge_nodes.tae_methods[preview_method]
+            files = folder_paths.get_filename_list("vae_approx")
+            missing = [name for name in (f"{decoder}_encoder", f"{decoder}_decoder") if not any(file.startswith(f"{name}.") for file in files)]
+            if missing:
+                warn_on_node("LatentSender", f"showed {latent2rgb}: {preview_method} needs {' and '.join(missing)} in models/vae_approx")
+                preview_method = latent2rgb
 
-        image = previewer.decode_latent_to_preview(latent_tensor)
+        image = utils.to_pil(bridge_nodes.decode_latent({"samples": latent_tensor[:1]}, preview_method))
         min_size = min(image.size[0], image.size[1])
         max_size = max(image.size[0], image.size[1])
 
@@ -2572,7 +2703,6 @@ class LatentSender(nodes.SaveLatent):
         if max_size > upper_bound:
             scale_factor = upper_bound/max_size
 
-        # prevent too small preview
         if min_size*scale_factor < lower_bound:
             scale_factor = lower_bound/min_size
 
@@ -2606,10 +2736,8 @@ class LatentSender(nodes.SaveLatent):
     def doit(self, samples, filename_prefix="latents/LatentSender", link_id=0, preview_method="Latent2RGB-SDXL", prompt=None, extra_pnginfo=None):
         full_output_folder, filename, counter, subfolder, filename_prefix = folder_paths.get_save_image_path(filename_prefix, self.output_dir)
 
-        # load preview
         preview = LatentSender.prepare_preview(samples['samples'], preview_method)
 
-        # support save metadata for latent sharing
         file = f"{filename}_{counter:05}_.latent.png"
         fullpath = os.path.join(full_output_folder, file)
 
@@ -2638,11 +2766,13 @@ class ImpactWildcardProcessor:
                         "mode": (["populate", "fixed", "reproduce"], {"default": "populate", "tooltip":
                             "populate: Before running the workflow, it overwrites the existing value of 'populated_text' with the prompt processed from 'wildcard_text'. In this mode, 'populated_text' cannot be edited.\n"
                             "fixed: Ignores wildcard_text and keeps 'populated_text' as is. You can edit 'populated_text' in this mode.\n"
-                            "reproduce: This mode operates as 'fixed' mode only once for reproduction, and then it switches to 'populate' mode."
+                            "reproduce: This mode operates as 'fixed' mode only once for reproduction, and then it switches to 'populate' mode.\n"
+                            "Fixed also pauses automatic seed changes, including choices in populated_text. Use populate for automatic variation."
                             }),
                         "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "Determines the random seed to be used for wildcard processing."}),
                         "Select to add Wildcard": (["Select the Wildcard to add to the text"],),
                     },
+                "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
                 }
 
     CATEGORY = "ImpactPack/Prompt"
@@ -2660,6 +2790,7 @@ class ImpactWildcardProcessor:
 
     def doit(self, *args, **kwargs):
         populated_text = ImpactWildcardProcessor.process(text=kwargs['populated_text'], seed=kwargs['seed'])
+        wildcards.remember_static_linked_text(kwargs.get('prompt'), kwargs.get('unique_id'), kwargs['populated_text'], kwargs['seed'])
         return (populated_text, )
 
 
@@ -2673,12 +2804,14 @@ class ImpactWildcardEncode:
                         "populated_text": ("STRING", {"multiline": True, "dynamicPrompts": False, "tooltip": "The actual value passed during the execution of 'ImpactWildcardEncode' is what is shown here. The behavior varies slightly depending on the mode. Wildcard syntax can also be used in 'populated_text'."}),
                         "mode": (["populate", "fixed", "reproduce"], {"tooltip":
                             "populate: Before running the workflow, it overwrites the existing value of 'populated_text' with the prompt processed from 'wildcard_text'. In this mode, 'populated_text' cannot be edited.\n"
-                            "fixed: Ignores wildcard_text and keeps 'populated_text' as is. You can edit 'populated_text' in this mode\n."
-                            "reproduce: This mode operates as 'fixed' mode only once for reproduction, and then it switches to 'populate' mode."}),
+                            "fixed: Ignores wildcard_text and keeps 'populated_text' as is. You can edit 'populated_text' in this mode.\n"
+                            "reproduce: This mode operates as 'fixed' mode only once for reproduction, and then it switches to 'populate' mode.\n"
+                            "Fixed also pauses automatic seed changes, including choices in populated_text. Use populate for automatic variation."}),
                         "Select to add LoRA": (["Select the LoRA to add to the text"] + folder_paths.get_filename_list("loras"), ),
                         "Select to add Wildcard": (["Select the Wildcard to add to the text"], ),
                         "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "Determines the random seed to be used for wildcard processing."}),
                     },
+                "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
                 }
 
     CATEGORY = "ImpactPack/Prompt"
@@ -2703,6 +2836,7 @@ class ImpactWildcardEncode:
         populated = kwargs['populated_text']
         processed = []
         model, clip, conditioning = impact.wildcards.process_with_loras(wildcard_opt=populated, model=kwargs['model'], clip=kwargs['clip'], seed=kwargs['seed'], processed=processed)
+        wildcards.remember_static_linked_text(kwargs.get('prompt'), kwargs.get('unique_id'), populated, kwargs['seed'])
         return model, clip, conditioning, processed[0]
 
 
@@ -2716,7 +2850,11 @@ class ImpactSchedulerAdapter:
 
     CATEGORY = "ImpactPack/Util"
 
-    RETURN_TYPES = (core.get_schedulers(),)
+    # Read when a prompt is validated: a nodepack that is imported after this one can add schedulers.
+    @classproperty
+    def RETURN_TYPES(cls):
+        return (core.get_schedulers(),)
+
     RETURN_NAMES = ("scheduler",)
 
     FUNCTION = "doit"

@@ -1,4 +1,6 @@
 from impact.utils import any_typ, ByPassTypeTuple, make_3d_mask
+from impact.node_base import ImpactNode
+from comfy_api.latest import io
 import comfy_extras.nodes_mask
 from nodes import MAX_RESOLUTION
 import torch
@@ -12,22 +14,18 @@ import inspect
 import logging
 
 
+class _SwitchInputs(dict):
+    def __contains__(self, key):
+        return re.fullmatch(r"input[1-9][0-9]*", key) is not None
+
+    def __getitem__(self, key):
+        return super().__getitem__("input1" if key in self else key)
+
+
 class GeneralSwitch:
     @classmethod
     def INPUT_TYPES(s):
-        dyn_inputs = {"input1": (any_typ, {"lazy": True, "tooltip": "Any input. When connected, one more input slot is added."}), }
-        if core.is_execution_model_version_supported():
-            stack = inspect.stack()
-            if stack[2].function == 'get_input_info':
-                # bypass validation
-                class AllContainer:
-                    def __contains__(self, item):
-                        return True
-
-                    def __getitem__(self, key):
-                        return any_typ, {"lazy": True}
-
-                dyn_inputs = AllContainer()
+        dyn_inputs = _SwitchInputs({"input1": (any_typ, {"lazy": True, "tooltip": "Any input. When connected, one more input slot is added."})})
 
         inputs = {"required": {
                     "select": ("INT", {"default": 1, "min": 1, "max": 999999, "step": 1, "tooltip": "The input number you want to output among the inputs"}),
@@ -50,8 +48,6 @@ class GeneralSwitch:
     def check_lazy_status(self, *args, **kwargs):
         selected_index = int(kwargs['select'])
         input_name = f"input{selected_index}"
-
-        logging.info(f"SELECTED: {input_name}")
 
         if input_name in kwargs:
             return [input_name]
@@ -80,11 +76,18 @@ class GeneralSwitch:
         else:
             logging.info("[Impact-Pack] The switch node does not guarantee proper functioning in API mode.")
 
-        if input_name in kwargs:
-            return kwargs[input_name], selected_label, selected_index
-        else:
-            logging.info("ImpactSwitch: invalid select index (ignored)")
-            return None, "", selected_index
+        linked = input_name in kwargs
+        value = kwargs.get(input_name)
+        if value is None:
+            if linked:
+                logging.info(f"[Impact Pack] Switch (Any) {node_id}: select is {selected_index} and {input_name} gave None. It returns None.")
+            else:
+                links = [name for name in kwargs if re.fullmatch(r"input[1-9][0-9]*", name)]
+                logging.info(f"[Impact Pack] Switch (Any) {node_id}: select is {selected_index} and {input_name} has no link. It returns None. Linked inputs: {', '.join(links) or 'none'}.")
+            PromptServer.instance.send_sync("impact-switch-none", {"node_id": node_id, "select": selected_index}, PromptServer.instance.client_id)
+        workflow = kwargs['extra_pnginfo']['workflow'].get('id') if kwargs.get('extra_pnginfo') is not None else None
+        PromptServer.instance.send_sync("impact-switch-select", {"node_id": node_id, "select": selected_index, "workflow": workflow}, PromptServer.instance.client_id)
+        return value, selected_label if linked else "", selected_index
 
 class LatentSwitch:
     @classmethod
@@ -164,7 +167,7 @@ class GeneralInversedSwitch:
                     "sel_mode": ("BOOLEAN", {"default": False, "label_on": "select_on_prompt", "label_off": "select_on_execution", "forceInput": False,
                                              "tooltip": "In the case of 'select_on_execution', the selection is dynamically determined at the time of workflow execution. 'select_on_prompt' is an option that exists for older versions of ComfyUI, and it makes the decision before the workflow execution."}),
                     },
-                "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
+                "hidden": {"dynprompt": "DYNPROMPT", "unique_id": "UNIQUE_ID"},
                 }
 
     RETURN_TYPES = ByPassTypeTuple((any_typ, ))
@@ -173,7 +176,7 @@ class GeneralInversedSwitch:
 
     CATEGORY = "ImpactPack/Util"
 
-    def doit(self, select, prompt, unique_id, input, **kwargs):
+    def doit(self, select, dynprompt, unique_id, input, **kwargs):
         if core.is_execution_model_version_supported():
             from comfy_execution.graph import ExecutionBlocker
         else:
@@ -181,10 +184,9 @@ class GeneralInversedSwitch:
 
         res = []
 
-        # search max output count in prompt
         cnt = 0
-        for x in prompt.values():
-            for y in x.get('inputs', {}).values():
+        for node_id in dynprompt.all_node_ids():
+            for y in dynprompt.get_node(node_id).get('inputs', {}).values():
                 if isinstance(y, list) and len(y) == 2:
                     if y[0] == unique_id:
                         cnt = max(cnt, y[1])
@@ -200,19 +202,23 @@ class GeneralInversedSwitch:
         return res
 
 
-class RemoveNoiseMask:
+class RemoveNoiseMask(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {"samples": ("LATENT",)}}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="RemoveNoiseMask",
+            display_name="Remove Noise Mask",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Latent.Input("samples"),
+            ],
+            outputs=[io.Latent.Output()],
+        )
 
-    RETURN_TYPES = ("LATENT",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, samples):
+    @classmethod
+    def execute(cls, samples):
         res = {key: value for key, value in samples.items() if key != 'noise_mask'}
-        return (res, )
+        return io.NodeOutput(res)
 
 
 class ImagePasteMasked:
@@ -268,14 +274,6 @@ class ImpactLogger:
         logging.info(f"[IMPACT LOGGER]: {shape}{data}")
 
         logging.info(f"         PROMPT: {prompt}")
-
-        # for x in prompt:
-        #     if 'inputs' in x and 'populated_text' in x['inputs']:
-        #         print(f"PROMPT: {x['10']['inputs']['populated_text']}")
-        #
-        # for x in extra_pnginfo['workflow']['nodes']:
-        #     if x['type'] == 'ImpactWildcardProcessor':
-        #         print(f" WV : {x['widgets_values'][1]}\n")
 
         PromptServer.instance.send_sync("impact-node-feedback", {"node_id": unique_id, "widget_name": "text", "type": "TEXT", "value": f"{data}"})
         return {}
@@ -354,7 +352,6 @@ class MaskListToMaskBatch:
                 m = m[:, 0, :, :]
             
             upscaled_masks.append(m)
-        # Concatenate all at once
         result = torch.cat(upscaled_masks, dim=0)
         return (result,)
 
@@ -376,46 +373,39 @@ class ImageListToImageBatch:
 
     def doit(self, images):
         if len(images) == 0:
-            return ()
-        if len(images) == 1:
-            img = images[0]
-            if img.ndim == 3:  # add batch dim if missing
-                img = img.unsqueeze(0)
-            return (img,)
+            from comfy_execution.graph import ExecutionBlocker
+            return (ExecutionBlocker(None),)
 
-        # Start with the first image
+        images = [image.unsqueeze(0) if image.ndim == 3 else image for image in images]
+        if len(images) == 1:
+            return (images[0],)
+
         image1 = images[0]
-        if image1.ndim == 3:
-            image1 = image1.unsqueeze(0)
+        if image1.ndim == 4 and all(
+                image.shape[1:] == image1.shape[1:]
+                and image.dtype == image1.dtype and image.device == image1.device
+                for image in images[1:]):
+            return (torch.cat(images, dim=0),)
 
         for image2 in images[1:]:
-            # Ensure batch dim
-            if image2.ndim == 3:
-                image2 = image2.unsqueeze(0)
-
-            # Ensure same device
             if image2.device != image1.device:
                 image2 = image2.to(image1.device)
 
-            # Ensure HxW match exactly
             H, W = image1.shape[1], image1.shape[2]
             if image2.shape[1] != H or image2.shape[2] != W:
                 image2 = comfy.utils.common_upscale(
-                    image2.movedim(-1, 1),  # move channels first
-                    W,  # width
-                    H,  # height
+                    image2.movedim(-1, 1),
+                    W,
+                    H,
                     "lanczos",
                     "center"
-                ).movedim(1, -1)  # move channels back last
+                ).movedim(1, -1)
 
-            # Ensure channels match
             if image2.shape[3] != image1.shape[3]:
-                # simple fix: truncate or pad channels
                 min_C = min(image1.shape[3], image2.shape[3])
                 image1 = image1[:, :, :, :min_C]
                 image2 = image2[:, :, :, :min_C]
 
-            # Concatenate along batch dimension
             image1 = torch.cat((image1, image2), dim=0)
 
         return (image1,)
@@ -570,7 +560,9 @@ class MakeMaskBatch:
             mask1 = masks[0]
             for mask2 in masks[1:]:
                 if mask1.shape[1:] != mask2.shape[1:]:
-                    mask2 = comfy.utils.common_upscale(mask2.movedim(-1, 1), mask1.shape[2], mask1.shape[1], "lanczos", "center").movedim(1, -1)
+                    # Lanczos can return (B, H, W); reshape preserves H=1 instead of squeezing it away.
+                    mask2 = comfy.utils.common_upscale(mask2.unsqueeze(1), mask1.shape[2], mask1.shape[1], "lanczos", "center").reshape(
+                        mask2.shape[0], mask1.shape[1], mask1.shape[2])
                 mask1 = torch.cat((mask1, mask2), dim=0)
             return (mask1,)
 
@@ -615,43 +607,46 @@ class ReencodeLatent:
             return nodes.VAEEncode().encode(output_vae, pixels)
 
 
-class ReencodeLatentPipe:
+class ReencodeLatentPipe(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-                        "samples": ("LATENT", ),
-                        "tile_mode": (["None", "Both", "Decode(input) only", "Encode(output) only"],),
-                        "input_basic_pipe": ("BASIC_PIPE", ),
-                        "output_basic_pipe": ("BASIC_PIPE", ),
-                    },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ReencodeLatentPipe",
+            display_name="Reencode Latent (pipe)",
+            category="ImpactPack/Util",
+            inputs=[
+                io.Latent.Input("samples"),
+                io.Combo.Input("tile_mode", options=["None", "Both", "Decode(input) only", "Encode(output) only"]),
+                io.Custom("BASIC_PIPE").Input("input_basic_pipe"),
+                io.Custom("BASIC_PIPE").Input("output_basic_pipe"),
+            ],
+            outputs=[io.Latent.Output()],
+        )
 
-    CATEGORY = "ImpactPack/Util"
-
-    RETURN_TYPES = ("LATENT", )
-    FUNCTION = "doit"
-
-    def doit(self, samples, tile_mode, input_basic_pipe, output_basic_pipe):
+    @classmethod
+    def execute(cls, samples, tile_mode, input_basic_pipe, output_basic_pipe):
         _, _, input_vae, _, _ = input_basic_pipe
         _, _, output_vae, _, _ = output_basic_pipe
-        return ReencodeLatent().doit(samples, tile_mode, input_vae, output_vae)
+        return io.NodeOutput(*ReencodeLatent().doit(samples, tile_mode, input_vae, output_vae))
 
 
-class StringSelector:
+class StringSelector(ImpactNode):
     @classmethod
-    def INPUT_TYPES(s):
-        return {"required": {
-            "strings": ("STRING", {"multiline": True}),
-            "multiline": ("BOOLEAN", {"default": False, "label_on": "enabled", "label_off": "disabled"}),
-            "select": ("INT", {"min": 0, "max": sys.maxsize, "step": 1, "default": 0}),
-        }}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactStringSelector",
+            display_name="String Selector",
+            category="ImpactPack/Util",
+            inputs=[
+                io.String.Input("strings", multiline=True),
+                io.Boolean.Input("multiline", default=False, label_on="enabled", label_off="disabled"),
+                io.Int.Input("select", min=0, max=sys.maxsize, step=1, default=0),
+            ],
+            outputs=[io.String.Output()],
+        )
 
-    RETURN_TYPES = ("STRING",)
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Util"
-
-    def doit(self, strings, multiline, select):
+    @classmethod
+    def execute(cls, strings, multiline, select):
         lines = strings.split('\n')
 
         if multiline:
@@ -681,7 +676,7 @@ class StringSelector:
             else:
                 selected = lines[select % len(lines)]
 
-        return (selected, )
+        return io.NodeOutput(selected)
 
 
 class StringListToString:
@@ -701,11 +696,9 @@ class StringListToString:
     CATEGORY = "ImpactPack/Util"
 
     def doit(self, join_with, string_list):
-        # convert \\n to newline character
-        if join_with[0] == "\\n":
-            join_with[0] = "\n"
+        separator = "\n" if join_with[0] == "\\n" else join_with[0]
 
-        joined_text = join_with[0].join(string_list)
+        joined_text = separator.join(string_list)
 
         return (joined_text,)
 
@@ -731,11 +724,9 @@ class WildcardPromptFromString:
     CATEGORY = "ImpactPack/Util"
 
     def doit(self, string, delimiter, prefix_all, postfix_all, restrict_to_tags, exclude_tags):
-        # convert \\n to newline character
         if delimiter == "\\n":
             delimiter = "\n"
 
-        # some sanity checks and normalization for later processing
         if prefix_all is None:
             prefix_all = ""
         if postfix_all is None:
@@ -748,25 +739,20 @@ class WildcardPromptFromString:
         restrict_to_tags = restrict_to_tags.split(", ")
         exclude_tags = exclude_tags.split(", ")
 
-        # build the wildcard prompt per list entry
         output = ["[LAB]"]
         labels = []
         for x in string.split(delimiter):
             label = str(len(labels) + 1)
             labels.append(label)
             x = x.split(", ")
-            # restrict to tags
             if restrict_to_tags != [""]:
                 x = list(set(x) & set(restrict_to_tags))
-            # remove tags
             if exclude_tags != [""]:
                 x = list(set(x) - set(exclude_tags))
-            # next row: <LABEL> <PREFIX> <TAGS> <POSTFIX>
             prompt_for_seg = f'[{label}] {prefix_all} {", ".join(x)} {postfix_all}'.strip()
             output.append(prompt_for_seg)
         output = "\n".join(output)
 
-        # clean string: fixup double spaces, commas etc.
         output = re.sub(r' ,', ',', output)
         output = re.sub(r'  +', ' ', output)
         output = re.sub(r',,+', ',', output)

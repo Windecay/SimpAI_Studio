@@ -1,9 +1,77 @@
 import { ComfyApp, app } from "../../scripts/app.js";
-import { ComfyDialog, $el } from "../../scripts/ui.js";
 import { api } from "../../scripts/api.js";
 import { customAlert, isBeforeFrontendVersion } from "./common.js";
 
 const is_legacy_front = () => isBeforeFrontendVersion('1.16.9');
+
+// Promoted controls run after the interior widget hooks in the same queue phase.
+const paused_seed_controls = new Map();
+const wildcard_seed_modes = new WeakMap();
+let seed_control_phase = false;
+function restore_seed_control(control) {
+	if (!paused_seed_controls.has(control)) return;
+	control.value = paused_seed_controls.get(control);
+	paused_seed_controls.delete(control);
+}
+
+function finish_seed_control_phase() {
+	const redraw = seed_control_phase === 'afterQueued' && paused_seed_controls.size > 0;
+	seed_control_phase = false;
+	for (const control of paused_seed_controls.keys()) restore_seed_control(control);
+	// Core draws before this microtask; refresh restored controls before paint.
+	if (redraw && typeof app.canvas?.draw === 'function') app.canvas.draw(true, true);
+}
+
+function begin_seed_control_phase(hook) {
+	if (seed_control_phase) return;
+	seed_control_phase = hook;
+	queueMicrotask(finish_seed_control_phase);
+}
+
+function promoted_target(host, name) {
+	const graph = host.subgraph;
+	const slot = graph.inputNode.slots.find((slot) => slot.name === name);
+	if (!slot) return;
+	for (const id of slot.linkIds) {
+		const link = graph.getLink(id);
+		if (!link) continue;
+		const target = link.resolve(graph);
+		if (!target || !target.inputNode || !target.input) continue;
+		const node = target.inputNode;
+		const widget = node.isSubgraphNode() ? target.input : node.getWidgetFromSlot(target.input);
+		if (widget) return { node, name: widget.name };
+	}
+}
+
+function promoted_seed_source(host, name) {
+	const hosts = [];
+	while (host.isSubgraphNode()) {
+		if (hosts.includes(host)) return;
+		hosts.push(host);
+		const target = promoted_target(host, name);
+		if (!target) return;
+		host = target.node;
+		name = target.name;
+	}
+	if (name === 'seed' && wildcard_seed_modes.has(host)) return { node: host, hosts };
+}
+
+function promoted_wildcard_mode(node, hosts) {
+	let mode = wildcard_seed_modes.get(node).value;
+	let name = 'mode';
+	for (const host of hosts.slice().reverse()) {
+		const input = host.inputs.find((input) => {
+			const source = promoted_target(host, input.name);
+			return source && source.node === node && source.name === name;
+		});
+		if (!input) break;
+		mode = host.getWidgetFromSlot(input).value;
+		if (mode == null) return;
+		name = input.name;
+		node = host;
+	}
+	return mode;
+}
 
 if(is_legacy_front()) {
 	customAlert("An outdated version(<1.16.9) of the `comfyui-frontend-package` is installed. It is not compatible with the current version of the Impact Pack.");
@@ -47,7 +115,6 @@ export function get_wildcard_label() {
 }
 
 export function is_wildcard_label(value) {
-	// Check if value is a label (not an actual wildcard selection)
 	return value === "Select the Wildcard to add to the text" ||
 	       value.startsWith("Select Wildcard 🔵 On-Demand:") ||
 	       value === "Select Wildcard 🟢 Full Cache";
@@ -62,7 +129,6 @@ export function get_wildcards_list() {
 export { load_wildcard_status };
 
 // temporary implementation (copying from https://github.com/pythongosssss/ComfyUI-WD14-Tagger)
-// I think this should be included into master!!
 class ImpactProgressBadge {
 	constructor() {
 		if (!window.__progress_badge__) {
@@ -154,35 +220,28 @@ function progressExecuteHandler(event) {
 	}
 }
 
+function receiver_link_id(node) {
+	const link = node.graph.getLink(node.inputs.find((input) => input.name == 'link_id')?.link);
+	if(!link)
+		return node.widgets.find((widget) => widget.name == 'link_id').value;
+
+	const value_widget_of_source = node.graph.getNodeById(link.origin_id)?.widgets?.[0];
+	return value_widget_of_source?.value;
+}
+
+function nodes_with_those_in_subgraphs(graph) {
+	return graph._nodes.flatMap((node) => node.subgraph ? [node, ...nodes_with_those_in_subgraphs(node.subgraph)] : [node]);
+}
+
 function imgSendHandler(event) {
 	if(event.detail.images.length > 0){
 		let data = event.detail.images[0];
 		let filename = `${data.filename} [${data.type}]`;
 
-		let nodes = app.graph._nodes;
+		let nodes = nodes_with_those_in_subgraphs(app.graph);
 		for(let i in nodes) {
 			if(nodes[i].type == 'ImageReceiver') {
-				let is_linked = false;
-
-				if(nodes[i].widgets[1].type == 'converted-widget') {
-					for(let j in nodes[i].inputs) {
-						let input = nodes[i].inputs[j];
-						if(input.name === 'link_id') {
-							if(input.link) {
-								let src_node = app.graph._nodes_by_id[app.graph.links[input.link].origin_id];
-								if(src_node.type == 'ImpactInt' || src_node.type == 'PrimitiveNode') {
-									is_linked = true;
-								}
-							}
-							break;
-						}
-					}
-				}
-				else if(nodes[i].widgets[1].value == event.detail.link_id) {
-					is_linked = true;
-				}
-
-				if(is_linked) {
+				if(receiver_link_id(nodes[i]) == event.detail.link_id) {
 					if(data.subfolder)
 						nodes[i].widgets[0].value = `${data.subfolder}/${data.filename} [${data.type}]`;
 					else
@@ -207,10 +266,10 @@ function latentSendHandler(event) {
 		let data = event.detail.images[0];
 		let filename = `${data.filename} [${data.type}]`;
 
-		let nodes = app.graph._nodes;
+		let nodes = nodes_with_those_in_subgraphs(app.graph);
 		for(let i in nodes) {
 			if(nodes[i].type == 'LatentReceiver') {
-				if(nodes[i].widgets[1].value == event.detail.link_id) {
+				if(receiver_link_id(nodes[i]) == event.detail.link_id) {
 					if(data.subfolder)
 						nodes[i].widgets[0].value = `${data.subfolder}/${data.filename} [${data.type}]`;
 					else
@@ -228,10 +287,10 @@ function latentSendHandler(event) {
 
 
 function valueSendHandler(event) {
-	let nodes = app.graph._nodes;
+	let nodes = nodes_with_those_in_subgraphs(app.graph);
 	for(let i in nodes) {
 		if(nodes[i].type == 'ImpactValueReceiver') {
-			if(nodes[i].widgets[2].value == event.detail.link_id) {
+			if(receiver_link_id(nodes[i]) == event.detail.link_id) {
 				nodes[i].widgets[1].value = event.detail.value;
 
 				let typ = typeof event.detail.value;
@@ -259,6 +318,14 @@ function valueSendHandler(event) {
 const impactProgressBadge = new ImpactProgressBadge();
 
 api.addEventListener("stop-iteration", () => {
+	// Run (Instant) repeats while the queue mode is 'instant-running'; Run (On Change) has no idle state.
+	const queue = app.extensionManager.queueSettings;
+	if(queue.mode == 'instant-running')
+		queue.mode = 'instant-idle';
+	else if(queue.mode == 'change')
+		queue.mode = 'disabled';
+
+	app.ui.autoQueueEnabled = false;
 	document.getElementById("autoQueueCheckbox").checked = false;
 });
 api.addEventListener("value-send", valueSendHandler);
@@ -266,7 +333,6 @@ api.addEventListener("img-send", imgSendHandler);
 api.addEventListener("latent-send", latentSendHandler);
 api.addEventListener("executed", progressExecuteHandler);
 
-// Update wildcard status after workflow execution (on-demand mode)
 api.addEventListener("executed", async (event) => {
 	if (wildcard_status.on_demand_mode) {
 		await load_wildcard_status();
@@ -277,6 +343,13 @@ api.addEventListener("executed", async (event) => {
 
 app.registerExtension({
 	name: "Comfy.Impack",
+	setup() {
+		const original = app.graphToPrompt;
+		app.graphToPrompt = function (...args) {
+			finish_seed_control_phase();
+			return original.apply(this, args);
+		};
+	},
 
 	commands: [
 		{
@@ -302,6 +375,17 @@ app.registerExtension({
 		}
 	],
 
+	settings: [
+		{
+			id: "Impact.Switch.NameInputs",
+			category: ["Impact Pack", "Switch (Any)", "Name inputs"],
+			name: "Name inputs after the connected node",
+			tooltip: "A link to an input of Switch (Any) that has no label labels it '<number> - <title of the linked node>', which selected_label returns. A label typed by hand is never changed.",
+			type: "boolean",
+			defaultValue: false
+		}
+	],
+
 	loadedGraphNode(node, app) {
 		if (node.comfyClass == "MaskPainter") {
 			input_dirty[node.id + ""] = true;
@@ -315,12 +399,10 @@ app.registerExtension({
 		}
 
 		if(nodeData.name == "ImpactControlBridge") {
-			const onConnectionsChange = nodeType.prototype.onConnectionsChange;
 			nodeType.prototype.onConnectionsChange = function (type, index, connected, link_info) {
 				if(index != 0 || !link_info || this.inputs[0].type != '*')
 					return;
 
-				// assign type
 				let slot_type = '*';
 
 				if(type == 2) {
@@ -328,7 +410,7 @@ app.registerExtension({
 				}
 				else {
 					const node = app.graph.getNodeById(link_info.origin_id);
-					slot_type = node?.outputs[link_info.origin_slot]?.type;
+					slot_type = node?.outputs[link_info.origin_slot]?.type ?? link_info.type ?? '*';
 				}
 
 				this.inputs[0].type = slot_type;
@@ -338,7 +420,6 @@ app.registerExtension({
 		}
 
 		if(nodeData.name == "ImpactConditionalBranch" || nodeData.name == "ImpactConditionalBranchSelMode") {
-			const onConnectionsChange = nodeType.prototype.onConnectionsChange;
 			nodeType.prototype.onConnectionsChange = function (type, index, connected, link_info) {
 				if(!link_info || this.inputs[0].type != '*')
 					return;
@@ -346,7 +427,6 @@ app.registerExtension({
 				if(index >= 2)
 					return;
 
-				// assign type
 				let slot_type = '*';
 
 				if(type == 2) {
@@ -354,7 +434,7 @@ app.registerExtension({
 				}
 				else {
 					const node = app.graph.getNodeById(link_info.origin_id);
-					slot_type = node?.outputs[link_info.origin_slot].type;
+					slot_type = node?.outputs[link_info.origin_slot]?.type ?? link_info.type ?? '*';
 				}
 
 				this.inputs[0].type = slot_type;
@@ -365,14 +445,12 @@ app.registerExtension({
 		}
 
 		if(nodeData.name == "ImpactCompare") {
-			const onConnectionsChange = nodeType.prototype.onConnectionsChange;
 			nodeType.prototype.onConnectionsChange = function (type, index, connected, link_info) {
 				if(!link_info || this.inputs[0].type != '*' || type == 2)
 					return;
 
-				// assign type
 				const node = app.graph.getNodeById(link_info.origin_id);
-				let slot_type = node?.outputs[link_info.origin_slot].type;
+				const slot_type = node?.outputs[link_info.origin_slot]?.type ?? link_info.type ?? '*';
 
 				this.inputs[0].type = slot_type;
 				this.inputs[1].type = slot_type;
@@ -380,7 +458,6 @@ app.registerExtension({
 		}
 
 		if(nodeData.name == "ImpactSelectNthItemOfAnyList") {
-			const onConnectionsChange = nodeType.prototype.onConnectionsChange;
 			nodeType.prototype.onConnectionsChange = function (type, index, connected, link_info) {
 				if(!link_info || this.inputs[0].type != '*')
 					return;
@@ -388,7 +465,6 @@ app.registerExtension({
 				if(index >= 2)
 					return;
 
-				// assign type
 				let slot_type = '*';
 
 				if(type == 2) {
@@ -396,7 +472,7 @@ app.registerExtension({
 				}
 				else {
 					const node = app.graph.getNodeById(link_info.origin_id);
-					slot_type = node?.outputs[link_info.origin_slot].type;
+					slot_type = node?.outputs[link_info.origin_slot]?.type ?? link_info.type ?? '*';
 				}
 
 				this.inputs[0].type = slot_type;
@@ -415,7 +491,6 @@ app.registerExtension({
 				if(!link_info)
 					return;
 
-				// HOTFIX: subgraph
 				const stackTrace = new Error().stack;
 
 				if(stackTrace.includes('convertToSubgraph') || stackTrace.includes('Subgraph.configure')) {
@@ -423,18 +498,16 @@ app.registerExtension({
 				}
 
 				if(type == 2) {
-					// connect output
 					if(connected){
 						if(app.graph._nodes_by_id[link_info.target_id]?.type == 'Reroute') {
 							app.graph._nodes_by_id[link_info.target_id].disconnectInput(link_info.target_slot);
 						}
 
 						if(this.outputs[0].type == '*'){
-							if(link_info.type == '*' && app.graph.getNodeById(link_info.target_id).slots[link_info.target_slot].type != '*') {
+							if(link_info.type == '*' && app.graph.getNodeById(link_info.target_id).inputs[link_info.target_slot].type != '*') {
 								app.graph._nodes_by_id[link_info.target_id].disconnectInput(link_info.target_slot);
 							}
 							else {
-								// propagate type
 								this.outputs[0].type = link_info.type;
 								this.outputs[0].name = link_info.type;
 
@@ -450,17 +523,11 @@ app.registerExtension({
 					if(app.graph._nodes_by_id[link_info.origin_id]?.type == 'Reroute')
 						this.disconnectInput(link_info.target_slot);
 
-					// connect input
 					if(this.inputs[0].type == '*'){
 						const node = app.graph.getNodeById(link_info.origin_id);
 						let origin_type = node?.outputs[link_info.origin_slot]?.type;
 
 						if(origin_type==undefined) {
-							return; // fallback
-						}
-
-						if(origin_type == '*' && app.graph.getNodeById(link_info.origin_id).slots[link_info.origin_slot].type != '*') {
-							this.disconnectInput(link_info.target_slot);
 							return;
 						}
 
@@ -480,9 +547,9 @@ app.registerExtension({
 					const stackTrace = new Error().stack;
 
 					if(
-						!stackTrace.includes('LGraphNode.prototype.connect') && // for touch device
-						!stackTrace.includes('LGraphNode.connect') && // for mouse device
-						!stackTrace.includes('loadGraphData')) {
+						!stackTrace.includes('LGraphNode.prototype.connect') &&
+						!stackTrace.includes('LGraphNode.connect') &&
+						!stackTrace.includes('loadGraphData') && !app.configuringGraph) {
 							if(this.outputs[link_info.origin_slot].links.length == 0) {
 								this.removeOutput(link_info.origin_slot);
 							}
@@ -499,7 +566,6 @@ app.registerExtension({
 				}
 
 				if(connected) {
-					// NOTE: node.slot_index is different with link_info.origin_slot
 					let last_slot_index = this.outputs.length - 1;
 					if (last_slot_index == link_info.origin_slot) {
 						this.addOutput(`output${slot_i}`, this.outputs[0].type);
@@ -568,12 +634,11 @@ app.registerExtension({
 			nodeType.prototype.onConnectionsChange = function (type, index, connected, link_info) {
 				const stackTrace = new Error().stack;
 
-				// HOTFIX: subgraph
 				if(stackTrace.includes('convertToSubgraph') || stackTrace.includes('Subgraph.configure')) {
 					return;
 				}
 
-				if(stackTrace.includes('loadGraphData')) {
+				if(stackTrace.includes('loadGraphData') || app.configuringGraph) {
 					if(this.widgets?.[0]) {
 						this.widgets[0].options.max = this.inputs.length-3;
 						this.widgets[0].value = Math.min(this.widgets[0].value, this.widgets[0].options.max);
@@ -593,18 +658,16 @@ app.registerExtension({
 					return;
 
 				if(type == 2) {
-					// connect output
 					if(connected && index == 0){
 						if(nodeData.name == 'ImpactSwitch' && app.graph._nodes_by_id[link_info.target_id]?.type == 'Reroute') {
 							app.graph._nodes_by_id[link_info.target_id].disconnectInput(link_info.target_slot);
 						}
 
 						if(this.outputs[0].type == '*'){
-							if(link_info.type == '*' && app.graph.getNodeById(link_info.target_id).slots[link_info.target_slot].type != '*') {
+							if(link_info.type == '*' && app.graph.getNodeById(link_info.target_id).inputs[link_info.target_slot].type != '*') {
 								app.graph._nodes_by_id[link_info.target_id].disconnectInput(link_info.target_slot);
 							}
 							else {
-								// propagate type
 								this.outputs[0].type = link_info.type;
 								this.outputs[0].label = link_info.type;
 								this.outputs[0].name = link_info.type;
@@ -624,26 +687,14 @@ app.registerExtension({
 					if(nodeData.name == 'ImpactSwitch' && app.graph._nodes_by_id[link_info.origin_id]?.type == 'Reroute')
 						this.disconnectInput(link_info.target_slot);
 
-					// connect input
 					if(this.inputs[index].name == 'select' || this.inputs[index].name == 'sel_mode')
 						return;
 
 					if(this.inputs[0].type == '*'){
 						const node = app.graph.getNodeById(link_info.origin_id);
 
-						// NOTE: node is undefined when subgraph editing mode
 						if(node) {
 							let origin_type = node.outputs[link_info.origin_slot]?.type;
-							if(link_info.target_slot == 0 && this.inputs.length > 3) {  // NOTE: widgets are regarded as input since new front
-									origin_type = this.inputs[1].type;
-									node.connect(link_info.origin_slot, node.id, 'input1');
-							}
-
-							if(origin_type == '*' && app.graph.getNodeById(link_info.origin_id).slots[link_info.origin_slot].type != '*') {
-								this.disconnectInput(link_info.target_slot);
-								return;
-							}
-
 							for(let i in this.inputs) {
 								let input_i = this.inputs[i];
 								if(input_i.name != 'select' && input_i.name != 'sel_mode')
@@ -658,14 +709,22 @@ app.registerExtension({
 				}
 
 				let widget_count = 0;
+				let name_inputs = false;
 				if(nodeData.name == 'ImpactSwitch' || nodeData.name == 'LatentSwitch' || nodeData.name == 'SEGSSwitch') {
 					widget_count += 1;
+					name_inputs = app.extensionManager.setting.get('Impact.Switch.NameInputs');
 				}
+
+				// A label is the setting's own while it is what the setting writes for the node linked to the input.
+				const auto_label = (input, origin) => origin?.title && `${input.name.slice(input_name.length)} - ${origin.title}`;
+
+				if(name_inputs && !connected && this.inputs[index].label == auto_label(this.inputs[index], this.graph.getNodeById(link_info.origin_id)))
+					this.inputs[index].label = undefined;
 
 				if (!connected && (this.inputs.length > widget_count+1)) {
 					if(
-						!stackTrace.includes('LGraphNode.prototype.connect') && // for touch device
-						!stackTrace.includes('LGraphNode.connect') && // for mouse device
+						!stackTrace.includes('LGraphNode.prototype.connect') &&
+						!stackTrace.includes('LGraphNode.connect') &&
 						!stackTrace.includes('loadGraphData') &&
 						this.inputs[index].name != 'select') {
 						    this.removeInput(index);
@@ -676,7 +735,11 @@ app.registerExtension({
 				for (let i = 0; i < this.inputs.length; i++) {
 					let input_i = this.inputs[i];
 					if(input_i.name != 'select'&& input_i.name != 'sel_mode') {
+						const origin = name_inputs && this.getInputNode(i);
+						const named = origin && (input_i.label == auto_label(input_i, origin) || connected && i == index && !input_i.label);
 						input_i.name = `${input_name}${slot_i}`
+						if(named)
+							input_i.label = auto_label(input_i, origin);
 						slot_i++;
 					}
 				}
@@ -688,12 +751,78 @@ app.registerExtension({
 				if(this.widgets?.[0]) {
 					this.widgets[0].options.max = this.inputs.length-3;
 					this.widgets[0].value = Math.min(this.widgets[0].value, this.widgets[0].options.max);
+					if(this.widgets[0].options.max > 0 && this.widgets[0].value == 0)
+						this.widgets[0].value = 1;
+				}
+			}
+
+			if(nodeData.name == 'ImpactSwitch' || nodeData.name == 'LatentSwitch' || nodeData.name == 'SEGSSwitch') {
+				const onAfterGraphConfigured = nodeType.prototype.onAfterGraphConfigured;
+				nodeType.prototype.onAfterGraphConfigured = function () {
+					onAfterGraphConfigured?.apply(this, arguments);
+
+					requestAnimationFrame(() => {
+						if(!this.graph)
+							return;
+
+						const dynamic_inputs = this.inputs.filter(input_i => input_i.name != 'select' && input_i.name != 'sel_mode');
+						let last_used = -1;
+						for(let i = 0; i < dynamic_inputs.length; i++) {
+							if(dynamic_inputs[i].link != null)
+								last_used = i;
+						}
+
+						const select_value = Number(this.widgets?.[0]?.value) || 1;
+						const keep = Math.max(last_used + 2, select_value + 1);
+						for(let i = dynamic_inputs.length - 1; i >= keep; i--) {
+							this.removeInput(this.inputs.indexOf(dynamic_inputs[i]));
+						}
+
+						if(last_used == dynamic_inputs.length - 1)
+							this.addInput(`${input_name}${last_used + 2}`, this.outputs[0].type);
+
+						let slot_i = 1;
+						for(let i = 0; i < this.inputs.length; i++) {
+							let input_i = this.inputs[i];
+							if(input_i.name != 'select' && input_i.name != 'sel_mode')
+								input_i.name = `${input_name}${slot_i++}`;
+						}
+
+						if(this.widgets?.[0]) {
+							const dynamic_count = this.inputs.filter(input_i => input_i.name != 'select' && input_i.name != 'sel_mode').length;
+							this.widgets[0].options.max = Math.max(1, dynamic_count - 1, this.widgets[0].value);
+						}
+					});
 				}
 			}
 		}
 	},
 
 	nodeCreated(node, app) {
+		if (typeof node.isSubgraphNode === 'function' && node.isSubgraphNode() && typeof node.getWidgetFromSlot === 'function') {
+			const original = node.getWidgetFromSlot;
+			node.getWidgetFromSlot = function (input, ...args) {
+				const widget = original.call(this, input, ...args);
+				if (!seed_control_phase || !widget || !input?.widgetId || input.link != null) return widget;
+				let seed, mode;
+				try {
+					const source = promoted_seed_source(this, input.name);
+					if (!source) return widget;
+					seed = source.node.widgets.find((widget) => widget.name === 'seed');
+					for (const control of seed.linkedWidgets) restore_seed_control(control);
+					mode = promoted_wildcard_mode(source.node, source.hosts);
+				} catch {
+					return widget;
+				}
+				if (mode === 'fixed' || mode === false) {
+					for (const control of seed.linkedWidgets) {
+						paused_seed_controls.set(control, control.value);
+						control.value = 'fixed';
+					}
+				}
+				return widget;
+			};
+		}
 		if(node.comfyClass == "MaskPainter") {
 			node.addWidget("button", "Edit mask", null, () => {
 				ComfyApp.copyToClipspace(node);
@@ -729,6 +858,7 @@ app.registerExtension({
 		}
 
 		if(node.comfyClass == "ImpactSEGSLabelFilter" || node.comfyClass == "SEGSLabelFilterDetailerHookProvider") {
+			node._value = node.widgets[0].value;
 			node.widgets[0].callback = (value, canvas, node, pos, e) => {
 				if(node) {
 					if(node.widgets[1].value.trim() != "" && !node.widgets[1].value.trim().endsWith(","))
@@ -818,7 +948,6 @@ app.registerExtension({
 
 						node.widgets[tbox_id].value += node._wildcard_value;
 
-						// Reload wildcard status to update loaded count
 						if (wildcard_status.on_demand_mode) {
 							await load_wildcard_status();
 							await load_wildcards();
@@ -867,7 +996,6 @@ app.registerExtension({
 				});
 			}
 
-			// Preventing validation errors from occurring in any situation.
 			if(has_lora) {
 				node.widgets[combo_id].serializeValue = () => { return "Select the LoRA to add to the text"; }
 			}
@@ -882,7 +1010,6 @@ app.registerExtension({
 			const populated_text_widget = node.widgets.find((w) => w.name == 'populated_text');
 			const mode_widget = node.widgets.find((w) => w.name == 'mode');
 
-			// mode combo
 			Object.defineProperty(mode_widget, "value", {
 				set: (value) => {
 						if(value == true)
@@ -890,7 +1017,7 @@ app.registerExtension({
 						else if(value == false)
 							node._mode_value = "fixed";
 						else
-							node._mode_value = value; // combo value
+							node._mode_value = value;
 
 						populated_text_widget.inputEl.disabled = node._mode_value == 'populate';
 					},
@@ -901,6 +1028,29 @@ app.registerExtension({
 							return 'populate';
 					 }
 			});
+
+			const seed_widget = node.widgets.find((w) => w.name == 'seed');
+			wildcard_seed_modes.set(node, mode_widget);
+			for (const control of seed_widget?.linkedWidgets ?? []) {
+				for (const hook of ['beforeQueued', 'afterQueued']) {
+					const original = control[hook];
+					if (typeof original !== 'function') continue;
+					control[hook] = function (...args) {
+						begin_seed_control_phase(hook);
+						restore_seed_control(this);
+						if (mode_widget.value !== 'fixed') return original.apply(this, args);
+						const selected = this.value;
+						try {
+							this.value = 'fixed';
+							return original.apply(this, args);
+						} finally {
+							this.value = selected;
+						}
+					};
+				}
+				control.tooltip = (control.tooltip ? control.tooltip + '\n' : '')
+					+ 'Automatic seed changes are paused while wildcard mode is fixed.';
+			}
 		}
 
 		if (node.comfyClass == "MaskPainter") {

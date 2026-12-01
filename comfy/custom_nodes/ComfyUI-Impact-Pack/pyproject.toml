@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-impact-pack"
 description = "This node pack offers various detector nodes and detailer nodes that allow you to configure a workflow that automatically enhances facial details. And provide iterative upscaler."
-version = "8.28"
+version = "9.4"
 license = { file = "LICENSE.txt" }
 dependencies = [
     "segment-anything",
@@ -12,13 +12,11 @@ dependencies = [
     "scipy",
     "numpy",
     "dill",
-    "matplotlib",
-    "sam2 @ git+https://github.com/facebookresearch/sam2"
+    "matplotlib"
 ]
 
 [project.urls]
 Repository = "https://github.com/ltdrdata/ComfyUI-Impact-Pack"
-#  Used by Comfy Registry https://comfyregistry.org
 
 [tool.comfy]
 PublisherId = "drltdata"

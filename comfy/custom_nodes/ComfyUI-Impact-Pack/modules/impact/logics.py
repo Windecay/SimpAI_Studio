@@ -2,13 +2,14 @@ import sys
 import time
 
 import execution
-import impact.impact_server
 from server import PromptServer
 from impact.utils import any_typ
+from impact.node_base import ImpactNode
+from comfy_api.latest import io
 import impact.core as core
 import re
-import nodes
 import logging
+import comfy.model_management
 
 
 class ImpactCompare:
@@ -46,18 +47,22 @@ class ImpactCompare:
             return (False, )
 
 
-class ImpactNotEmptySEGS:
+class ImpactNotEmptySEGS(ImpactNode):
     @classmethod
-    def INPUT_TYPES(cls):
-        return {"required": {"segs": ("SEGS",)}}
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactIsNotEmptySEGS",
+            display_name="SEGS isn't Empty",
+            category="ImpactPack/Logic",
+            inputs=[
+                io.Custom("SEGS").Input("segs"),
+            ],
+            outputs=[io.Boolean.Output()],
+        )
 
-    FUNCTION = "doit"
-    CATEGORY = "ImpactPack/Logic"
-
-    RETURN_TYPES = ("BOOLEAN", )
-
-    def doit(self, segs):
-        return (segs[1] != [], )
+    @classmethod
+    def execute(cls, segs):
+        return io.NodeOutput(segs[1] != [])
 
 
 class ImpactConditionalBranch:
@@ -175,29 +180,29 @@ class ImpactIfNone:
             return (signal, True, )
 
 
-class ImpactLogicalOperators:
+class ImpactLogicalOperators(ImpactNode):
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "operator": (['and', 'or', 'xor'],),
-                "bool_a": ("BOOLEAN", {"forceInput": True}),
-                "bool_b": ("BOOLEAN", {"forceInput": True}),
-            },
-        }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactLogicalOperators",
+            display_name="ImpactLogicalOperators",
+            category="ImpactPack/Logic",
+            inputs=[
+                io.Combo.Input("operator", options=["and", "or", "xor"]),
+                io.Boolean.Input("bool_a", force_input=True),
+                io.Boolean.Input("bool_b", force_input=True),
+            ],
+            outputs=[io.Boolean.Output()],
+        )
 
-    FUNCTION = "doit"
-    CATEGORY = "ImpactPack/Logic"
-
-    RETURN_TYPES = ("BOOLEAN", )
-
-    def doit(self, operator, bool_a, bool_b):
+    @classmethod
+    def execute(cls, operator, bool_a, bool_b):
         if operator == "and":
-            return (bool_a and bool_b, )
+            return io.NodeOutput(bool_a and bool_b)
         elif operator == "or":
-            return (bool_a or bool_b, )
+            return io.NodeOutput(bool_a or bool_b)
         else:
-            return (bool_a != bool_b, )
+            return io.NodeOutput(bool_a != bool_b)
 
 
 class ImpactConditionalStopIteration:
@@ -216,24 +221,27 @@ class ImpactConditionalStopIteration:
 
     def doit(self, cond):
         if cond:
-            PromptServer.instance.send_sync("stop-iteration", {})
+            # Only the tab that queued this prompt; without a client id it reaches every tab.
+            PromptServer.instance.send_sync("stop-iteration", {}, PromptServer.instance.client_id or None)
         return {}
 
 
-class ImpactNeg:
+class ImpactNeg(ImpactNode):
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": { "value": ("BOOLEAN", {"forceInput": True}), },
-        }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactNeg",
+            display_name="ImpactNeg",
+            category="ImpactPack/Logic",
+            inputs=[
+                io.Boolean.Input("value", force_input=True),
+            ],
+            outputs=[io.Boolean.Output()],
+        )
 
-    FUNCTION = "doit"
-    CATEGORY = "ImpactPack/Logic"
-
-    RETURN_TYPES = ("BOOLEAN", )
-
-    def doit(self, value):
-        return (not value, )
+    @classmethod
+    def execute(cls, value):
+        return io.NodeOutput(not value)
 
 
 class ImpactInt:
@@ -254,40 +262,40 @@ class ImpactInt:
         return (value, )
 
 
-class ImpactFloat:
+class ImpactFloat(ImpactNode):
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "value": ("FLOAT", {"default": 1.0, "min": -3.402823466e+38, "max": 3.402823466e+38}),
-            },
-        }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactFloat",
+            display_name="ImpactFloat",
+            category="ImpactPack/Logic",
+            inputs=[
+                io.Float.Input("value", default=1.0, min=-3.402823466e+38, max=3.402823466e+38),
+            ],
+            outputs=[io.Float.Output()],
+        )
 
-    FUNCTION = "doit"
-    CATEGORY = "ImpactPack/Logic"
-
-    RETURN_TYPES = ("FLOAT", )
-
-    def doit(self, value):
-        return (value, )
-
-
-class ImpactBoolean:
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "value": ("BOOLEAN", {"default": False}),
-            },
-        }
+    def execute(cls, value):
+        return io.NodeOutput(value)
 
-    FUNCTION = "doit"
-    CATEGORY = "ImpactPack/Logic"
 
-    RETURN_TYPES = ("BOOLEAN", )
+class ImpactBoolean(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactBoolean",
+            display_name="ImpactBoolean",
+            category="ImpactPack/Logic",
+            inputs=[
+                io.Boolean.Input("value", default=False),
+            ],
+            outputs=[io.Boolean.Output()],
+        )
 
-    def doit(self, value):
-        return (value, )
+    @classmethod
+    def execute(cls, value):
+        return io.NodeOutput(value)
 
 
 class ImpactValueSender:
@@ -366,43 +374,51 @@ class ImpactValueReceiver:
             return (value, )
 
 
-class ImpactImageInfo:
+class ImpactImageInfo(ImpactNode):
     @classmethod
-    def INPUT_TYPES(cls):
-        return {"required": {
-                    "value": ("IMAGE", ),
-                    },
-                }
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactImageInfo",
+            display_name="ImpactImageInfo",
+            category="ImpactPack/Logic/_for_test",
+            inputs=[
+                io.Image.Input("value"),
+            ],
+            outputs=[
+                io.Int.Output(display_name="batch"),
+                io.Int.Output(display_name="height"),
+                io.Int.Output(display_name="width"),
+                io.Int.Output(display_name="channel"),
+            ],
+        )
 
-    FUNCTION = "doit"
-
-    CATEGORY = "ImpactPack/Logic/_for_test"
-
-    RETURN_TYPES = ("INT", "INT", "INT", "INT")
-    RETURN_NAMES = ("batch", "height", "width", "channel")
-
-    def doit(self, value):
-        return (value.shape[0], value.shape[1], value.shape[2], value.shape[3])
-
-
-class ImpactLatentInfo:
     @classmethod
-    def INPUT_TYPES(cls):
-        return {"required": {
-                    "value": ("LATENT", ),
-                    },
-                }
+    def execute(cls, value):
+        return io.NodeOutput(value.shape[0], value.shape[1], value.shape[2], value.shape[3])
 
-    FUNCTION = "doit"
 
-    CATEGORY = "ImpactPack/Logic/_for_test"
+class ImpactLatentInfo(ImpactNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ImpactLatentInfo",
+            display_name="ImpactLatentInfo",
+            category="ImpactPack/Logic/_for_test",
+            inputs=[
+                io.Latent.Input("value"),
+            ],
+            outputs=[
+                io.Int.Output(display_name="batch"),
+                io.Int.Output(display_name="height"),
+                io.Int.Output(display_name="width"),
+                io.Int.Output(display_name="channel"),
+            ],
+        )
 
-    RETURN_TYPES = ("INT", "INT", "INT", "INT")
-    RETURN_NAMES = ("batch", "height", "width", "channel")
-
-    def doit(self, value):
+    @classmethod
+    def execute(cls, value):
         shape = value['samples'].shape
-        return (shape[0], shape[2] * 8, shape[3] * 8, shape[1])
+        return io.NodeOutput(shape[0], shape[2] * 8, shape[3] * 8, shape[1])
 
 
 class ImpactMinMax:
@@ -574,15 +590,49 @@ class ImpactSleep:
         return (signal,)
 
 
-def workflow_to_map(workflow):
-    nodes = {}
+SUBGRAPH_OUTPUT = -20
+
+
+def workflow_to_map(graph):
+    nodes = {str(node['id']): node for node in graph['nodes']}
     links = {}
-    for link in workflow['links']:
-        links[link[0]] = link[1:]
-    for node in workflow['nodes']:
-        nodes[str(node['id'])] = node
+    for link in graph['links']:
+        if isinstance(link, dict):  # a subgraph keeps a link as an object
+            links[link['id']] = link['target_id'], link['target_slot']
+        else:
+            links[link[0]] = link[3], link[4]
 
     return nodes, links
+
+
+def nodes_behind(workflow, node_id):
+    """The nodes behind a node, as (ID, node). An ID is the one the server gives a node: '22:21' is node 21 in the subgraph of node 22."""
+    subgraphs = {subgraph['id']: subgraph for subgraph in workflow.get('definitions', {}).get('subgraphs', [])}
+    path = node_id.split(':')
+    graphs = [workflow_to_map(workflow)]
+    for subgraph_node in path[:-1]:
+        graphs.append(workflow_to_map(subgraphs[graphs[-1][0][subgraph_node]['type']]))
+
+    found = []
+
+    def follow(depth, node_id, slot):
+        nodes, links = graphs[depth]
+        for link in nodes[node_id]['outputs'][slot]['links'] or ():  # None when nothing was ever linked
+            target, target_slot = links[link]
+            if target == SUBGRAPH_OUTPUT:
+                follow(depth - 1, path[depth - 1], target_slot)
+            elif nodes[str(target)]['type'] in ('Reroute', 'Reroute (rgthree)'):
+                follow(depth, str(target), 0)
+            else:
+                found.append((':'.join(path[:depth] + [str(target)]), nodes[str(target)]))
+
+    follow(len(path) - 1, path[-1], 0)
+    return found
+
+
+def is_taken(nodes, node_id):
+    """Whether one of the nodes of a prompt takes the first output of a node."""
+    return any(link == [node_id, 0] for node in nodes for link in node['inputs'].values())
 
 
 class ImpactRemoteBoolean:
@@ -626,11 +676,11 @@ class ImpactControlBridge:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {
-                      "value": (any_typ,),
+                      "value": (any_typ, {"lazy": True}),
                       "mode": ("BOOLEAN", {"default": True, "label_on": "Active", "label_off": "Stop/Mute/Bypass"}),
                       "behavior": (["Stop", "Mute", "Bypass"], ),
                     },
-                "hidden": {"unique_id": "UNIQUE_ID", "prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO"}
+                "hidden": {"unique_id": "UNIQUE_ID", "prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO", "dynprompt": "DYNPROMPT"}
                 }
 
     FUNCTION = "doit"
@@ -646,7 +696,7 @@ class ImpactControlBridge:
                    "When behavior is Mute/Bypass and mode is Stop/Mute/Bypass, the node connected to the output is changed to Mute/Bypass state.")
 
     @classmethod
-    def IS_CHANGED(self, value, mode, behavior="Stop", unique_id=None, prompt=None, extra_pnginfo=None):
+    def IS_CHANGED(self, value, mode, behavior="Stop", unique_id=None, prompt=None, extra_pnginfo=None, dynprompt=None):
         if behavior == "Stop":
             return value, mode, behavior
         else:
@@ -658,16 +708,35 @@ class ImpactControlBridge:
                 logging.info("[Impact Pack] core.current_prompt['extra_data']['extra_pnginfo']['workflow']")
                 return 0
 
-            nodes, links = workflow_to_map(workflow)
-            next_nodes = []
+            if unique_id not in core.current_prompt['prompt']:
+                # a copy of the node that a loop made while the prompt runs: IS_CHANGED is not told which node it is a copy of
+                return float("NaN")
 
-            for link in nodes[unique_id]['outputs'][0]['links']:
-                node_id = str(links[link][2])
-                impact.utils.collect_non_reroute_nodes(nodes, links, next_nodes, node_id)
+            return [node_id for node_id, _ in nodes_behind(workflow, unique_id)], is_taken(core.current_prompt['prompt'].values(), unique_id)
 
-        return next_nodes
+    @staticmethod
+    def change_behind(mode, behavior, unique_id, extra_pnginfo, dynprompt):
+        """What the page has to change in the nodes behind the bridge before the prompt can go on, as the message for the page. None when there is nothing to change."""
+        unique_id = dynprompt.get_display_node_id(unique_id)
+        wanted, change = (0, 'actives') if mode else (2, 'mutes') if behavior == "Mute" or behavior == True else (4, 'bypasses')  # noqa: E712
+        others = [node_id for node_id, node in nodes_behind(extra_pnginfo['workflow'], unique_id) if node['mode'] in (0, 2, 4) and node['mode'] != wanted]
+        if others:
+            return {"node_id": unique_id, change: others}
 
-    def doit(self, value, mode, behavior="Stop", unique_id=None, prompt=None, extra_pnginfo=None):
+    def check_lazy_status(self, value, mode, behavior="Stop", unique_id=None, prompt=None, extra_pnginfo=None, dynprompt=None):
+        if behavior == "Stop":
+            taken = mode
+        elif extra_pnginfo is None:
+            taken = True
+        elif self.change_behind(mode, behavior, unique_id, extra_pnginfo, dynprompt):
+            taken = False
+        else:
+            taken = mode or is_taken((dynprompt.get_node(node_id) for node_id in dynprompt.all_node_ids()), unique_id)
+
+        if taken:
+            return ["value"]
+
+    def doit(self, value, mode, behavior="Stop", unique_id=None, prompt=None, extra_pnginfo=None, dynprompt=None):
         global error_skip_flag
 
         if core.is_execution_model_version_supported():
@@ -684,48 +753,10 @@ class ImpactControlBridge:
             logging.warning(f"[Impact Pack] limitation: '{behavior}' behavior cannot be used in API execution.")
             return (value,)
         else:
-            workflow_nodes, links = workflow_to_map(extra_pnginfo['workflow'])
-
-            active_nodes = []
-            mute_nodes = []
-            bypass_nodes = []
-
-            for link in workflow_nodes[unique_id]['outputs'][0]['links']:
-                node_id = str(links[link][2])
-
-                next_nodes = []
-                impact.utils.collect_non_reroute_nodes(workflow_nodes, links, next_nodes, node_id)
-
-                for next_node_id in next_nodes:
-                    node_mode = workflow_nodes[next_node_id]['mode']
-
-                    if node_mode == 0:
-                        active_nodes.append(next_node_id)
-                    elif node_mode == 2:
-                        mute_nodes.append(next_node_id)
-                    elif node_mode == 4:
-                        bypass_nodes.append(next_node_id)
-
-            if mode:
-                # active
-                should_be_active_nodes = mute_nodes + bypass_nodes
-                if len(should_be_active_nodes) > 0:
-                    PromptServer.instance.send_sync("impact-bridge-continue", {"node_id": unique_id, 'actives': list(should_be_active_nodes)})
-                    nodes.interrupt_processing()
-
-            elif behavior == "Mute" or behavior == True:  # noqa: E712
-                # mute
-                should_be_mute_nodes = active_nodes + bypass_nodes
-                if len(should_be_mute_nodes) > 0:
-                    PromptServer.instance.send_sync("impact-bridge-continue", {"node_id": unique_id, 'mutes': list(should_be_mute_nodes)})
-                    nodes.interrupt_processing()
-
-            else:
-                # bypass
-                should_be_bypass_nodes = active_nodes + mute_nodes
-                if len(should_be_bypass_nodes) > 0:
-                    PromptServer.instance.send_sync("impact-bridge-continue", {"node_id": unique_id, 'bypasses': list(should_be_bypass_nodes)})
-                    nodes.interrupt_processing()
+            change = self.change_behind(mode, behavior, unique_id, extra_pnginfo, dynprompt)
+            if change:
+                PromptServer.instance.send_sync("impact-bridge-continue", change)
+                raise comfy.model_management.InterruptProcessingException()
 
             return (value, )
 

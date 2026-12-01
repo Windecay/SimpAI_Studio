@@ -66,7 +66,7 @@ class SEGSDetailerForAnimateDiff:
         cnet_image_list = []
 
         if not (isinstance(model, str) and model == "DUMMY") and noise_mask_feather > 0 and 'denoise_mask_function' not in model.model_options:
-            model = nodes_differential_diffusion.DifferentialDiffusion().execute(model)[0]
+            model = utils.apply_differential_diffusion(model)
 
         for seg in segs[1]:
             cropped_image_frames = None
@@ -82,7 +82,6 @@ class SEGSDetailerForAnimateDiff:
 
             cropped_image_frames = cropped_image_frames.cpu().numpy()
 
-            # It is assumed that AnimateDiff does not support conditioning masks based on test results, but it will be added for future consideration.
             cropped_positive = [
                 [condition, {
                     k: core.crop_condition_mask(v, cropped_image_frames, seg.crop_region) if k == "mask" else v

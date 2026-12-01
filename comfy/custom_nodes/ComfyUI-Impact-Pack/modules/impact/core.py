@@ -1,8 +1,12 @@
+import copy
 import os
+import uuid
 import warnings
 
 import torch
-from segment_anything import SamPredictor
+from kornia.contrib import TinyViT
+from segment_anything import SamPredictor, sam_model_registry
+from segment_anything.modeling import MaskDecoder, PromptEncoder, Sam, TwoWayTransformer
 
 from comfy_extras.nodes_custom_sampler import Noise_RandomNoise
 from collections import namedtuple
@@ -12,6 +16,7 @@ from PIL import ImageOps, Image
 import nodes
 from server import PromptServer
 import comfy
+import comfy.controlnet
 import impact.wildcards as wildcards
 import math
 import cv2
@@ -19,6 +24,7 @@ import time
 from comfy import model_management
 from impact import utils
 from impact import impact_sampling
+from thirdparty import tiled_sampler
 from concurrent.futures import ThreadPoolExecutor
 import inspect
 from collections import OrderedDict
@@ -29,12 +35,12 @@ import importlib
 
 
 is_sam2_available = importlib.util.find_spec("sam2")
-sam2_unavailable_message = f"\n----------------------------------------------------------------------------\n[Impact Pack] The SAM2 functionality is unavailable because the `facebook/sam2` dependency is not installed.\n\nInstallation command:\n{sys.executable} -m pip install git+https://github.com/facebookresearch/sam2\n----------------------------------------------------------------------------\n"
+sam2_requirements_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "requirements-sam2.txt")
+sam2_install_command = f'{sys.executable} -m pip install -r "{sam2_requirements_path}"'
+sam2_unavailable_message = f"\n----------------------------------------------------------------------------\n[Impact Pack] The SAM2 functionality is unavailable because the `facebook/sam2` dependency is not installed.\n\nInstallation command:\n{sam2_install_command}\n----------------------------------------------------------------------------\n"
 if is_sam2_available:
     from sam2.sam2_image_predictor import SAM2ImagePredictor
     from sam2.build_sam import build_sam2, build_sam2_video_predictor
-else:
-    logging.warning(sam2_unavailable_message)
 
 try:
     from comfy_extras import nodes_differential_diffusion
@@ -47,9 +53,7 @@ SEG = namedtuple("SEG",
                  ['cropped_image', 'cropped_mask', 'confidence', 'crop_region', 'bbox', 'label', 'control_net_wrapper'],
                  defaults=[None])
 
-pb_id_cnt = time.time()
 preview_bridge_image_id_map = {}
-preview_bridge_image_name_map = {}
 
 preview_bridge_cache = {}
 preview_bridge_last_mask_cache = {}
@@ -70,26 +74,24 @@ def is_execution_model_version_supported():
 
 
 def set_previewbridge_image(node_id, file, item):
-    global pb_id_cnt
-
-    if file in preview_bridge_image_name_map:
-        pb_id = preview_bridge_image_name_map[node_id, file]
-        if pb_id.startswith(f"${node_id}"):
-            return pb_id
-
-    pb_id = f"${node_id}-{pb_id_cnt}"
+    pb_id = f"${node_id}-{uuid.uuid4().hex}"
     preview_bridge_image_id_map[pb_id] = (file, item)
-    preview_bridge_image_name_map[node_id, file] = (pb_id, item)
-    if os.path.isfile(file):
-        i = Image.open(file)
-        i = ImageOps.exif_transpose(i)
-        if 'A' in i.getbands():
-            mask = np.array(i.getchannel('A')).astype(np.float32) / 255.0
-            mask = 1. - torch.from_numpy(mask)
-            preview_bridge_last_mask_cache[node_id] = mask.unsqueeze(0)
-    pb_id_cnt += 1
-
+    mask = get_previewbridge_mask(pb_id)
+    if mask is not None:
+        preview_bridge_last_mask_cache[node_id] = mask
     return pb_id
+
+
+def get_previewbridge_mask(pb_id):
+    registered = preview_bridge_image_id_map.get(pb_id)
+    if registered is None or not os.path.isfile(registered[0]):
+        return None
+    with Image.open(registered[0]) as image:
+        image = ImageOps.exif_transpose(image)
+        if 'A' not in image.getbands():
+            return None
+        alpha = np.array(image.getchannel('A')).astype(np.float32) / 255.0
+    return (1. - torch.from_numpy(alpha)).unsqueeze(0)
 
 
 def erosion_mask(mask, grow_mask_by):
@@ -137,10 +139,8 @@ def mix_noise(from_noise, to_noise, strength, variation_method):
     if variation_method == 'slerp':
         mixed_noise = slerp(strength, from_noise, to_noise)
     else:
-        # linear
         mixed_noise = (1 - strength) * from_noise + strength * to_noise
 
-        # NOTE: Since the variance of the Gaussian noise in mixed_noise has changed, it must be corrected through scaling.
         scale_factor = math.sqrt((1 - strength) ** 2 + strength ** 2)
         mixed_noise /= scale_factor
 
@@ -214,7 +214,6 @@ def gen_detection_hints_from_mask_area(x, y, mask, threshold, use_negative):
     points = []
     plabs = []
 
-    # minimum sampling step >= 3
     y_step = max(3, int(mask.shape[0] / 20))
     x_step = max(3, int(mask.shape[1] / 20))
 
@@ -234,7 +233,6 @@ def gen_negative_hints(w, h, x1, y1, x2, y2):
     npoints = []
     nplabs = []
 
-    # minimum sampling step >= 3
     y_step = max(3, int(w / 20))
     x_step = max(3, int(h / 20))
 
@@ -247,6 +245,55 @@ def gen_negative_hints(w, h, x1, y1, x2, y2):
     return npoints, nplabs
 
 
+def _detailer_vae_tiles(options, operation, tiled):
+    mode = options.get(f"vae_{operation}_mode", "inherit")
+    if not (tiled if mode == "inherit" else mode != "disabled"):
+        return None
+    if mode == "inherit":
+        return 512, 64
+    size = options.get("vae_tile_size", 512)
+    # Encode also runs passes with half-width/half-height tiles.
+    overlap = min(options.get("vae_tile_overlap", 64), size // 4)
+    return size, overlap
+
+
+class _DetailerTiledVAE:
+    def __init__(self, vae, tiles):
+        self.vae = vae
+        self.tiles = tiles
+
+    def encode(self, pixels):
+        return nodes.VAEEncodeTiled().encode(self.vae, pixels, *self.tiles)[0]['samples']
+
+
+def _decode_detail_latent(vae, latent, tiles, detailer_hook):
+    if detailer_hook is not None:
+        latent = detailer_hook.pre_decode(latent)
+    start = time.time()
+    if tiles is not None:
+        image, = nodes.VAEDecodeTiled().decode(vae, latent, *tiles)
+        logging.info(f"[Impact Pack] vae decoded (tiled) in {time.time() - start:.1f}s")
+    else:
+        try:
+            image = vae.decode(latent['samples'])
+        except Exception:
+            logging.warning(f"[Impact Pack] failed after {time.time() - start:.1f}s, doing vae.decode_tiled 64...")
+            image = vae.decode_tiled(latent['samples'], tile_x=64, tile_y=64)
+        logging.info(f"[Impact Pack] vae decoded in {time.time() - start:.1f}s")
+    return image
+
+
+def _finish_detail_image(image, w, h, detailer_hook, upscaled_images=None):
+    if detailer_hook is not None:
+        image = detailer_hook.post_decode(image)
+    # WAN used as an i2i model returns an extra dimension.
+    if len(image.shape) == 5:
+        image = image.squeeze(0)
+    if upscaled_images is not None:
+        upscaled_images.append(image.cpu())
+    return utils.tensor_resize(image, w, h).cpu()
+
+
 def enhance_detail(image, model, clip, vae, guide_size, guide_size_for_bbox, max_size, bbox, seed, steps, cfg,
                    sampler_name,
                    scheduler, positive, negative, denoise, noise_mask, force_inpaint,
@@ -255,14 +302,17 @@ def enhance_detail(image, model, clip, vae, guide_size, guide_size_for_bbox, max
                    refiner_ratio=None, refiner_model=None, refiner_clip=None, refiner_positive=None,
                    refiner_negative=None, control_net_wrapper=None, cycle=1,
                    inpaint_model=False, noise_mask_feather=0, scheduler_func=None,
-                   vae_tiled_encode=False, vae_tiled_decode=False):
+                   vae_tiled_encode=False, vae_tiled_decode=False, cycle_images=None, upscaled_images=None):
+
+    from impact.hooks import get_detailer_options
+    options = get_detailer_options(detailer_hook)
 
     if noise_mask is not None:
         noise_mask = utils.tensor_gaussian_blur_mask(noise_mask, noise_mask_feather)
         noise_mask = noise_mask.squeeze(3)
 
         if noise_mask_feather > 0 and 'denoise_mask_function' not in model.model_options:
-            model = nodes_differential_diffusion.DifferentialDiffusion().execute(model)[0]
+            model = utils.apply_differential_diffusion(model)
 
     if wildcard_opt is not None and wildcard_opt != "":
         model, _, wildcard_positive = wildcards.process_with_loras(wildcard_opt, model, clip)
@@ -283,22 +333,18 @@ def enhance_detail(image, model, clip, vae, guide_size, guide_size_for_bbox, max
     bbox_h = bbox[3] - bbox[1]
     bbox_w = bbox[2] - bbox[0]
 
-    # Skip processing if the detected bbox is already larger than the guide_size
     if not force_inpaint and bbox_h >= guide_size and bbox_w >= guide_size:
         logging.info("Detailer: segment skip (enough big)")
         return None, None
 
-    if guide_size_for_bbox:  # == "bbox"
-        # Scale up based on the smaller dimension between width and height.
+    if guide_size_for_bbox:
         upscale = guide_size / min(bbox_w, bbox_h)
     else:
-        # for cropped_size
         upscale = guide_size / min(w, h)
 
     new_w = int(w * upscale)
     new_h = int(h * upscale)
 
-    # safeguard
     if 'aitemplate_keep_loaded' in model.model_options:
         max_size = min(4096, max_size)
 
@@ -325,13 +371,21 @@ def enhance_detail(image, model, clip, vae, guide_size, guide_size_for_bbox, max
     if detailer_hook is not None:
         new_w, new_h = detailer_hook.touch_scaled_size(new_w, new_h)
 
+    # ComfyUI before 0.3.65 has no crop_input and always crops.
+    if getattr(vae, "crop_input", True):
+        # The VAE crops what its downscale ratio does not divide; scaling that back to the crop stretches the patch.
+        ratio = vae.spacial_compression_encode()
+        new_w, new_h = max(ratio, new_w // ratio * ratio), max(ratio, new_h // ratio * ratio)
+
     logging.info(f"Detailer: segment upscale for ({bbox_w, bbox_h}) | crop region {w, h} x {upscale} -> {new_w, new_h}")
 
-    # upscale
     upscaled_image = utils.tensor_resize(image, new_w, new_h)
 
     if detailer_hook is not None:
         upscaled_image = detailer_hook.post_upscale(upscaled_image, noise_mask)
+
+    if upscaled_images is not None:
+        upscaled_images.append(upscaled_image)
 
     cnet_pils = None
     if control_net_wrapper is not None:
@@ -339,17 +393,18 @@ def enhance_detail(image, model, clip, vae, guide_size, guide_size_for_bbox, max
         model, cnet_pils2 = control_net_wrapper.doit_ipadapter(model)
         cnet_pils.extend(cnet_pils2)
 
-    # prepare mask
     if detailer_hook is None or not detailer_hook.get_skip_sampling():
+        encode_tiles = _detailer_vae_tiles(options, "encode", vae_tiled_encode)
+        encode_vae = vae if encode_tiles is None else _DetailerTiledVAE(vae, encode_tiles)
         if noise_mask is not None and inpaint_model:
             imc_encode = nodes.InpaintModelConditioning().encode
             if 'noise_mask' in inspect.signature(imc_encode).parameters:
-                positive, negative, latent_image = imc_encode(positive, negative, upscaled_image, vae, mask=noise_mask, noise_mask=True)
+                positive, negative, latent_image = imc_encode(positive, negative, upscaled_image, encode_vae, mask=noise_mask, noise_mask=True)
             else:
                 logging.warning("[Impact Pack] ComfyUI is an outdated version.")
-                positive, negative, latent_image = imc_encode(positive, negative, upscaled_image, vae, noise_mask)
+                positive, negative, latent_image = imc_encode(positive, negative, upscaled_image, encode_vae, noise_mask)
         else:
-            latent_image = utils.to_latent_image(upscaled_image, vae, vae_tiled_encode=vae_tiled_encode)
+            latent_image = utils.to_latent_image(upscaled_image, encode_vae)
             if noise_mask is not None:
                 latent_image['noise_mask'] = noise_mask
 
@@ -357,16 +412,15 @@ def enhance_detail(image, model, clip, vae, guide_size, guide_size_for_bbox, max
             latent_image = detailer_hook.post_encode(latent_image)
 
         refined_latent = latent_image
+        cycle_latents = []
 
         sampler_opt=None
         if detailer_hook is not None:
             sampler_opt = detailer_hook.get_custom_sampler()
 
-        # ksampler
         for i in range(0, cycle):
             if detailer_hook is not None:
-                if detailer_hook is not None:
-                    detailer_hook.set_steps((i, cycle))
+                detailer_hook.set_steps((i, cycle))
 
                 refined_latent = detailer_hook.cycle_latent(refined_latent)
 
@@ -384,42 +438,23 @@ def enhance_detail(image, model, clip, vae, guide_size, guide_size_for_bbox, max
                                                               refined_latent, denoise2, refiner_ratio, refiner_model, refiner_clip, refiner_positive, refiner_negative,
                                                               noise=noise, scheduler_func=scheduler_func, sampler_opt=sampler_opt)
 
-        if detailer_hook is not None:
-            refined_latent = detailer_hook.pre_decode(refined_latent)
+            if cycle_images is not None and i < cycle - 1:
+                cycle_latents.append({key: value.to('cpu', copy=True) if isinstance(value, torch.Tensor)
+                                      else copy.deepcopy(value) for key, value in refined_latent.items()})
 
-        # non-latent downscale - latent downscale cause bad quality
-        start = time.time()
-        if vae_tiled_decode:
-            (refined_image,) = nodes.VAEDecodeTiled().decode(vae, refined_latent, 512) # using default settings
-            logging.info(f"[Impact Pack] vae decoded (tiled) in {time.time() - start:.1f}s")
-        else:
-            try:
-                refined_image = vae.decode(refined_latent['samples'])
-            except Exception:
-                # usually an out-of-memory exception from the decode, so try a tiled approach
-                logging.warning(f"[Impact Pack] failed after {time.time() - start:.1f}s, doing vae.decode_tiled 64...")
-                refined_image = vae.decode_tiled(refined_latent["samples"], tile_x=64, tile_y=64, )
-            logging.info(f"[Impact Pack] vae decoded in {time.time() - start:.1f}s")
+        cycle_latents.append(refined_latent)
+        decode_tiles = _detailer_vae_tiles(options, "decode", vae_tiled_decode)
+        for i, latent in enumerate(cycle_latents):
+            if cycle_images is not None and detailer_hook is not None:
+                detailer_hook.set_steps((i, cycle))
+            refined_image = _decode_detail_latent(vae, latent, decode_tiles, detailer_hook)
+            refined_image = _finish_detail_image(refined_image, w, h, detailer_hook,
+                                                 upscaled_images if i == len(cycle_latents) - 1 else None)
+            if cycle_images is not None:
+                cycle_images.append(refined_image)
     else:
-        # skipped
-        refined_image = upscaled_image
+        refined_image = _finish_detail_image(upscaled_image, w, h, detailer_hook, upscaled_images)
 
-    if detailer_hook is not None:
-        refined_image = detailer_hook.post_decode(refined_image)
-
-    # downscale
-
-    # workaround: support WAN as an i2i model
-    if len(refined_image.shape) == 5:
-        refined_image = refined_image.squeeze(0)
-
-    refined_image = utils.tensor_resize(refined_image, w, h)
-
-    # prevent mixing of device
-    refined_image = refined_image.cpu()
-
-    # don't convert to latent - latent break image
-    # preserving pil is much better
     return refined_image, cnet_pils
 
 
@@ -435,7 +470,7 @@ def enhance_detail_for_animatediff(image_frames, model, clip, vae, guide_size, g
         noise_mask = noise_mask.squeeze(3)
 
     if noise_mask_feather > 0 and 'denoise_mask_function' not in model.model_options:
-        model = nodes_differential_diffusion.DifferentialDiffusion().execute(model)[0]
+        model = utils.apply_differential_diffusion(model)
 
     if wildcard_opt is not None and wildcard_opt != "":
         model, _, wildcard_positive = wildcards.process_with_loras(wildcard_opt, model, clip)
@@ -451,18 +486,14 @@ def enhance_detail_for_animatediff(image_frames, model, clip, vae, guide_size, g
     bbox_h = bbox[3] - bbox[1]
     bbox_w = bbox[2] - bbox[0]
 
-    # Skip processing if the detected bbox is already larger than the guide_size
-    if guide_size_for_bbox:  # == "bbox"
-        # Scale up based on the smaller dimension between width and height.
+    if guide_size_for_bbox:
         upscale = guide_size / min(bbox_w, bbox_h)
     else:
-        # for cropped_size
         upscale = guide_size / min(w, h)
 
     new_w = int(w * upscale)
     new_h = int(h * upscale)
 
-    # safeguard
     if 'aitemplate_keep_loaded' in model.model_options:
         max_size = min(4096, max_size)
 
@@ -482,41 +513,20 @@ def enhance_detail_for_animatediff(image_frames, model, clip, vae, guide_size, g
 
     logging.info(f"Detailer: segment upscale for ({bbox_w, bbox_h}) | crop region {w, h} x {upscale} -> {new_w, new_h}")
 
-    # upscale the mask tensor by a factor of 2 using bilinear interpolation
-    if isinstance(noise_mask, np.ndarray):
-        noise_mask = torch.from_numpy(noise_mask)
+    upscaled_mask = F.interpolate(noise_mask.unsqueeze(1), size=(new_h, new_w),
+                                  mode='bilinear', align_corners=False).squeeze(1)
 
-    if len(noise_mask.shape) == 2:
-        noise_mask = noise_mask.unsqueeze(0)
-    else:  # == 3
-        noise_mask = noise_mask
-
-    upscaled_mask = None
-
-    for single_mask in noise_mask:
-        single_mask = single_mask.unsqueeze(0).unsqueeze(0)
-        upscaled_single_mask = torch.nn.functional.interpolate(single_mask, size=(new_h, new_w), mode='bilinear', align_corners=False)
-        upscaled_single_mask = upscaled_single_mask.squeeze(0)
-
-        if upscaled_mask is None:
-            upscaled_mask = upscaled_single_mask
-        else:
-            upscaled_mask = torch.cat((upscaled_mask, upscaled_single_mask), dim=0)
-
-    latent_frames = None
+    latent_frames = []
     for image in image_frames:
         image = torch.from_numpy(image).unsqueeze(0)
 
-        # upscale
         upscaled_image = utils.tensor_resize(image, new_w, new_h)
 
-        # ksampler
         samples = utils.to_latent_image(upscaled_image, vae)['samples']
 
-        if latent_frames is None:
-            latent_frames = samples
-        else:
-            latent_frames = torch.concat((latent_frames, samples), dim=0)
+        latent_frames.append(samples)
+
+    latent_frames = torch.cat(latent_frames, dim=0) if len(latent_frames) > 1 else latent_frames[0]
 
     cnet_images = None
     if control_net_wrapper is not None:
@@ -557,7 +567,6 @@ def enhance_detail_for_animatediff(image_frames, model, clip, vae, guide_size, g
     for refined_sample in refined_latent['samples']:
         refined_sample = refined_sample.unsqueeze(0)
 
-        # non-latent downscale - latent downscale cause bad quality
         refined_image = vae.decode(refined_sample)
 
         if refined_image_frames is None:
@@ -577,7 +586,6 @@ def composite_to(dest_latent, crop_region, src_latent):
     x1 = crop_region[0]
     y1 = crop_region[1]
 
-    # composite to original latent
     lc = nodes.LatentComposite()
     orig_image = lc.composite(dest_latent, src_latent, x1, y1)
 
@@ -612,6 +620,23 @@ def sam_predict(predictor, points, plabs, bbox, threshold):
         total_masks.append(max_mask)
 
     return total_masks
+
+
+def build_mobile_sam():
+    # MobileSAM is SAM with a TinyViT image encoder, which segment_anything does not build
+    return Sam(image_encoder=TinyViT.from_config("5m", img_size=1024, mobile_sam=True),
+               prompt_encoder=PromptEncoder(embed_dim=256, image_embedding_size=(64, 64), input_image_size=(1024, 1024), mask_in_chans=16),
+               mask_decoder=MaskDecoder(num_multimask_outputs=3, transformer=TwoWayTransformer(depth=2, embedding_dim=256, mlp_dim=2048, num_heads=8),
+                                        transformer_dim=256, iou_head_depth=3, iou_head_hidden_dim=256))
+
+
+def load_sam(model_kind, model_path):
+    sd = comfy.utils.load_torch_file(model_path, safe_load=True)
+
+    # a MobileSAM file is told by its encoder, whatever its name
+    sam = build_mobile_sam() if 'image_encoder.patch_embed.seq.0.c.weight' in sd else sam_model_registry[model_kind]()
+    sam.load_state_dict(sd)
+    return sam
 
 
 class SAMWrapper:
@@ -649,6 +674,13 @@ class SAM2Wrapper:
     def prepare_device(self):
         pass
 
+    def build(self, builder):
+        # sam2 builds a model on cuda unless it is told where
+        model = builder(self.config, self.modelname, device="cpu")
+        if self.device_mode == "Prefer GPU":
+            self.safe_to_gpu.to_device(model, device=comfy.model_management.get_torch_device())
+        return model
+
     def prepare_image_device(self):
         if self.is_auto_mode:
             device = comfy.model_management.get_torch_device()
@@ -671,7 +703,7 @@ class SAM2Wrapper:
             raise Exception(sam2_unavailable_message)
 
         if self.image_predictor is None:
-            self.image_predictor = SAM2ImagePredictor(build_sam2(self.config, self.modelname))
+            self.image_predictor = SAM2ImagePredictor(self.build(build_sam2))
 
         self.prepare_image_device()
 
@@ -684,7 +716,7 @@ class SAM2Wrapper:
             raise Exception(sam2_unavailable_message)
 
         if self.video_predictor is None:
-            self.video_predictor = build_sam2_video_predictor(self.config, self.modelname)
+            self.video_predictor = self.build(build_sam2_video_predictor)
 
         self.prepare_video_device()
 
@@ -748,9 +780,95 @@ class SAM2Wrapper:
         for k, v in temp_masks.items():
             m = torch.stack(v, dim=0)
             m = utils.remove_padding(m, padding)
-            result[k] = utils.resize_with_padding(m, orig_video_width, orig_video_height)[0]
+            result[k] = F.interpolate(m.permute(0, 3, 1, 2), size=(orig_video_height, orig_video_width), mode="bilinear", align_corners=False).permute(0, 2, 3, 1)
 
         return result
+
+sam3_unavailable_message = ("[Impact Pack] SAM3 cannot be used with the current version of ComfyUI. It requires ComfyUI v0.21.0 or later.\n"
+                            "If you see this on ComfyUI v0.21.0 or later, please report it: https://github.com/ltdrdata/ComfyUI-Impact-Pack/issues")
+
+
+class SAM3Wrapper:
+    """SAM3 on ComfyUI's own implementation. ComfyUI's model management places the model, so there is no device mode."""
+    image_size = 1008
+
+    # The functions inside ComfyUI's SAM3 that are called here, with the arguments they are given. ComfyUI does not promise to keep them:
+    # forward_video took no target_device before v0.21.0. A ComfyUI that differs in them cannot run SAM3 here.
+    calls = {"forward_segment": ("point_inputs", "box_inputs"),
+             "forward_video": ("images", "initial_masks", "pbar", "target_device", "target_dtype")}
+
+    def __init__(self, model):
+        import comfy.ldm.sam3.tracker
+
+        sam3 = model.model.diffusion_model
+        for name, arguments in self.calls.items():
+            if not hasattr(sam3, name) or not set(arguments) <= set(inspect.signature(getattr(sam3, name)).parameters):
+                raise Exception(sam3_unavailable_message)
+
+        if not hasattr(comfy.ldm.sam3.tracker, "unpack_masks"):
+            raise Exception(sam3_unavailable_message)
+
+        self.model = model
+
+    def prepare_device(self):
+        comfy.model_management.load_model_gpu(self.model)
+
+    def release_device(self):
+        pass
+
+    def predict(self, image, points, plabs, bbox, threshold):
+        if not points and bbox is None:
+            return []
+
+        device = comfy.model_management.get_torch_device()
+        dtype = self.model.model.get_dtype()
+        height, width = image.shape[:2]
+        scale = torch.tensor([self.image_size / width, self.image_size / height], device=device, dtype=dtype)
+
+        frame = torch.from_numpy(image).movedim(-1, 0).unsqueeze(0).float() / 255
+        frame = comfy.utils.common_upscale(frame, self.image_size, self.image_size, "bilinear", crop="disabled").to(device=device, dtype=dtype)
+
+        point_inputs = None
+        if points:
+            point_inputs = {"point_coords": torch.tensor([points], device=device, dtype=dtype) * scale,
+                            "point_labels": torch.tensor([plabs], device=device, dtype=torch.int32)}
+
+        box_inputs = None
+        if bbox is not None:
+            box_inputs = torch.tensor(bbox, device=device, dtype=dtype).view(1, 2, 2) * scale
+
+        logits = self.model.model.diffusion_model.forward_segment(frame, point_inputs=point_inputs, box_inputs=box_inputs)
+        mask = F.interpolate(logits.float(), size=(height, width), mode="bilinear", align_corners=False)[0, 0] > 0
+
+        # SAM3 returns its best mask for the prompt without a score, so there is nothing to compare with the threshold
+        return [mask.cpu().numpy()]
+
+    def predict_video_segs(self, image_frames, segs):
+        from comfy.ldm.sam3.tracker import unpack_masks
+
+        self.prepare_device()
+        device = comfy.model_management.get_torch_device()
+        dtype = self.model.model.get_dtype()
+        height, width = image_frames.shape[1:3]
+
+        first_frame = np.clip(255. * image_frames[0, ..., :3].cpu().numpy(), 0, 255).astype(np.uint8)
+        initial_masks = [self.predict(first_frame, [utils.center_of_bbox(seg.bbox)], [1], seg.bbox, None)[0] for seg in segs[1]]
+        initial_masks = torch.from_numpy(np.stack(initial_masks)).unsqueeze(1).to(device=device, dtype=dtype)
+
+        tracked = self.model.model.diffusion_model.forward_video(
+            images=image_frames[..., :3].movedim(-1, 1), initial_masks=initial_masks,
+            pbar=comfy.utils.ProgressBar(len(image_frames)), target_device=device, target_dtype=dtype)
+
+        result = {}
+        for i in range(len(segs[1])):
+            # ComfyUI's tracker returns packed masks for SAM3.1 and logits for SAM3
+            masks = unpack_masks(tracked["packed_masks"][:, i]) if isinstance(tracked, dict) else tracked[:, i] > 0
+            masks = masks.unsqueeze(1).float()
+            masks = F.interpolate(masks, size=(height, width), mode="bilinear", align_corners=False)[:, 0] > 0.5
+            result[i] = masks.float().unsqueeze(3)
+
+        return result
+
 
 class ESAMWrapper:
     def __init__(self, model, device):
@@ -774,18 +892,20 @@ class ESAMWrapper:
         return [detected_masks.squeeze(0)]
 
 
+def sam_wrapper_of(sam):
+    if isinstance(sam, (SAM2Wrapper, SAM3Wrapper)):
+        return sam
+
+    if not hasattr(sam, 'sam_wrapper'):
+        raise Exception("[Impact Pack] Invalid SAMLoader is connected. Make sure to use 'SAMLoader (Impact)'.\nKnown issue: The ComfyUI-YOLO node overrides the SAMLoader (Impact), making it unusable. You need to uninstall ComfyUI-YOLO.\n\n\n")
+
+    return sam.sam_wrapper
+
+
 def make_sam_mask(sam, segs, image, detection_hint, dilation,
                   threshold, bbox_expansion, mask_hint_threshold, mask_hint_use_negative):
 
-    if not hasattr(sam, 'sam_wrapper') and not isinstance(sam, SAM2Wrapper):
-        raise Exception("[Impact Pack] Invalid SAMLoader is connected. Make sure 'SAMLoader (Impact)'.\nKnown issue: The ComfyUI-YOLO node overrides the SAMLoader (Impact), making it unusable. You need to uninstall ComfyUI-YOLO.\n\n\n")
-
-
-    if isinstance(sam, SAM2Wrapper):
-        sam_obj = sam
-    else:
-        sam_obj = sam.sam_wrapper
-
+    sam_obj = sam_wrapper_of(sam)
     sam_obj.prepare_device()
 
     try:
@@ -795,7 +915,6 @@ def make_sam_mask(sam, segs, image, detection_hint, dilation,
 
         use_small_negative = mask_hint_use_negative == "Small"
 
-        # seg_shape = segs[0]
         segs = segs[1]
         if detection_hint == "mask-points":
             points = []
@@ -806,7 +925,6 @@ def make_sam_mask(sam, segs, image, detection_hint, dilation,
                 center = utils.center_of_bbox(segs[i].bbox)
                 points.append(center)
 
-                # small point is background, big point is foreground
                 if use_small_negative and bbox[2] - bbox[0] < 10:
                     plabs.append(0)
                 else:
@@ -831,7 +949,7 @@ def make_sam_mask(sam, segs, image, detection_hint, dilation,
                 plabs = []
                 if detection_hint == "center-1":
                     points.append(center)
-                    plabs = [1]  # 1 = foreground point, 0 = background point
+                    plabs = [1]
 
                 elif detection_hint == "horizontal-2":
                     gap = (x2 - x1) / 3
@@ -884,7 +1002,6 @@ def make_sam_mask(sam, segs, image, detection_hint, dilation,
                 detected_masks = sam_obj.predict(image, points, plabs, dilated_bbox, threshold)
                 total_masks += detected_masks
 
-        # merge every collected masks
         mask = utils.combine_masks2(total_masks)
 
     finally:
@@ -896,7 +1013,7 @@ def make_sam_mask(sam, segs, image, detection_hint, dilation,
         mask = torch.from_numpy(mask)
     else:
         size = image.shape[0], image.shape[1]
-        mask = torch.zeros(size, dtype=torch.float32, device="cpu")  # empty mask
+        mask = torch.zeros(size, dtype=torch.float32, device="cpu")
 
     mask = utils.make_3d_mask(mask)
     return mask
@@ -910,7 +1027,7 @@ def generate_detection_hints(image, seg, center, detection_hint, dilated_bbox, m
     plabs = []
     if detection_hint == "center-1":
         points.append(center)
-        plabs = [1]  # 1 = foreground point, 0 = background point
+        plabs = [1]
 
     elif detection_hint == "horizontal-2":
         gap = (x2 - x1) / 3
@@ -963,40 +1080,6 @@ def generate_detection_hints(image, seg, center, detection_hint, dilated_bbox, m
     return points, plabs
 
 
-def convert_and_stack_masks(masks):
-    if len(masks) == 0:
-        return None
-
-    mask_tensors = []
-    for mask in masks:
-        mask_array = np.array(mask, dtype=np.uint8)
-        mask_tensor = torch.from_numpy(mask_array)
-        mask_tensors.append(mask_tensor)
-
-    stacked_masks = torch.stack(mask_tensors, dim=0)
-    stacked_masks = stacked_masks.unsqueeze(1)
-
-    return stacked_masks
-
-
-def merge_and_stack_masks(stacked_masks, group_size):
-    if stacked_masks is None:
-        return None
-
-    num_masks = stacked_masks.size(0)
-    merged_masks = []
-
-    for i in range(0, num_masks, group_size):
-        subset_masks = stacked_masks[i:i + group_size]
-        merged_mask = torch.any(subset_masks, dim=0)
-        merged_masks.append(merged_mask)
-
-    if len(merged_masks) > 0:
-        merged_masks = torch.stack(merged_masks, dim=0)
-
-    return merged_masks
-
-
 def segs_scale_match(segs, target_shape):
     h = segs[0][0]
     w = segs[0][1]
@@ -1042,20 +1125,10 @@ def segs_scale_match(segs, target_shape):
     return (th, tw), new_segs
 
 
-# Used Python's slicing feature. stacked_masks[2::3] means starting from index 2, selecting every third tensor with a step size of 3.
-# This allows for quickly obtaining the last tensor of every three tensors in stacked_masks.
-def every_three_pick_last(stacked_masks):
-    selected_masks = stacked_masks[2::3]
-    return selected_masks
-
-
 def make_sam_mask_segmented(sam, segs, image, detection_hint, dilation,
                             threshold, bbox_expansion, mask_hint_threshold, mask_hint_use_negative):
 
-    if not hasattr(sam, 'sam_wrapper'):
-        raise Exception("[Impact Pack] Invalid SAMLoader is connected. Make sure 'SAMLoader (Impact)'.")
-
-    sam_obj = sam.sam_wrapper
+    sam_obj = sam_wrapper_of(sam)
     sam_obj.prepare_device()
 
     try:
@@ -1065,7 +1138,6 @@ def make_sam_mask_segmented(sam, segs, image, detection_hint, dilation,
 
         use_small_negative = mask_hint_use_negative == "Small"
 
-        # seg_shape = segs[0]
         segs = segs[1]
         if detection_hint == "mask-points":
             points = []
@@ -1076,14 +1148,14 @@ def make_sam_mask_segmented(sam, segs, image, detection_hint, dilation,
                 center = utils.center_of_bbox(bbox)
                 points.append(center)
 
-                # small point is background, big point is foreground
                 if use_small_negative and bbox[2] - bbox[0] < 10:
                     plabs.append(0)
                 else:
                     plabs.append(1)
 
             detected_masks = sam_obj.predict(image, points, plabs, None, threshold)
-            total_masks += detected_masks
+            if detected_masks:
+                total_masks.append(utils.combine_masks2(detected_masks))
 
         else:
             for i in range(len(segs)):
@@ -1102,10 +1174,10 @@ def make_sam_mask_segmented(sam, segs, image, detection_hint, dilation,
 
                 detected_masks = sam_obj.predict(image, points, plabs, dilated_bbox, threshold)
 
-                total_masks += detected_masks
+                if detected_masks:
+                    total_masks.append(utils.combine_masks2(detected_masks))
 
-        # merge every collected masks
-        mask = utils.combine_masks2(total_masks)
+        mask = utils.combine_masks2([m.numpy() for m in total_masks])
 
     finally:
         sam_obj.release_device()
@@ -1118,16 +1190,15 @@ def make_sam_mask_segmented(sam, segs, image, detection_hint, dilation,
         mask = torch.from_numpy(mask)
         mask = mask.to(device=mask_working_device)
     else:
-        # Extracting batch, height and width
         height, width, _ = image.shape
         mask = torch.zeros(
             (height, width), dtype=torch.float32, device=mask_working_device
-        )  # empty mask
+        )
 
-    stacked_masks = convert_and_stack_masks(total_masks)
-
-    return (mask, merge_and_stack_masks(stacked_masks, group_size=3))
-    # return every_three_pick_last(stacked_masks)
+    batch_masks = None
+    if total_masks:
+        batch_masks = torch.stack(total_masks).unsqueeze(1).ne(0).float()
+    return mask, batch_masks
 
 
 def segs_bitwise_and_mask(segs, mask):
@@ -1236,7 +1307,6 @@ class ONNXDetector:
 
             labels, scores, boxes = onnx.onnx_inference(image, self.onnx_model)
 
-            # collect feasible item
             result = []
 
             for i in range(len(labels)):
@@ -1244,20 +1314,16 @@ class ONNXDetector:
                     item_bbox = boxes[i]
                     x1, y1, x2, y2 = item_bbox
 
-                    if x2 - x1 > drop_size and y2 - y1 > drop_size:  # minimum dimension must be (2,2) to avoid squeeze issue
+                    if x2 - x1 > drop_size and y2 - y1 > drop_size:
                         crop_region = utils.make_crop_region(w, h, item_bbox, crop_factor)
 
                         if detailer_hook is not None:
-                            crop_region = item_bbox.post_crop_region(w, h, item_bbox, crop_region)
+                            crop_region = detailer_hook.post_crop_region(w, h, item_bbox, crop_region)
 
-                        crop_x1, crop_y1, crop_x2, crop_y2, = crop_region
+                        mask = np.zeros((h, w), dtype=np.float32)
+                        mask[y1:y2, x1:x2] = 1
+                        cropped_mask = utils.dilate_mask(utils.crop_ndarray2(mask, crop_region), dilation)
 
-                        # prepare cropped mask
-                        cropped_mask = np.zeros((crop_y2 - crop_y1, crop_x2 - crop_x1))
-                        cropped_mask[y1 - crop_y1:y2 - crop_y1, x1 - crop_x1:x2 - crop_x1] = 1
-                        cropped_mask = utils.dilate_mask(cropped_mask, dilation)
-
-                        # make items. just convert the integer label to a string
                         item = SEG(None, cropped_mask, scores[i], crop_region, item_bbox, str(labels[i]), None)
                         result.append(item)
 
@@ -1270,6 +1336,7 @@ class ONNXDetector:
             return segs
         except Exception as e:
             logging.error(f"ONNXDetector: unable to execute.\n{e}")
+            raise
 
     def detect_combined(self, image, threshold, dilation):
         return segs_to_combined_mask(self.detect(image, threshold, dilation, 1))
@@ -1300,7 +1367,7 @@ def mask_to_segs(mask, combined, crop_factor, bbox_fill, drop_size=1, label='A',
         return ([],)
 
     if isinstance(mask, np.ndarray):
-        pass  # `mask` is already a NumPy array
+        pass
     else:
         try:
             mask = mask.numpy()
@@ -1326,8 +1393,8 @@ def mask_to_segs(mask, combined, crop_factor, bbox_fill, drop_size=1, label='A',
                 bbox = (
                     np.min(indices[1]),
                     np.min(indices[0]),
-                    np.max(indices[1]),
-                    np.max(indices[0]),
+                    np.max(indices[1]) + 1,
+                    np.max(indices[0]) + 1,
                 )
                 crop_region = utils.make_crop_region(
                     mask_i.shape[1], mask_i.shape[0], bbox, crop_factor
@@ -1343,14 +1410,14 @@ def mask_to_segs(mask, combined, crop_factor, bbox_fill, drop_size=1, label='A',
                     if bbox_fill:
                         bx1, by1, bx2, by2 = bbox
                         cropped_mask = cropped_mask.copy()
-                        cropped_mask[by1:by2, bx1:bx2] = 1.0
+                        cropped_mask[by1 - y1:by2 - y1, bx1 - x1:bx2 - x1] = 1.0
 
                     if cropped_mask is not None:
                         item = SEG(None, cropped_mask, 1.0, crop_region, bbox, label, None)
                         result.append(item)
 
         else:
-            mask_i_uint8 = (mask_i * 255.0).astype(np.uint8)
+            mask_i_uint8 = (np.clip(mask_i, 0, 1) * 255.0).astype(np.uint8)
             contours, ctree = cv2.findContours(mask_i_uint8, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
             for j, contour in enumerate(contours):
                 hierarchy = ctree[0][j]
@@ -1400,10 +1467,7 @@ def mask_to_segs(mask, combined, crop_factor, bbox_fill, drop_size=1, label='A',
         logging.info("[mask_to_segs] Empty mask.")
 
     logging.info(f"# of Detected SEGS: {len(result)}")
-    # for r in result:
-    #     print(f"\tbbox={r.bbox}, crop={r.crop_region}, label={r.label}")
 
-    # shape: (b,h,w) -> (h,w)
     return (mask.shape[1], mask.shape[2]), result
 
 
@@ -1486,7 +1550,9 @@ def segs_to_combined_mask(segs):
     mask = np.zeros((h, w), dtype=np.uint8)
 
     for seg in segs[1]:
-        cropped_mask = seg.cropped_mask
+        cropped_mask = seg.cropped_mask.cpu().numpy() if isinstance(seg.cropped_mask, torch.Tensor) else seg.cropped_mask
+        if cropped_mask.ndim == 3:
+            cropped_mask = cropped_mask.max(axis=0)
         crop_region = seg.crop_region
         mask[crop_region[1]:crop_region[3], crop_region[0]:crop_region[2]] |= (cropped_mask * 255).astype(np.uint8)
 
@@ -1523,6 +1589,62 @@ def segs_to_masklist(segs):
         masks = [empty_mask]
 
     return masks
+
+
+def segs_to_bounding_boxes(segs):
+    """The boxes of the SEGS as a BOUNDING_BOX of ComfyUI: a list of boxes for each frame.
+
+    A SEG with a mask for each frame of a video holds one box around all of them. There the box of a frame is where the mask of that frame lies."""
+    frames = [[]]
+    for seg in segs[1]:
+        masks = seg.cropped_mask.cpu().numpy() if isinstance(seg.cropped_mask, torch.Tensor) else seg.cropped_mask
+        if masks.ndim == 3 and len(masks) > 1:
+            left, top = seg.crop_region[:2]
+            boxes = []
+            for mask in masks:
+                ys, xs = np.nonzero(mask > 0.5)
+                boxes.append((left + xs.min(), top + ys.min(), left + xs.max() + 1, top + ys.max() + 1) if len(xs) else None)
+        else:
+            boxes = [seg.bbox]
+
+        frames.extend([] for _ in range(len(boxes) - len(frames)))
+        for frame, box in zip(frames, boxes):
+            if box is not None:
+                x1, y1, x2, y2 = (float(value) for value in box)
+                frame.append({"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1, "label": seg.label, "score": np.asarray(seg.confidence).item()})
+
+    return frames
+
+
+def bounding_boxes_to_segs(bboxes, image, crop_factor):
+    """A BOUNDING_BOX of ComfyUI as the SEGS a bbox detector gives for the image: the mask of a SEG is its box.
+
+    ComfyUI's nodes give a single box, a list of boxes, or a list of boxes for each frame."""
+    if isinstance(bboxes, dict):
+        bboxes = [bboxes]
+    elif bboxes and not isinstance(bboxes[0], dict):
+        if len(bboxes) > 1:
+            raise Exception("[Impact Pack] ERROR: Bounding Boxes to SEGS does not allow the boxes of more than one frame.")
+        bboxes = bboxes[0]
+
+    if len(image) > 1:
+        raise Exception("[Impact Pack] ERROR: Bounding Boxes to SEGS does not allow image batches.")
+
+    h, w = image.shape[1:3]
+    items = []
+    for box in bboxes:
+        x1, y1 = max(0.0, float(box["x"])), max(0.0, float(box["y"]))
+        x2, y2 = min(float(w), float(box["x"] + box["width"])), min(float(h), float(box["y"] + box["height"]))
+        if x2 - x1 <= 1 or y2 - y1 <= 1:
+            continue
+
+        mask = np.zeros((h, w), dtype=np.float32)
+        mask[int(y1):int(y2) + 1, int(x1):int(x2) + 1] = 1.0
+        crop_region = utils.make_crop_region(w, h, (x1, y1, x2, y2), crop_factor)
+        items.append(SEG(utils.crop_image(image, crop_region), utils.crop_ndarray2(mask, crop_region), box.get("score", 1.0),
+                         crop_region, (x1, y1, x2, y2), str(box.get("label") or ""), None))
+
+    return (h, w), items
 
 
 def vae_decode(vae, samples, use_tile, hook, tile_size=512, overlap=64):
@@ -1611,7 +1733,6 @@ def latent_upscale_on_pixel_space_with_model_shape2(samples, scale_method, upsca
 
     w = pixels.shape[2]
 
-    # upscale by model upscaler
     current_w = w
     while current_w < new_w:
         model_upscaler = nodes.NODE_CLASS_MAPPINGS['ImageUpscaleWithModel']()
@@ -1625,7 +1746,6 @@ def latent_upscale_on_pixel_space_with_model_shape2(samples, scale_method, upsca
             logging.info("[latent_upscale_on_pixel_space_with_model] x1 upscale model selected")
             break
 
-    # downscale to target scale
     pixels = nodes.ImageScale().upscale(pixels, scale_method, int(new_w), int(new_h), False)[0]
 
     old_pixels = pixels
@@ -1652,7 +1772,6 @@ def latent_upscale_on_pixel_space_with_model2(samples, scale_method, upscale_mod
     new_w = w * scale_factor
     new_h = h * scale_factor
 
-    # upscale by model upscaler
     current_w = w
     while current_w < new_w:
         model_upscaler = nodes.NODE_CLASS_MAPPINGS['ImageUpscaleWithModel']()
@@ -1666,7 +1785,6 @@ def latent_upscale_on_pixel_space_with_model2(samples, scale_method, upscale_mod
             logging.info("[latent_upscale_on_pixel_space_with_model] x1 upscale model selected")
             break
 
-    # downscale to target scale
     pixels = nodes.ImageScale().upscale(pixels, scale_method, int(new_w), int(new_h), False)[0]
 
     old_pixels = pixels
@@ -1704,7 +1822,6 @@ class TwoSamplersForMaskUpscaler:
 
         self.prepare_hook(step_info)
 
-        # upscale latent
         if self.upscale_model is None:
             upscaled_latent = latent_upscale_on_pixel_space(samples, scale_method, upscale_factor, vae,
                                                             use_tile=self.use_tiled_vae,
@@ -1734,7 +1851,6 @@ class TwoSamplersForMaskUpscaler:
 
         self.prepare_hook(step_info)
 
-        # upscale latent
         if self.upscale_model is None:
             upscaled_latent = latent_upscale_on_pixel_space_shape(samples, scale_method, w, h, vae,
                                                                   use_tile=self.use_tiled_vae,
@@ -1754,9 +1870,7 @@ class TwoSamplersForMaskUpscaler:
     def is_full_sample_time(self, step_info, sample_schedule):
         cur_step, total_step = step_info
 
-        # make start from 1 instead of zero
         cur_step += 1
-        total_step += 1
 
         if sample_schedule == "none":
             return False
@@ -1777,13 +1891,13 @@ class TwoSamplersForMaskUpscaler:
             return cur_step >= total_step - 1
 
         elif sample_schedule == "interleave1+last1":
-            return cur_step % 2 == 0 or cur_step >= total_step - 1
+            return cur_step % 2 == 0 or cur_step == total_step
 
         elif sample_schedule == "interleave2+last1":
-            return cur_step % 2 == 0 or cur_step >= total_step - 1
+            return cur_step % 3 == 0 or cur_step == total_step
 
         elif sample_schedule == "interleave3+last1":
-            return cur_step % 2 == 0 or cur_step >= total_step - 1
+            return cur_step % 4 == 0 or cur_step == total_step
 
     def do_samples(self, step_info, base_sampler, mask_sampler, sample_schedule, mask, upscaled_latent):
         mask = utils.make_2d_mask(mask)
@@ -1797,22 +1911,18 @@ class TwoSamplersForMaskUpscaler:
 
         else:
             logging.info(f"step_info={step_info} / non-full time")
-            # upscale mask
             if mask.ndim == 2:
-                mask = mask[None, :, :, None]
+                mask = mask[None, None]
             upscaled_mask = F.interpolate(mask, size=(upscaled_latent['samples'].shape[2], upscaled_latent['samples'].shape[3]), mode='bilinear', align_corners=True)
             upscaled_mask = upscaled_mask[:, :, :upscaled_latent['samples'].shape[2], :upscaled_latent['samples'].shape[3]]
 
-            # base sampler
             upscaled_inv_mask = torch.where(upscaled_mask != 1.0, torch.tensor(1.0), torch.tensor(0.0))
             upscaled_latent['noise_mask'] = upscaled_inv_mask
             upscaled_latent = base_sampler.sample(upscaled_latent, self.hook_base)
 
-            # mask sampler
             upscaled_latent['noise_mask'] = upscaled_mask
             upscaled_latent = mask_sampler.sample(upscaled_latent, self.hook_mask)
 
-            # remove mask
             del upscaled_latent['noise_mask']
             return upscaled_latent
 
@@ -1841,7 +1951,6 @@ class PixelKSampleUpscaler:
                 if 'TilePreprocessor' not in nodes.NODE_CLASS_MAPPINGS:
                     raise RuntimeError("'TilePreprocessor' node (from comfyui_controlnet_aux) isn't installed.")
                 preprocessor = nodes.NODE_CLASS_MAPPINGS['TilePreprocessor']()
-                # might add capacity to set pyrUp_iters later, not needed for now though
                 preprocessed = preprocessor.execute(images, pyrUp_iters=3, resolution=min(image_w, image_h))[0]
                 positive, negative = nodes.ControlNetApplyAdvanced().apply_controlnet(positive=positive,
                                                                                       negative=negative,
@@ -1937,7 +2046,6 @@ class IPAdapterWrapper:
         self.neg_image = neg_image
         self.combine_embeds = combine_embeds
 
-    # name 'apply_ipadapter' isn't allowed
     def doit_ipadapter(self, model):
         cnet_image_list = [self.image]
         prev_cnet_images = []
@@ -2010,7 +2118,7 @@ class ControlNetWrapper:
                 positive, negative, _ = acn.apply_controlnet(positive=positive, negative=negative, control_net=self.control_net, image=cnet_image,
                                                              strength=self.strength, start_percent=0.0, end_percent=1.0)
             else:
-                utils.try_install_custom_node('https://github.com/BlenderNeko/ComfyUI_TiledKSampler',
+                utils.try_install_custom_node('https://github.com/Kosinkadink/ComfyUI-Advanced-ControlNet',
                                               "To use 'ControlNetWrapper' for AnimateDiff, 'ComfyUI-Advanced-ControlNet' extension is required.")
                 raise Exception("'ACN_AdvancedControlNetApply' node isn't installed.")
         else:
@@ -2025,9 +2133,35 @@ class ControlNetWrapper:
             return model, []
 
 
+def keep_control_inside_mask(control, crop_mask):
+    get_control, control_merge = control.get_control, control.control_merge
+    latent_size = []
+
+    def placed(x):
+        if x.ndim >= 4:
+            m = torch.nn.functional.interpolate(crop_mask[None].to(x), size=x.shape[-2:], mode="bilinear")
+            return m.reshape(1, 1, *[1] * (x.ndim - 4), *x.shape[-2:])
+        # a transformer model gets one output for each patch of the latent, row by row
+        for patch in (2, 1, 4):
+            rows, columns = math.ceil(latent_size[0] / patch), math.ceil(latent_size[1] / patch)
+            if rows * columns == x.shape[1]:
+                return torch.nn.functional.interpolate(crop_mask[None].to(x), size=(rows, columns), mode="bilinear").reshape(1, -1, 1)
+        raise ValueError(f"[Impact Pack] attn_mask cannot be placed on the output of this ControlNet: {tuple(x.shape)} for a latent of {tuple(latent_size)}")
+
+    def get_control_of_latent(x_noisy, *args, **kwargs):
+        latent_size[:] = x_noisy.shape[-2:]
+        return get_control(x_noisy, *args, **kwargs)
+
+    def masked_merge(outputs, control_prev, output_dtype):
+        outputs = {key: [None if x is None else x * placed(x) for x in values] for key, values in outputs.items()}
+        return control_merge(outputs, control_prev, output_dtype)
+
+    control.get_control, control.control_merge = get_control_of_latent, masked_merge
+
+
 class ControlNetAdvancedWrapper:
     def __init__(self, control_net, strength, start_percent, end_percent, preprocessor, prev_control_net=None,
-                 original_size=None, crop_region=None, control_image=None, vae=None):
+                 original_size=None, crop_region=None, control_image=None, vae=None, attn_mask=None):
         self.control_net = control_net
         self.strength = strength
         self.preprocessor = preprocessor
@@ -2035,6 +2169,13 @@ class ControlNetAdvancedWrapper:
         self.start_percent = start_percent
         self.end_percent = end_percent
         self.vae = vae
+
+        if attn_mask is None:
+            self.attn_mask = None
+        else:
+            attn_mask = torch.nn.functional.interpolate(utils.make_3d_mask(attn_mask).unsqueeze(1).float(), size=tuple(original_size), mode="bilinear")
+            x1, y1, x2, y2 = crop_region
+            self.attn_mask = attn_mask[:, 0, y1:y2, x1:x2]
 
         if original_size is not None and crop_region is not None and control_image is not None:
             self.control_image = utils.tensor_resize(control_image, original_size[1], original_size[0])
@@ -2065,13 +2206,16 @@ class ControlNetAdvancedWrapper:
         cnet_image_list.extend(prev_cnet_images)
         cnet_image_list.append(cnet_image)
 
+        earlier = {id(c[1].get('control')) for c in positive + negative}
+
         if use_acn:
             if "ACN_AdvancedControlNetApply" in nodes.NODE_CLASS_MAPPINGS:
                 acn = nodes.NODE_CLASS_MAPPINGS['ACN_AdvancedControlNetApply']()
                 positive, negative, _ = acn.apply_controlnet(positive=positive, negative=negative, control_net=self.control_net, image=cnet_image,
-                                                             strength=self.strength, start_percent=self.start_percent, end_percent=self.end_percent)
+                                                             strength=self.strength, start_percent=self.start_percent, end_percent=self.end_percent,
+                                                             mask_optional=self.attn_mask)
             else:
-                utils.try_install_custom_node('https://github.com/BlenderNeko/ComfyUI_TiledKSampler',
+                utils.try_install_custom_node('https://github.com/Kosinkadink/ComfyUI-Advanced-ControlNet',
                                               "To use 'ControlNetAdvancedWrapper' for AnimateDiff, 'ComfyUI-Advanced-ControlNet' extension is required.")
                 raise Exception("'ACN_AdvancedControlNetApply' node isn't installed.")
         else:
@@ -2087,10 +2231,14 @@ class ControlNetAdvancedWrapper:
             else:
                 positive, negative = nodes.ControlNetApplyAdvanced().apply_controlnet(positive, negative, self.control_net, cnet_image, self.strength, self.start_percent, self.end_percent)
 
+            if self.attn_mask is not None:
+                for control in {id(c[1]['control']): c[1]['control'] for c in positive + negative if 'control' in c[1]}.values():
+                    if id(control) not in earlier:
+                        keep_control_inside_mask(control, self.attn_mask[:1])
+
         return positive, negative, cnet_image_list
 
 
-# REQUIREMENTS: BlenderNeko/ComfyUI_TiledKSampler
 class TiledKSamplerWrapper:
     params = None
 
@@ -2099,13 +2247,6 @@ class TiledKSamplerWrapper:
         self.params = model, seed, steps, cfg, sampler_name, scheduler, positive, negative, denoise, tile_width, tile_height, tiling_strategy
 
     def sample(self, latent_image, hook=None):
-        if "BNK_TiledKSampler" in nodes.NODE_CLASS_MAPPINGS:
-            TiledKSampler = nodes.NODE_CLASS_MAPPINGS['BNK_TiledKSampler']
-        else:
-            utils.try_install_custom_node('https://github.com/BlenderNeko/ComfyUI_TiledKSampler',
-                                          "To use 'TiledKSamplerProvider', 'Tiled sampling for ComfyUI' extension is required.")
-            raise Exception("'BNK_TiledKSampler' node isn't installed.")
-
         model, seed, steps, cfg, sampler_name, scheduler, positive, negative, denoise, tile_width, tile_height, tiling_strategy = self.params
 
         if hook is not None:
@@ -2113,8 +2254,8 @@ class TiledKSamplerWrapper:
                 hook.pre_ksample(model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image,
                                  denoise)
 
-        return TiledKSampler().sample(model, seed, tile_width, tile_height, tiling_strategy, steps, cfg, sampler_name,
-                                      scheduler, positive, negative, latent_image, denoise)[0]
+        return tiled_sampler.sample(model, seed, tile_width, tile_height, tiling_strategy, steps, cfg, sampler_name,
+                                    scheduler, positive, negative, latent_image, denoise)[0]
 
 
 class PixelTiledKSampleUpscaler:
@@ -2134,13 +2275,6 @@ class PixelTiledKSampleUpscaler:
         self.overlap = overlap
 
     def tiled_ksample(self, latent, images):
-        if "BNK_TiledKSampler" in nodes.NODE_CLASS_MAPPINGS:
-            TiledKSampler = nodes.NODE_CLASS_MAPPINGS['BNK_TiledKSampler']
-        else:
-            utils.try_install_custom_node('https://github.com/BlenderNeko/ComfyUI_TiledKSampler',
-                                          "To use 'PixelTiledKSampleUpscalerProvider', 'Tiled sampling for ComfyUI' extension is required.")
-            raise RuntimeError("'BNK_TiledKSampler' node isn't installed.")
-
         scale_method, model, vae, seed, steps, cfg, sampler_name, scheduler, positive, negative, denoise = self.params
         tile_width, tile_height, tiling_strategy = self.tile_params
 
@@ -2152,7 +2286,6 @@ class PixelTiledKSampleUpscaler:
                 if 'TilePreprocessor' not in nodes.NODE_CLASS_MAPPINGS:
                     raise RuntimeError("'TilePreprocessor' node (from comfyui_controlnet_aux) isn't installed.")
                 preprocessor = nodes.NODE_CLASS_MAPPINGS['TilePreprocessor']()
-                # might add capacity to set pyrUp_iters later, not needed for now though
                 preprocessed = preprocessor.execute(images, pyrUp_iters=3, resolution=min(image_w, image_h))[0]
 
                 positive, negative = nodes.ControlNetApplyAdvanced().apply_controlnet(positive=positive,
@@ -2163,8 +2296,8 @@ class PixelTiledKSampleUpscaler:
                                                                                       start_percent=0, end_percent=1.0,
                                                                                       vae=self.vae)
 
-        return TiledKSampler().sample(model, seed, tile_width, tile_height, tiling_strategy, steps, cfg, sampler_name,
-                                      scheduler, positive, negative, latent, denoise)[0]
+        return tiled_sampler.sample(model, seed, tile_width, tile_height, tiling_strategy, steps, cfg, sampler_name,
+                                    scheduler, positive, negative, latent, denoise)[0]
 
     def upscale(self, step_info, samples, upscale_factor, save_temp_prefix=None):
         scale_method, model, vae, seed, steps, cfg, sampler_name, scheduler, positive, negative, denoise = self.params
@@ -2213,7 +2346,6 @@ class PixelTiledKSampleUpscaler:
         return refined_latent
 
 
-# REQUIREMENTS: biegert/ComfyUI-CLIPSeg
 class BBoxDetectorBasedOnCLIPSeg:
     prompt = None
     blur = None
@@ -2243,7 +2375,7 @@ class BBoxDetectorBasedOnCLIPSeg:
         if "CLIPSeg" in nodes.NODE_CLASS_MAPPINGS:
             CLIPSeg = nodes.NODE_CLASS_MAPPINGS['CLIPSeg']
         else:
-            utils.try_install_custom_node('https://github.com/biegert/ComfyUI-CLIPSeg/raw/main/custom_nodes/clipseg.py',
+            utils.try_install_custom_node('https://raw.githubusercontent.com/time-river/ComfyUI-CLIPSeg/main/custom_nodes/clipseg.py',
                                           "To use 'CLIPSegDetectorProvider', 'CLIPSeg' extension is required.")
             raise Exception("'CLIPSeg' node isn't installed.")
 
@@ -2278,7 +2410,7 @@ def update_node_status(node, text, progress=None):
     }, PromptServer.instance.client_id)
 
 
-def random_mask_raw(mask, bbox, factor):
+def random_mask_raw(mask, bbox, factor, seed):
     x1, y1, x2, y2 = bbox
     w = x2 - x1
     h = y2 - y1
@@ -2293,9 +2425,10 @@ def random_mask_raw(mask, bbox, factor):
                     mask[x, y] = 1
 
     def draw_irregular_line(start, end, pivot, is_vertical):
+        rng_of_this_line = np.random.default_rng((seed, start, pivot, int(is_vertical)))
         i = start
         while i < end:
-            base_radius = np.random.randint(5, factor)
+            base_radius = rng_of_this_line.integers(5, factor)
             radius = int(base_radius)
 
             if is_vertical:
@@ -2324,9 +2457,9 @@ def random_mask_raw(mask, bbox, factor):
     mask[y1 + factor:y2 - factor, x1 + factor:x2 - factor] = 1.0
 
 
-def random_mask(mask, bbox, factor, size=128):
+def random_mask(mask, bbox, factor, size=128, seed=0):
     small_mask = np.zeros((size, size)).astype(np.float32)
-    random_mask_raw(small_mask, (0, 0, size, size), factor)
+    random_mask_raw(small_mask, (0, 0, size, size), factor, seed)
 
     x1, y1, x2, y2 = bbox
     small_mask = torch.tensor(small_mask).unsqueeze(0).unsqueeze(0)
@@ -2349,6 +2482,28 @@ def crop_condition_mask(mask, image, crop_region):
     return utils.crop_ndarray3(mask, mask_region)
 
 
+def crop_control_hint(hint, image, crop_region):
+    # floor and ceil keep at least one pixel, so the 1x1 default mask of an inpaint ControlNet stays as it is
+    sy, sx = hint.shape[-2] / image.shape[1], hint.shape[-1] / image.shape[2]
+    x1, y1, x2, y2 = crop_region
+    return hint[..., math.floor(y1 * sy):math.ceil(y2 * sy), math.floor(x1 * sx):math.ceil(x2 * sx)]
+
+
+def crop_condition_control(control, image, crop_region, cropped):
+    # positive and negative share ControlNet objects; keeping them shared lets the sampler batch cond and uncond
+    if control not in cropped:
+        c = control.copy()
+        # the hint of ComfyUI's ControlNet and T2I-Adapter is a picture of the sampled area; Advanced-ControlNet's
+        # Reference keeps a latent of another picture there, and its ControlNet++ and SparseCtrl a wrapper
+        if isinstance(control, (comfy.controlnet.ControlNet, comfy.controlnet.T2IAdapter)) and isinstance(control.cond_hint_original, torch.Tensor):
+            c.cond_hint_original = crop_control_hint(control.cond_hint_original, image, crop_region)
+            c.extra_concat_orig = [crop_control_hint(x, image, crop_region) for x in control.extra_concat_orig]
+        if control.previous_controlnet is not None:
+            c.set_previous_controlnet(crop_condition_control(control.previous_controlnet, image, crop_region, cropped))
+        cropped[control] = c
+    return cropped[control]
+
+
 class SafeToGPU:
     def __init__(self, size):
         self.size = size
@@ -2357,7 +2512,7 @@ class SafeToGPU:
         if utils.is_same_device(device, 'cpu'):
             obj.to(device)
         else:
-            if utils.is_same_device(obj.device, 'cpu'):  # cpu to gpu
+            if utils.is_same_device(obj.device, 'cpu'):
                 model_management.free_memory(self.size * 1.3, device)
                 if model_management.get_free_memory(device) > self.size * 1.3:
                     try:
@@ -2371,47 +2526,3 @@ class SafeToGPU:
 class SafeToGPU_stub():
     def to_device(self, obj, device):
         pass
-
-
-from comfy.cli_args import args, LatentPreviewMethod
-import folder_paths
-from latent_preview import TAESD, TAESDPreviewerImpl, Latent2RGBPreviewer
-
-try:
-    import comfy.latent_formats as latent_formats
-
-
-    def get_previewer(device, latent_format=latent_formats.SD15(), force=False, method=None):
-        previewer = None
-
-        if method is None:
-            method = args.preview_method
-
-        if method != LatentPreviewMethod.NoPreviews or force:
-            # TODO previewer methods
-            taesd_decoder_path = None
-
-            if hasattr(latent_format, "taesd_decoder_path"):
-                taesd_decoder_path = folder_paths.get_full_path("vae_approx", latent_format.taesd_decoder_name)
-
-            if method == LatentPreviewMethod.Auto:
-                method = LatentPreviewMethod.Latent2RGB
-                if taesd_decoder_path:
-                    method = LatentPreviewMethod.TAESD
-
-            if method == LatentPreviewMethod.TAESD:
-                if taesd_decoder_path:
-                    taesd = TAESD(None, taesd_decoder_path, latent_channels=latent_format.latent_channels).to(device)
-                    previewer = TAESDPreviewerImpl(taesd)
-                else:
-                    logging.warning("[Impact Pack] TAESD previews enabled, but could not find models/vae_approx/{}".format(
-                        latent_format.taesd_decoder_name))
-
-            if previewer is None:
-                previewer = Latent2RGBPreviewer(latent_format.latent_rgb_factors)
-        return previewer
-
-except Exception:
-    logging.error("#########################################################################")
-    logging.error("[ERROR] ComfyUI-Impact-Pack: Please update ComfyUI to the latest version.")
-    logging.error("#########################################################################")

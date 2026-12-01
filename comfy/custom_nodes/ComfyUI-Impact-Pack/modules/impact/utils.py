@@ -23,11 +23,10 @@ class TensorBatchBuilder:
 
 
 def tensor_convert_rgba(image, prefer_copy=True):
-    """Assumes NHWC format tensor with 1, 3 or 4 channels."""
     _tensor_check_image(image)
     n_channel = image.shape[-1]
     if n_channel == 4:
-        return image
+        return image.clone() if prefer_copy else image
 
     if n_channel == 3:
         alpha = torch.ones((*image.shape[:-1], 1))
@@ -40,12 +39,10 @@ def tensor_convert_rgba(image, prefer_copy=True):
             image = image.expand(1, -1, -1, 3)
         return image
 
-    # NOTE: Similar error message as in PIL, for easier googling :P
     raise ValueError(f"illegal conversion (channels: {n_channel} -> 4)")
 
 
 def tensor_convert_rgb(image, prefer_copy=True):
-    """Assumes NHWC format tensor with 1, 3 or 4 channels."""
     _tensor_check_image(image)
     n_channel = image.shape[-1]
     if n_channel == 3:
@@ -54,7 +51,7 @@ def tensor_convert_rgb(image, prefer_copy=True):
     if n_channel == 4:
         image = image[..., :3]
         if prefer_copy:
-            image = image.copy()
+            image = image.clone() if torch.is_tensor(image) else image.copy()
         return image
 
     if n_channel == 1:
@@ -64,14 +61,13 @@ def tensor_convert_rgb(image, prefer_copy=True):
             image = image.expand(1, -1, -1, 3)
         return image
 
-    # NOTE: Same error message as in PIL, for easier googling :P
     raise ValueError(f"illegal conversion (channels: {n_channel} -> 3)")
 
 
 def resize_with_padding(image, target_w: int, target_h: int):
     _tensor_check_image(image)
     b, h, w, c = image.shape
-    image = image.permute(0, 3, 1, 2)  # B, C, H, W
+    image = image.permute(0, 3, 1, 2)
 
     scale = min(target_w / w, target_h / h)
     new_w, new_h = int(w * scale), int(h * scale)
@@ -85,7 +81,7 @@ def resize_with_padding(image, target_w: int, target_h: int):
 
     image = F.pad(image, (pad_left, pad_right, pad_top, pad_bottom), mode='constant', value=0)
 
-    image = image.permute(0, 2, 3, 1)  # B, H, W, C
+    image = image.permute(0, 2, 3, 1)
     return image, (pad_top, pad_bottom, pad_left, pad_right)
 
 
@@ -95,19 +91,12 @@ def remove_padding(image, padding):
 
 
 def adjust_bbox_after_resize(bbox, original_size, target_size, padding):
-    """
-    bbox: (x1, y1, x2, y2) in original image
-    original_size: (original_h, original_w)
-    target_size: (target_h, target_w)
-    padding: (pad_top, pad_bottom, pad_left, pad_right)
-    """
     orig_h, orig_w = original_size
     target_h, target_w = target_size
     pad_top, pad_bottom, pad_left, pad_right = padding
 
     scale = min(target_w / orig_w, target_h / orig_h)
 
-    # Apply scale
     x1 = int(bbox[0] * scale + pad_left)
     y1 = int(bbox[1] * scale + pad_top)
     x2 = int(bbox[2] * scale + pad_left)
@@ -124,7 +113,6 @@ def general_tensor_resize(image, w: int, h: int):
     return image
 
 
-# TODO: Sadly, we need LANCZOS
 LANCZOS = (Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS)
 def tensor_resize(image, w: int, h: int):
     _tensor_check_image(image)
@@ -144,7 +132,6 @@ def tensor_resize(image, w: int, h: int):
 
 
 def tensor_get_size(image):
-    """Mimicking `PIL.Image.size`"""
     _tensor_check_image(image)
     _, h, w, _ = image.shape
     return (w, h)
@@ -225,10 +212,6 @@ def tensor2numpy(image):
 
 
 def tensor_paste(image1, image2, left_top, mask):
-    """
-    Pastes image2 onto image1 at position left_top using mask.
-    Supports both RGB and RGBA images.
-    """
     _tensor_check_image(image1)
     _tensor_check_image(image2)
     _tensor_check_mask(mask)
@@ -240,50 +223,39 @@ def tensor_paste(image1, image2, left_top, mask):
     _, h1, w1, c1 = image1.shape
     _, h2, w2, c2 = image2.shape
 
-    # Calculate image patch size
     w = min(w1, x + w2) - x
     h = min(h1, y + h2) - y
 
-    # If the patch is out of bound, nothing to do!
     if w <= 0 or h <= 0:
         return
 
     mask = mask[:, :h, :w, :]
 
-    # Get the region to be modified
     region1 = image1[:, y:y+h, x:x+w, :]
     region2 = image2[:, :h, :w, :]
 
-    # Handle RGB and RGBA cases
     if c1 == 3 and c2 == 3:
-        # Both RGB - simple case
         image1[:, y:y+h, x:x+w, :] = (1 - mask) * region1 + mask * region2
 
     elif c1 == 4 and c2 == 4:
-        # Both RGBA - need to handle alpha channel separately
-        # RGB channels
         image1[:, y:y+h, x:x+w, :3] = (
             (1 - mask) * region1[:, :, :, :3] +
             mask * region2[:, :, :, :3]
         )
 
-        # Alpha channel - use "over" composition
         a1 = region1[:, :, :, 3:4]
         a2 = region2[:, :, :, 3:4] * mask
         new_alpha = a1 + a2 * (1 - a1)
         image1[:, y:y+h, x:x+w, 3:4] = new_alpha
 
     elif c1 == 4 and c2 == 3:
-        # Target is RGBA, source is RGB - assume source is fully opaque
         image1[:, y:y+h, x:x+w, :3] = (
             (1 - mask) * region1[:, :, :, :3] +
             mask * region2
         )
-        # Alpha channel - reduce alpha where mask is applied
         image1[:, y:y+h, x:x+w, 3:4] = region1[:, :, :, 3:4] * (1 - mask) + mask
 
     elif c1 == 3 and c2 == 4:
-        # Target is RGB, source is RGBA - apply source alpha to mask
         effective_mask = mask * region2[:, :, :, 3:4]
         image1[:, y:y+h, x:x+w, :] = (
             (1 - effective_mask) * region1 +
@@ -311,7 +283,6 @@ def combine_masks(masks):
             if combined_cv2_mask.shape == cv2_mask.shape:
                 combined_cv2_mask = cv2.bitwise_or(combined_cv2_mask, cv2_mask)
             else:
-                # do nothing - incompatible mask
                 pass
 
         mask = torch.from_numpy(combined_cv2_mask)
@@ -331,16 +302,28 @@ def combine_masks2(masks):
             if combined_cv2_mask.shape == cv2_mask.shape:
                 combined_cv2_mask = cv2.bitwise_or(combined_cv2_mask, cv2_mask)
             else:
-                # do nothing - incompatible mask
                 pass
 
         mask = torch.from_numpy(combined_cv2_mask)
         return mask
 
 
+def to_same_shape(mask1, mask2):
+    if mask1.shape == mask2.shape:
+        return mask1, mask2
+
+    mask1 = mask1.reshape((-1, *mask1.shape[-2:]))
+    mask2 = mask2.reshape((-1, *mask2.shape[-2:]))
+    if mask1.shape[-2:] != mask2.shape[-2:]:
+        mask2 = resize_mask(mask2, mask1.shape[-2:])
+    if 1 in (len(mask1), len(mask2)):
+        mask1, mask2 = torch.broadcast_tensors(mask1, mask2)
+
+    return mask1, mask2
+
+
 def bitwise_and_masks(mask1, mask2):
-    mask1 = mask1.cpu()
-    mask2 = mask2.cpu()
+    mask1, mask2 = to_same_shape(mask1.cpu().float(), mask2.cpu().float())
     cv2_mask1 = np.array(mask1)
     cv2_mask2 = np.array(mask2)
 
@@ -348,7 +331,6 @@ def bitwise_and_masks(mask1, mask2):
         cv2_mask = cv2.bitwise_and(cv2_mask1, cv2_mask2)
         return torch.from_numpy(cv2_mask)
     else:
-        # do nothing - incompatible mask shape: mostly empty mask
         return mask1
 
 
@@ -421,12 +403,10 @@ import torch.nn.functional as F
 def feather_mask(mask, thickness):
     mask = mask.permute(0, 3, 1, 2)
 
-    # Gaussian kernel for blurring
     kernel_size = 2 * int(thickness) + 1
-    sigma = thickness / 3  # Adjust the sigma value as needed
+    sigma = thickness / 3
     blur_kernel = _gaussian_kernel(kernel_size, sigma).to(mask.device, mask.dtype)
 
-    # Apply blur to the mask
     blurred_mask = F.conv2d(mask, blur_kernel.unsqueeze(0).unsqueeze(0), padding=thickness)
 
     blurred_mask = blurred_mask.permute(0, 2, 3, 1)
@@ -434,13 +414,11 @@ def feather_mask(mask, thickness):
     return blurred_mask
 
 def _gaussian_kernel(kernel_size, sigma):
-    # Generate a 1D Gaussian kernel
     kernel = torch.exp(-(torch.arange(kernel_size) - kernel_size // 2)**2 / (2 * sigma**2))
     return kernel / kernel.sum()
 
 
 def tensor_gaussian_blur_mask(mask, kernel_size, sigma=10.0):
-    """Return NHWC torch.Tenser from ndim == 2 or 4 `np.ndarray` or `torch.Tensor`"""
     if isinstance(mask, np.ndarray):
         mask = torch.from_numpy(mask)
 
@@ -462,25 +440,23 @@ def tensor_gaussian_blur_mask(mask, kernel_size, sigma=10.0):
         if kernel_size % 2 == 0:
             kernel_size += 1
         if kernel_size < 3:
-            return mask  # skip feathering
+            return mask
 
     prev_device = mask.device
-    device = comfy.model_management.get_torch_device()
-    mask.to(device)
+    device = comfy.model_management.get_torch_device() if config.get_config()['gpu_gaussian_blur'] else torch.device('cpu')
+    mask = mask.to(device)
 
-    # apply gaussian blur
     mask = mask[:, None, ..., 0]
     blurred_mask = torchvision.transforms.GaussianBlur(kernel_size=kernel_size, sigma=sigma)(mask)
     blurred_mask = blurred_mask[:, 0, ..., None]
 
-    blurred_mask.to(prev_device)
+    blurred_mask = blurred_mask.to(prev_device)
 
     return blurred_mask
 
 
 def subtract_masks(mask1, mask2):
-    mask1 = mask1.cpu()
-    mask2 = mask2.cpu()
+    mask1, mask2 = to_same_shape(mask1.cpu().float(), mask2.cpu().float())
     cv2_mask1 = np.array(mask1) * 255
     cv2_mask2 = np.array(mask2) * 255
 
@@ -488,13 +464,11 @@ def subtract_masks(mask1, mask2):
         cv2_mask = cv2.subtract(cv2_mask1, cv2_mask2)
         return torch.clamp(torch.from_numpy(cv2_mask) / 255.0, min=0, max=1)
     else:
-        # do nothing - incompatible mask shape: mostly empty mask
         return mask1
 
 
 def add_masks(mask1, mask2):
-    mask1 = mask1.cpu()
-    mask2 = mask2.cpu()
+    mask1, mask2 = to_same_shape(mask1.cpu().float(), mask2.cpu().float())
     cv2_mask1 = np.array(mask1) * 255
     cv2_mask2 = np.array(mask2) * 255
 
@@ -502,7 +476,6 @@ def add_masks(mask1, mask2):
         cv2_mask = cv2.add(cv2_mask1, cv2_mask2)
         return torch.clamp(torch.from_numpy(cv2_mask) / 255.0, min=0, max=1)
     else:
-        # do nothing - incompatible mask shape: mostly empty mask
         return mask1
 
 
@@ -542,11 +515,42 @@ def make_crop_region(w, h, bbox, crop_factor, crop_min_size=None):
     new_x1 = int(kernel_x - crop_w / 2)
     new_y1 = int(kernel_y - crop_h / 2)
 
-    # make sure position in (w,h)
     new_x1, new_x2 = normalize_region(w, new_x1, crop_w)
     new_y1, new_y2 = normalize_region(h, new_y1, crop_h)
 
     return [new_x1, new_y1, new_x2, new_y2]
+
+
+def equal_margin_crop_region(w, h, bbox, crop_region):
+    x1, y1, x2, y2 = crop_region
+    bbox_w = bbox[2] - bbox[0]
+    bbox_h = bbox[3] - bbox[1]
+
+    # The image can only shorten a side of the region, so the side with the largest ratio to its bbox side still has the crop factor.
+    margin = min(bbox_w, bbox_h) * (max((x2 - x1) / bbox_w, (y2 - y1) / bbox_h) - 1)
+
+    # A side that is less than a pixel too long is kept: cutting it would only move it by the int() of normalize_region.
+    if x2 - x1 >= bbox_w + margin + 1:
+        x1, x2 = normalize_region(w, int(bbox[0] - margin / 2), bbox_w + margin)
+    if y2 - y1 >= bbox_h + margin + 1:
+        y1, y2 = normalize_region(h, int(bbox[1] - margin / 2), bbox_h + margin)
+
+    return [x1, y1, x2, y2]
+
+
+def region_to_multiple(limit, startp, endp, multiple):
+    if limit < multiple:
+        return startp, endp
+
+    size = endp - startp
+    new_size = min(-(-size // multiple), limit // multiple) * multiple
+    return normalize_region(limit, startp - (new_size - size) // 2, new_size)
+
+
+def crop_region_to_multiple(w, h, crop_region, multiple):
+    x1, x2 = region_to_multiple(w, crop_region[0], crop_region[2], multiple)
+    y1, y2 = region_to_multiple(h, crop_region[1], crop_region[3], multiple)
+    return [x1, y1, x2, y2]
 
 
 def crop_ndarray4(npimg, crop_region):
@@ -597,7 +601,7 @@ def to_latent_image(pixels, vae, vae_tiled_encode=False):
 
     start = time.time()
     if vae_tiled_encode:
-        encoded = nodes.VAEEncodeTiled().encode(vae, pixels, 512, overlap=64)[0] # using default settings
+        encoded = nodes.VAEEncodeTiled().encode(vae, pixels, 512, overlap=64)[0]
         logging.info(f"[Impact Pack] vae encoded (tiled) in {time.time() - start:.1f}s")
     else:
         encoded = nodes.VAEEncode().encode(vae, pixels)[0]
@@ -646,15 +650,6 @@ def is_same_device(a, b):
     return a_device.type == b_device.type and a_device.index == b_device.index
 
 
-def collect_non_reroute_nodes(node_map, links, res, node_id):
-    if node_map[node_id]['type'] != 'Reroute' and node_map[node_id]['type'] != 'Reroute (rgthree)':
-        res.append(node_id)
-    else:
-        for link in node_map[node_id]['outputs'][0]['links']:
-            next_node_id = str(links[link][2])
-            collect_non_reroute_nodes(node_map, links, res, next_node_id)
-
-
 from torchvision.transforms.functional import to_pil_image
 
 
@@ -677,7 +672,7 @@ def flatten_mask(all_masks):
     for mask in all_masks[1:]:
         merged_mask |= (mask * 255).to(torch.uint8)
 
-    return merged_mask
+    return merged_mask / 255.0
 
 
 def try_install_custom_node(custom_node_url, msg):
@@ -688,6 +683,19 @@ def try_install_custom_node(custom_node_url, msg):
     except Exception:
         logging.info(msg)
         logging.info("[Impact Pack] ComfyUI-Manager is outdated. The custom node installation feature is not available.")
+
+
+def apply_differential_diffusion(model):
+    from comfy_extras import nodes_differential_diffusion
+    dd = nodes_differential_diffusion.DifferentialDiffusion()
+    if hasattr(dd, 'execute'):
+        return dd.execute(model)[0]
+    if hasattr(dd, 'apply'):
+        return dd.apply(model)[0]
+    raise AttributeError(
+        "DifferentialDiffusion has neither 'execute' nor 'apply'. "
+        "Update ComfyUI (≥0.3.63 for V3) or reinstall Impact Pack."
+    )
 
 
 # author: Trung0246 --->
@@ -715,23 +723,14 @@ class NonListIterable:
 
 
 def add_folder_path_and_extensions(folder_name, full_folder_paths, extensions):
-    # Iterate over the list of full folder paths
     for full_folder_path in full_folder_paths:
-        # Use the provided function to add each model folder path
         folder_paths.add_model_folder_path(folder_name, full_folder_path)
 
-    # Now handle the extensions. If the folder name already exists, update the extensions
     if folder_name in folder_paths.folder_names_and_paths:
-        # Unpack the current paths and extensions
         current_paths, current_extensions = folder_paths.folder_names_and_paths[folder_name]
-        # Update the extensions set with the new extensions
         updated_extensions = current_extensions | extensions
-        # Reassign the updated tuple back to the dictionary
         folder_paths.folder_names_and_paths[folder_name] = (current_paths, updated_extensions)
     else:
-        # If the folder name was not present, add_model_folder_path would have added it with the last path
-        # Now we just need to update the set of extensions as it would be an empty set
-        # Also ensure that all paths are included (since add_model_folder_path adds only one path at a time)
         folder_paths.folder_names_and_paths[folder_name] = (full_folder_paths, extensions)
 # <---
 
