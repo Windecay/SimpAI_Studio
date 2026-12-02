@@ -1,0 +1,29 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "_meta": {"title": "Unlimited SVG Source"},
+    "inputs": {"image": "None"}
+  },
+  "2": {
+    "class_type": "UnlimitedSVGLoader",
+    "_meta": {"title": "Load Unlimited SVG Model"},
+    "inputs": {"model_name": "unlimited_svg.safetensors"}
+  },
+  "3": {
+    "class_type": "UnlimitedSVGImageToSVG",
+    "_meta": {"title": "Image to SVG"},
+    "inputs": {
+      "image": ["1", 0],
+      "mask": ["1", 1],
+      "clip": ["2", 0],
+      "max_length": 30000,
+      "temperature": 0.0,
+      "seed": 0
+    }
+  },
+  "4": {
+    "class_type": "SaveSVGNode",
+    "_meta": {"title": "Save SVG"},
+    "inputs": {"svg": ["3", 0], "filename_prefix": "svg/UnlimitedSVG"}
+  }
+}

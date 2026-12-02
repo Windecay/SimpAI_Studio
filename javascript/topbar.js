@@ -686,6 +686,7 @@ function clearPostGenerationResultParamsForGenerationStart(params) {
         "__post_generation_audio_output",
         "__post_generation_audio_items",
         "__post_generation_mesh_ids",
+        "__post_generation_svg_items",
     ].forEach((key) => {
         try { delete params[key]; } catch (e) {}
     });
@@ -1306,6 +1307,7 @@ function scheduleSimpleAIPresetGalleryClear(reason) {
 
 function prepareSimpleAIGenerationStartSurface(reason, state) {
     window.SimpAIStudioMeshBrowser?.close();
+    window.SimpAIStudioSvgResults?.close();
     try { window.SimpAIStudioAudioSurface?.hide?.(reason || "generation_start"); } catch (e) {}
     const reasonText = String(reason || "generation_start");
     if (simpleaiGenerationResultObserver) simpleaiGenerationResultObserver.disconnect();
@@ -9320,6 +9322,7 @@ function applySimpleAIPostGenerationResultPayload(payload) {
     topbarLastSystemParams = state;
     window.simpleaiTopbarSystemParams = state;
     window.SimpAIStudioMeshBrowser?.showResults(payload.__post_generation_mesh_ids);
+    window.SimpAIStudioSvgResults?.showResults(payload);
     window.SimpAIStudioAudioSurface?.showPostGenerationResults?.(payload);
     return state;
 }

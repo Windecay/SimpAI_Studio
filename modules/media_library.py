@@ -35,12 +35,12 @@ from modules.mesh_media import MESH_EXTENSIONS, MESH_MIME_TYPES, is_mesh_file
 
 
 DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 VIDEO_EXTENSIONS = frozenset({".mp4", ".webm", ".mov", ".mkv"})
 AUDIO_EXTENSIONS = frozenset({".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac"})
-SUPPORTED_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS | MESH_EXTENSIONS
+SUPPORTED_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS | MESH_EXTENSIONS | {".svg"}
 
 _CURSOR_VERSION = 1
 _SEARCH_MAX_CHARS = 4000
@@ -266,6 +266,8 @@ def invalidate_legacy_gallery_cache(user_did: Any = None) -> None:
 
 def _media_type_for_path(path: str) -> str:
     extension = os.path.splitext(path)[1].lower()
+    if extension == ".svg":
+        return "svg"
     if extension in MESH_EXTENSIONS:
         return "mesh"
     if extension in VIDEO_EXTENSIONS:
@@ -276,6 +278,8 @@ def _media_type_for_path(path: str) -> str:
 
 
 def _mime_for_path(path: str, media_type: str) -> str:
+    if media_type == "svg":
+        return "image/svg+xml"
     if media_type == "mesh":
         return MESH_MIME_TYPES[os.path.splitext(path)[1].lower()]
     mime = mimetypes.guess_type(path)[0]
@@ -355,6 +359,10 @@ def _video_dimensions(path: str, mime: str) -> tuple[int | None, int | None]:
 def _media_dimensions(path: str, media_type: str, mime: str) -> tuple[int | None, int | None]:
     if media_type == "image":
         return _image_dimensions(path)
+    if media_type == "svg":
+        from modules.svg_media import dimensions
+
+        return dimensions(path)
     if media_type == "video":
         return _video_dimensions(path, mime)
     return None, None
@@ -669,7 +677,7 @@ class MediaLibrary:
                             "CREATE INDEX IF NOT EXISTS idx_media_preset "
                             "ON media(preset_id, trashed_at, missing_at, created_at DESC, media_id DESC)"
                         )
-                        # Previously scanned date folders may already contain mesh files.
+                        # Previously scanned date folders may contain newly supported media formats.
                         connection.execute("UPDATE library_meta SET value='0' WHERE key='last_scan_at'")
                         connection.execute(
                             "INSERT OR IGNORE INTO library_meta(key, value) VALUES('schema_version', ?)",
@@ -812,7 +820,7 @@ class MediaLibrary:
         )
         if signature_same and row["generation_info_version"] >= 1:
             dimensions = (row["width"], row["height"])
-            if media_type in {"image", "video"} and (
+            if media_type in {"image", "video", "svg"} and (
                 int(row["width"] or 0) <= 0 or int(row["height"] or 0) <= 0
             ):
                 dimensions = _media_dimensions(absolute_path, media_type, mime)
@@ -1232,7 +1240,8 @@ class MediaLibrary:
                        SUM(CASE WHEN media_type='image' THEN 1 ELSE 0 END) AS images,
                        SUM(CASE WHEN media_type='video' THEN 1 ELSE 0 END) AS videos,
                        SUM(CASE WHEN media_type='audio' THEN 1 ELSE 0 END) AS audios,
-                       SUM(CASE WHEN media_type='mesh' THEN 1 ELSE 0 END) AS meshes
+                       SUM(CASE WHEN media_type='mesh' THEN 1 ELSE 0 END) AS meshes,
+                       SUM(CASE WHEN media_type='svg' THEN 1 ELSE 0 END) AS svgs
                 FROM media
                 WHERE trashed_at IS NOT NULL
                   AND missing_at IS NULL
@@ -1244,7 +1253,8 @@ class MediaLibrary:
                        SUM(CASE WHEN media_type='image' THEN 1 ELSE 0 END) AS images,
                        SUM(CASE WHEN media_type='video' THEN 1 ELSE 0 END) AS videos,
                        SUM(CASE WHEN media_type='audio' THEN 1 ELSE 0 END) AS audios,
-                       SUM(CASE WHEN media_type='mesh' THEN 1 ELSE 0 END) AS meshes
+                       SUM(CASE WHEN media_type='mesh' THEN 1 ELSE 0 END) AS meshes,
+                       SUM(CASE WHEN media_type='svg' THEN 1 ELSE 0 END) AS svgs
                 FROM media
                 WHERE trashed_at IS NULL AND missing_at IS NULL
                 GROUP BY date_key
@@ -1299,7 +1309,7 @@ class MediaLibrary:
             if date_key:
                 clauses.append("date_key = ?")
                 params.append(date_key)
-        if media_type in {"image", "video", "audio", "mesh"}:
+        if media_type in {"image", "video", "audio", "mesh", "svg"}:
             clauses.append("media_type = ?")
             params.append(media_type)
         if favorite is not None:
@@ -1847,7 +1857,7 @@ class MediaLibrary:
         """Return a cached image thumbnail; video cards use the Gradio poster route."""
 
         item = self.get_item(media_id, include_trashed=include_trashed, include_generation_metadata=False)
-        if not item or item.get("media_type") != "image":
+        if not item or item.get("media_type") not in {"image", "svg"}:
             return ""
         if item.get("is_trashed") and not include_trashed:
             return ""
@@ -1874,13 +1884,18 @@ class MediaLibrary:
             pass
         try:
             temporary = f"{target}.{os.getpid()}.{threading.get_ident()}.tmp"
-            from PIL import Image
+            if item["media_type"] == "svg":
+                from modules.svg_media import write_thumbnail
 
-            with Image.open(source) as image:
-                has_alpha = "A" in image.getbands() or "transparency" in image.info
-                image = image.convert("RGBA" if has_alpha else "RGB")
-                image.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
-                image.save(temporary, format="WEBP", quality=84, alpha_quality=100, method=3)
+                write_thumbnail(source, temporary, max_size)
+            else:
+                from PIL import Image
+
+                with Image.open(source) as image:
+                    has_alpha = "A" in image.getbands() or "transparency" in image.info
+                    image = image.convert("RGBA" if has_alpha else "RGB")
+                    image.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
+                    image.save(temporary, format="WEBP", quality=84, alpha_quality=100, method=3)
             current_stat = os.stat(source)
             if signature != _source_file_signature(current_stat.st_size, current_stat.st_mtime_ns):
                 os.remove(temporary)

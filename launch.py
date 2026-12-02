@@ -793,6 +793,7 @@ def check_base_environment():
         ('comfy-kitchen', '0.2.42', None),
         ('comfy-aimdo', '0.6.0', None),
         ('Pillow', None, '>=10.1.0'),
+        ('pillow-lunasvg', '0.1.1', None),
         ('av', '17.0.0', None),
         ('PyOpenGL', None, '>=3.1.8'),
         ('comfy-angle', None, None),

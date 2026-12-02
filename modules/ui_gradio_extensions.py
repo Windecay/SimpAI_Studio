@@ -362,7 +362,7 @@ def javascript_html():
     head += f'<script type="text/javascript" src="{image_viewer_js_path}"></script>\n'
     head += f'<script type="text/javascript" src="{topbar_js_path}"></script>\n'
     head += f'<script defer src="{webpath("javascript/studio_mesh_viewer.js")}"></script>\n'
-    head += f'<script defer src="{webpath("javascript/studio_mesh_browser.js")}"></script>\n'
+    head += f'<script defer src="{webpath("javascript/studio_file_browser.js")}"></script>\n'
     head += f'<script type="text/javascript" src="{webpath("javascript/studio_audio_waveform.js")}"></script>\n'
     head += f'<script type="text/javascript" src="{advanced_column_drawer_js_path}"></script>\n'
     head += f'<script type="text/javascript" src="{mobile_generation_bar_js_path}"></script>\n'

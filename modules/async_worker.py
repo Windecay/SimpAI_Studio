@@ -13,7 +13,7 @@ from modules.comfy_progress_profile import format_profile_progress, format_sampl
 from modules.comfy_progress_filter import use_progress_profile
 from modules.comfy_prompt_compat import ComfyExecutionError, ComfyMediaUploadError
 from modules.comfy_batch import ComfyBatchPipeline
-from modules.comfy_mesh_outputs import save_comfy_mesh_outputs
+from modules.comfy_file_outputs import save_comfy_file_outputs
 from modules.gpu_task_lock import GpuTaskCancelled, exclusive_gpu_task, exclusive_task_lock
 from modules.lora_stack import (
     REMOTE_LORA_WARNING_PROGRESS, build_fooocus_stack, prepare_stack_params,
@@ -329,6 +329,7 @@ class AsyncTask:
         self.remote_task = None
         self.img_paths = []
         self.mesh_media_ids = []
+        self.svg_outputs = []
         self.lasttime = time.time()
         self.simpleai_comfy_prompt_accepted = False
         self.simpleai_comfy_prompt_id = None
@@ -1572,7 +1573,7 @@ def worker():
                         )
                 if async_task.remote_task is None and async_task.simpleai_comfy_prompt_id:
                     try:
-                        for media_id, path in save_comfy_mesh_outputs(
+                        for media_type, media_id, path in save_comfy_file_outputs(
                             comfypipeline, async_task.simpleai_comfy_prompt_id, async_task.user_did,
                             {
                                 "preset_id": async_task.task_name,
@@ -1590,10 +1591,13 @@ def worker():
                             },
                             cancelled=lambda: async_task.last_stop in ("stop", "skip"),
                         ):
-                            async_task.mesh_media_ids.append(media_id)
+                            if media_type == "svg":
+                                async_task.svg_outputs.append({"media_id": media_id, "name": os.path.basename(path)})
+                            else:
+                                async_task.mesh_media_ids.append(media_id)
                             track_generation_output(async_task, path)
                     except Exception:
-                        logger.exception("Unable to collect Comfy 3D outputs: %s", async_task.simpleai_comfy_prompt_id)
+                        logger.exception("Unable to collect Comfy file outputs: %s", async_task.simpleai_comfy_prompt_id)
                 if imgs and pe_supported_task(async_task.task_method):
                     capture_pe_result(
                         comfypipeline, async_task.simpleai_comfy_prompt_id,

@@ -415,7 +415,7 @@
             button.setAttribute('aria-current', state.date === entry.date_key ? 'true' : 'false');
             button.innerHTML = `<span class="date-label">${escapeHtml(formatDate(entry.date_key))}</span>` +
                 `<span class="date-count">${Number(entry.total || 0)}</span>` +
-                `<span class="date-types">${Number(entry.images || 0)} ${escapeHtml(t('Images'))} · ${Number(entry.videos || 0)} ${escapeHtml(t('Videos'))} · ${Number(entry.audios || 0)} ${escapeHtml(t('Audio'))}${entry.meshes ? ` · ${Number(entry.meshes)} ${escapeHtml(t('3D Models'))}` : ''}</span>`;
+                `<span class="date-types">${Number(entry.images || 0)} ${escapeHtml(t('Images'))} · ${Number(entry.videos || 0)} ${escapeHtml(t('Videos'))} · ${Number(entry.audios || 0)} ${escapeHtml(t('Audio'))}${entry.meshes ? ` · ${Number(entry.meshes)} ${escapeHtml(t('3D Models'))}` : ''}${entry.svgs ? ` · ${Number(entry.svgs)} ${escapeHtml(t('SVG files'))}` : ''}</span>`;
             fragment.appendChild(button);
         });
         refs.dateList.replaceChildren(fragment);
@@ -510,7 +510,7 @@
     function applySavedFilters(filters) {
         const value = filters && typeof filters === 'object' ? filters : {};
         state.date = String(value.date || '');
-        state.mediaType = ['image', 'video', 'audio', 'mesh'].includes(value.type) ? value.type : 'all';
+        state.mediaType = ['image', 'video', 'audio', 'mesh', 'svg'].includes(value.type) ? value.type : 'all';
         state.query = String(value.q || '');
         state.favorite = value.favorite === true ? true : null;
         state.sort = value.sort === 'oldest' ? 'oldest' : 'newest';
@@ -533,7 +533,8 @@
             Number(entry.images || 0),
             Number(entry.videos || 0),
             Number(entry.audios || 0),
-            Number(entry.meshes || 0)
+            Number(entry.meshes || 0),
+            Number(entry.svgs || 0)
         ].join(':')).join('\u001f');
     }
 
@@ -666,15 +667,19 @@
     }
 
     function mediaIcon(type) {
-        return ({ image: 'fa-image', video: 'fa-film', audio: 'fa-music', mesh: 'fa-cube' })[type] || 'fa-image';
+        return ({ image: 'fa-image', video: 'fa-film', audio: 'fa-music', mesh: 'fa-cube', svg: 'fa-bezier-curve' })[type] || 'fa-image';
     }
 
     function mediaKind(type) {
-        return t(({ image: 'Images', video: 'Videos', audio: 'Audio', mesh: '3D Models' })[type] || 'Images');
+        return t(({ image: 'Images', video: 'Videos', audio: 'Audio', mesh: '3D Models', svg: 'SVG files' })[type] || 'Images');
     }
 
     function meshPreview(item) {
         return `<simpai-mesh-viewer data-src="${escapeHtml(item.media_url || '')}" data-format="${escapeHtml(item.model_format || '')}"></simpai-mesh-viewer>`;
+    }
+
+    function svgPreview(item) {
+        return `<img src="${escapeHtml(item.media_url || '')}" alt="${escapeHtml(item.title || item.name || '')}" draggable="false">`;
     }
 
     const FALLBACK_AUDIO_CARD_PEAKS = [
@@ -702,7 +707,7 @@
     }
 
     function cardPreview(item) {
-        if ((item.media_type === 'image' || item.media_type === 'video') && item.thumbnail_url) {
+        if (item.thumbnail_url) {
             return `<img src="${escapeHtml(item.thumbnail_url)}" alt="" loading="lazy" decoding="async" draggable="false">`;
         }
         if (item.media_type === 'audio') {
@@ -876,7 +881,7 @@
         const hasOriginal = hasOriginalImage(item);
         const copyLabel = escapeHtml(t('Copy original image'));
         return `<article class="media-card${selected ? ' selected' : ''}${active ? ' active' : ''}" style="--media-ratio:${mediaRatio(item).toFixed(4)}" data-id="${escapeHtml(item.media_id)}" data-date="${escapeHtml(item.date_key || '')}">
-            <div class="media-card-preview" draggable="${hasOriginal}">${cardPreview(item)}<span class="media-kind">${escapeHtml(kind)}</span></div>
+            <div class="media-card-preview" data-type="${escapeHtml(item.media_type)}" draggable="${hasOriginal}">${cardPreview(item)}<span class="media-kind">${escapeHtml(kind)}</span></div>
             <div class="media-card-overlay">
                 <button type="button" class="card-select" title="Select" aria-label="Select" aria-pressed="${state.selectedIds.has(item.media_id) ? 'true' : 'false'}"><i class="fa fa-check"></i></button>
                 <button type="button" class="card-copy-original" title="${copyLabel}" aria-label="${copyLabel}"${hasOriginal ? '' : ' hidden'}><i class="fa fa-copy"></i></button>
@@ -1031,7 +1036,6 @@
         const tags = Array.isArray(item.tags) ? item.tags.slice(0, 3).join(', ') : '';
         const name = item.title || item.name || '';
         const preview = card.querySelector('.media-card-preview');
-        const imageExpected = (item.media_type === 'image' || item.media_type === 'video') && item.thumbnail_url;
 
         card.classList.toggle('selected', selected);
         card.classList.toggle('active', state.selectedId === item.media_id);
@@ -1050,6 +1054,7 @@
         card.querySelector('.card-generation-time').textContent = facts.duration;
         card.querySelector('.card-generation-time').title = facts.title;
         card.querySelector('.media-kind').textContent = kind;
+        preview.dataset.type = item.media_type;
         preview.draggable = hasOriginalImage(item);
         card.querySelector('.card-copy-original').hidden = !preview.draggable;
 
@@ -1063,7 +1068,7 @@
         const placeholder = preview.querySelector('.media-placeholder');
         const currentAudioWave = preview.querySelector('.media-card-audio-wave');
         const audioWaveHtml = item.media_type === 'audio' ? audioCardPreviewHtml(item) : '';
-        if (imageExpected) {
+        if (item.thumbnail_url) {
             if (placeholder) placeholder.remove();
             if (currentAudioWave) currentAudioWave.remove();
             if (currentImage) {
@@ -1287,6 +1292,8 @@
             }
         } else if (item.media_type === 'mesh') {
             mediaHtml = meshPreview(item);
+        } else if (item.media_type === 'svg') {
+            mediaHtml = svgPreview(item);
         }
         refs.viewerMedia.innerHTML = mediaHtml || `<div class="empty-state"><p>${escapeHtml(t('Unable to load details'))}</p></div>`;
         if (item.media_type === 'audio' && window.SimpAIAudioWaveform) {
@@ -1719,6 +1726,7 @@
             return `<audio src="${escapeHtml(item.media_url || '')}" controls preload="metadata"></audio>`;
         }
         if (item.media_type === 'mesh') return meshPreview(item);
+        if (item.media_type === 'svg') return svgPreview(item);
         return '';
     }
 
@@ -2457,7 +2465,8 @@
                 const media = item.media_type === 'image' ? compareImage(item, index)
                     : item.media_type === 'video' ? `<video src="${source}" controls playsinline preload="metadata"></video>`
                         : item.media_type === 'mesh' ? meshPreview(item)
-                            : `<audio src="${source}" controls preload="metadata"></audio>`;
+                            : item.media_type === 'svg' ? svgPreview(item)
+                                : `<audio src="${source}" controls preload="metadata"></audio>`;
                 return `<div class="compare-item"><div class="compare-media">${media}</div><div class="compare-caption" title="${escapeHtml(item.title || item.name || '')}">${escapeHtml(item.title || item.name || '')}</div></div>`;
             }).join('');
         }

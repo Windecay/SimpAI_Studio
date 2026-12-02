@@ -84,8 +84,10 @@ from modules.sdxl_styles import legal_style_names, fooocus_expansion
 from modules.auth import auth_enabled, check_auth
 from modules.access_mode import is_local_mode, user_can_download_models, user_can_generate, user_has_full_local_access
 from modules.identity_session import resolve_session
-from modules.media_library_page import STUDIO_MESH_BROWSER_HTML
+from modules.media_library_page import STUDIO_MESH_BROWSER_HTML, STUDIO_SVG_RESULTS_HTML
+from modules import media_library_api
 from modules.agent_auth import AgentAuthorization, private_store_directory
+from starlette.middleware import Middleware
 import modules.identity_access as identity_access
 import modules.util as util
 from modules.meta_parser import switch_scene_theme, switch_scene_theme_safe, switch_scene_theme_ready_to_gen, update_scene_media_readiness, get_welcome_image, get_scene_prompt, extract_scene_image
@@ -1979,6 +1981,7 @@ def generate_clicked(task: worker.AsyncTask, state):
                     cloud_error_text = str(getattr(task, "cloud_error", "") or "").strip()
                     cloud_warning_text = str(getattr(task, "cloud_warning", "") or "").strip()
                     lora_warning_text = str(getattr(task, "simpleai_lora_warning", "") or "").strip()
+                    has_file_output = bool(getattr(task, "mesh_media_ids", ()) or getattr(task, "svg_outputs", ()))
                     ui_error_text = ""
                     if user_cancel_action in ['stop', 'skip']:
                         ui_error_text = _studio_text(state, "Generation skipped or stopped by user.", "生成已由用户跳过或停止。")
@@ -1988,7 +1991,7 @@ def generate_clicked(task: worker.AsyncTask, state):
                         ).format(error=backend_error_text)
                     elif getattr(task, "task_class", None) == "Cloud" and (cloud_error_text or cloud_warning_text):
                         ui_error_text = "\n".join(text for text in (cloud_error_text, cloud_warning_text) if text)
-                    elif not product and not getattr(task, "mesh_media_ids", ()):
+                    elif not product and not has_file_output:
                         ui_error_text = _studio_text(
                             state,
                             "Generation failed: backend returned no results. Check the console log for details.",
@@ -2005,7 +2008,7 @@ def generate_clicked(task: worker.AsyncTask, state):
                         except Exception as e:
                             logger.info(f"[Generate] gr.Info/Warning failed: {e}")
 
-                    if not product and not getattr(task, "mesh_media_ids", ()):
+                    if not product and not has_file_output:
                         had_prior_output = bool(getattr(task, "simpleai_generation_had_output", False))
                         if user_cancel_action in ['stop', 'skip']:
                             logger.info(f"[Generate] finish_empty_results_user_cancel: action={user_cancel_action}, {task_meta}")
@@ -4928,6 +4931,7 @@ with shared.gradio_root:
                             )
                             gr.HTML('<div class="sai-studio-audio-stage" hidden></div>', elem_id="studio_audio_browser", apply_default_css=False)
                             gr.HTML(STUDIO_MESH_BROWSER_HTML, elem_id="studio_mesh_browser", apply_default_css=False)
+                            gr.HTML(STUDIO_SVG_RESULTS_HTML, elem_id="studio_svg_results", apply_default_css=False)
                         welcome_media_target = gr.Textbox(
                             value=welcome_media.TITLE_KIND,
                             visible="hidden",
@@ -12104,7 +12108,9 @@ with shared.gradio_root:
                 task_result_values = []
             task_has_output = bool(task_result_values)
             model_ids = list(getattr(generation_task, "mesh_media_ids", ()))
+            svg_items = list(getattr(generation_task, "svg_outputs", ()))
             state_topbar["__post_generation_mesh_ids"] = model_ids
+            state_topbar["__post_generation_svg_items"] = svg_items
             task_media_paths = image_output_paths(task_results)
             output_list = state_topbar.get("__output_list") or []
             task_content_type = getattr(generation_task, 'content_type', None)
@@ -12125,7 +12131,7 @@ with shared.gradio_root:
                 )
             )
             gallery_has_output = bool(task_has_output and not video_has_output and not audio_has_output)
-            has_output = bool(task_has_output or model_ids)
+            has_output = bool(task_has_output or model_ids or svg_items)
             is_video_context = bool(engine_type == 'video' or video_has_output)
             is_audio_context = bool(engine_type == 'audio' or audio_has_output)
             input_for_compare = resolve_comparison_input(input_img, state_topbar, scene1, scene_canvas)
@@ -14716,6 +14722,7 @@ app, local_url, share_url = _launch_root_app_with_frontend_port_retry(
         *getattr(modules.config, "paths_upscale_models", [])
     ],
     blocked_paths=[constants.AUTH_FILENAME, str(private_store_directory())],
+    app_kwargs={"middleware": [Middleware(media_library_api.GradioOutputSvgGuard, userhome=modules.config.path_userhome)]},
     prevent_thread_lock=True
 )
 worker.start_worker()
@@ -14737,7 +14744,6 @@ import modules.canvas_workbench_assets as canvas_workbench_assets
 import modules.canvas_workbench_qwen_tts as canvas_workbench_qwen_tts
 import modules.canvas_workbench_timeline as canvas_workbench_timeline
 import modules.model_browser_service as model_browser_service
-import modules.media_library_api as media_library_api
 import modules.agent_api as agent_api
 import ui.services.pose_studio as pose_studio_service
 import ui.services.gaussian_studio as gaussian_studio_service

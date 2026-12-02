@@ -8,41 +8,45 @@ from html import escape
 from pathlib import Path
 
 
-STUDIO_MESH_BROWSER_HTML = """\
-<button type="button" class="studio-mesh-library-button" data-studio-mesh-open hidden
-        aria-haspopup="dialog" aria-controls="studio-mesh-dialog" aria-expanded="false"
-        data-mesh-label="3D Models" aria-label="3D Models" title="3D Models">
-  <i class="fa fa-cube" aria-hidden="true"></i>
+def _studio_file_browser(kind: str, title: str, icon: str, entry: str) -> str:
+    return f"""\
+<button type="button" class="studio-mesh-library-button" {entry} hidden
+        aria-haspopup="dialog" aria-controls="studio-{kind}-dialog" aria-expanded="false"
+        data-{kind}-label="{title}" aria-label="{title}" title="{title}">
+  <i class="fa {icon}" aria-hidden="true"></i>
 </button>
-<dialog id="studio-mesh-dialog" class="studio-mesh-dialog" aria-labelledby="studio-mesh-title">
-  <header class="studio-mesh-toolbar studio-mesh-header" data-mesh-handle>
-    <h2 id="studio-mesh-title">
-      <i class="fa fa-cube" aria-hidden="true"></i><span data-mesh-label="3D Models">3D Models</span>
+<dialog id="studio-{kind}-dialog" class="studio-mesh-dialog" aria-labelledby="studio-{kind}-title">
+  <header class="studio-mesh-toolbar studio-mesh-header" data-{kind}-handle>
+    <h2 id="studio-{kind}-title">
+      <i class="fa {icon}" aria-hidden="true"></i><span data-{kind}-label="{title}">{title}</span>
     </h2>
-    <button type="button" data-mesh-refresh data-mesh-label="Refresh" aria-label="Refresh" title="Refresh">
+    <button type="button" data-{kind}-refresh data-{kind}-label="Refresh" aria-label="Refresh" title="Refresh">
       <i class="fa fa-rotate" aria-hidden="true"></i>
     </button>
-    <button type="button" data-mesh-close data-mesh-label="Close" aria-label="Close" title="Close" autofocus>
+    <button type="button" data-{kind}-close data-{kind}-label="Close" aria-label="Close" title="Close" autofocus>
       <i class="fa fa-xmark" aria-hidden="true"></i>
     </button>
   </header>
-  <div class="studio-mesh-stage" data-mesh-stage>
-    <p data-mesh-status role="status"></p>
+  <div class="studio-mesh-stage" data-{kind}-stage>
+    <p data-{kind}-status role="status"></p>
   </div>
   <footer class="studio-mesh-toolbar studio-mesh-footer">
-    <button type="button" data-mesh-prev data-mesh-label="Previous" aria-label="Previous" title="Previous" disabled>
+    <button type="button" data-{kind}-prev data-{kind}-label="Previous" aria-label="Previous" title="Previous" disabled>
       <i class="fa fa-chevron-left" aria-hidden="true"></i>
     </button>
-    <select data-mesh-select data-mesh-label="3D Models" aria-label="3D Models" disabled></select>
-    <button type="button" data-mesh-next data-mesh-label="Next" aria-label="Next" title="Next" disabled>
+    <select data-{kind}-select data-{kind}-label="{title}" aria-label="{title}" disabled></select>
+    <button type="button" data-{kind}-next data-{kind}-label="Next" aria-label="Next" title="Next" disabled>
       <i class="fa fa-chevron-right" aria-hidden="true"></i>
     </button>
-    <a data-mesh-download data-mesh-label="Download" aria-label="Download" title="Download" hidden download>
+    <a data-{kind}-download data-{kind}-label="Download" aria-label="Download" title="Download" hidden download>
       <i class="fa fa-download" aria-hidden="true"></i>
     </a>
   </footer>
 </dialog>
 """
+
+STUDIO_MESH_BROWSER_HTML = _studio_file_browser("mesh", "3D Models", "fa-cube", "data-studio-mesh-open")
+STUDIO_SVG_RESULTS_HTML = _studio_file_browser("svg", "SVG files", "fa-bezier-curve", "data-svg-open")
 
 
 def _join_url(root_path: str, path: str) -> str:
@@ -90,6 +94,7 @@ def _icon_font_css(font_url: str) -> str:
         "music": "\\f001",
         "image": "\\f03e",
         "cube": "\\f1b2",
+        "bezier-curve": "\\f55b",
         "filter": "\\f0b0",
         "folder": "\\f07b",
         "folder-open": "\\f07c",
@@ -196,6 +201,7 @@ def render_media_library_html(*, root_path: str = "", theme: str = "light", lang
           <option value="video" data-i18n="Videos">Videos</option>
           <option value="audio" data-i18n="Audio">Audio</option>
           <option value="mesh" data-i18n="3D Models">3D Models</option>
+          <option value="svg" data-i18n="SVG files">SVG files</option>
         </select>
         <select id="media-sort" class="compact-select" aria-label="Sort">
           <option value="newest" data-i18n="Newest">Newest</option>

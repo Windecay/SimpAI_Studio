@@ -1790,6 +1790,7 @@ def _build_canvas_scene_schema(scene_frontend, _include_theme_params=True):
         "image_preprocessor_method": scene_frontend.get("image_preprocessor_method", []),
         "disable_canvas_mask": _resolve_scene_canvas_mask_disabled(scene_frontend, default_theme),
         "mesh_output": scene_frontend.get("mesh_output") is True,
+        "svg_output": scene_frontend.get("svg_output") is True,
         "upload_slots": upload_slots,
         "video_source_slots": list(scene_frontend.get("video_source_slots") or []),
         "params": params,
@@ -1894,6 +1895,10 @@ def _build_canvas_media_capability(
         output_type = "mesh"
         if not supported_tasks:
             supported_tasks = ["image_to_3d"]
+    elif schema.get("svg_output") is True:
+        output_type = "svg"
+        if not supported_tasks:
+            supported_tasks = ["image_to_svg"]
     else:
         normalized_engine_type = str(engine_type or "").strip().lower()
         output_type = "video" if normalized_engine_type == "video" else "audio" if normalized_engine_type == "audio" else "image"
@@ -4787,9 +4792,11 @@ def update_topbar_js_params(state, include_canvas_catalogs=True):
     preset_engine = preset_prepared.get("engine", {})
     if not isinstance(preset_engine, dict):
         preset_engine = {}
-    mesh_output = scene_frontend.get("mesh_output", preset_engine.get("mesh_output", False))
-    if isinstance(mesh_output, dict):
-        mesh_output = mesh_output.get(scene_theme, False)
+    def has_file_output(key):
+        value = scene_frontend.get(key, preset_engine.get(key, False))
+        if isinstance(value, dict):
+            value = value.get(scene_theme)
+        return value is True
     scene_task_method = ""
     if isinstance(scene_frontend, dict):
         raw_task_method = scene_frontend.get("task_method", "")
@@ -4917,7 +4924,8 @@ def update_topbar_js_params(state, include_canvas_catalogs=True):
         __preset_store_save_result=state.get("__preset_store_save_result"),
         __theme=state.get("__theme"),
         __is_scene_frontend=("scene_frontend" in state),
-        __mesh_output=mesh_output is True,
+        __mesh_output=has_file_output("mesh_output"),
+        __svg_output=has_file_output("svg_output"),
         __engine_disvisible=engine_disvisible,
         __scene_disvisible=scene_disvisible,
         __scene_theme=scene_theme,

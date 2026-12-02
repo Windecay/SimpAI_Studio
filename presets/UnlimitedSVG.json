@@ -1,0 +1,83 @@
+{
+  "supported_tasks": ["image_to_svg"],
+  "default_engine": {
+    "backend_engine": "Comfy",
+    "engine_type": "image",
+    "disvisible": ["input_image_checkbox", "prompt_panel_checkbox", "performance_selection"],
+    "disinteractive": ["input_image_checkbox", "prompt_panel_checkbox", "performance_selection"],
+    "available_aspect_ratios_selection": "Flux",
+    "scene_frontend": {
+      "version": "m1.1",
+      "theme": ["Image to SVG"],
+      "theme_title": "Image to SVG",
+      "disable_canvas_mask": true,
+      "svg_output": true,
+      "director_capability": {
+        "automatic_routing": false,
+        "prompt_mode": "none",
+        "image_policy": "required",
+        "min_images": 1,
+        "max_images": 1,
+        "image_modes": ["explicit"],
+        "video_policy": "forbidden",
+        "audio_policy": "forbidden",
+        "mixed_segments": false
+      },
+      "disvisible": [
+        "scene_additional_prompt", "scene_additional_prompt_2", "scene_aspect_ratio",
+        "scene_input_image1", "scene_input_image2", "scene_input_image3", "scene_input_image4",
+        "scene_input_image5", "scene_input_image6", "scene_input_image7", "scene_input_image8",
+        "scene_video", "scene_reference_video", "scene_reference_video2",
+        "scene_audio", "scene_audio2", "scene_audio3", "scene_video_duration",
+        "scene_image_number", "scene_use_lora", "scene_base_model", "scene_refiner_model", "scene_steps",
+        "scene_var_number3", "scene_var_number4", "scene_var_number5", "scene_var_number6",
+        "scene_var_number7", "scene_var_number8", "scene_var_number9", "scene_var_number10",
+        "scene_switch_option1", "scene_switch_option2", "scene_switch_option3", "scene_switch_option4",
+        "sam3_input_video", "sam3_mask_video"
+      ],
+      "task_method": {"Image to SVG": "unlimited_svg"},
+      "prompt": {"Image to SVG": ""},
+      "image_preprocessor_method": {"Image to SVG": [["-normalization"]]},
+      "var_number_title": "SVG token limit",
+      "var_number": {"Image to SVG": 30000},
+      "var_number_min": 1,
+      "var_number_max": 32768,
+      "var_number_step": 1,
+      "var_number2_title": "SVG sampling temperature",
+      "var_number2": {"Image to SVG": 0.0},
+      "var_number2_min": 0.0,
+      "var_number2_max": 2.0,
+      "var_number2_step": 0.01,
+      "aspect_ratio": ["origin|Original"],
+      "resolution_control": {
+        "mode": "input_passthrough",
+        "source": "scene_canvas",
+        "interactive": false,
+        "frontend_preprocess": false
+      }
+    }
+  },
+  "default_model": "None",
+  "default_refiner": "None",
+  "default_upscale_model": "default",
+  "default_clip_model": "Default (model)",
+  "default_loras": [["None", 1.0], ["None", 1.0], ["None", 1.0], ["None", 1.0], ["None", 1.0]],
+  "default_cfg_scale": 1,
+  "default_sample_sharpness": 0,
+  "default_sampler": "euler",
+  "default_scheduler": "simple",
+  "default_performance": "Speed",
+  "default_styles": [],
+  "default_aspect_ratio": "origin|Original",
+  "default_image_number": 1,
+  "default_overwrite_step": 1,
+  "default_prompt": "",
+  "default_prompt_negative": "",
+  "checkpoint_downloads": {},
+  "embeddings_downloads": {},
+  "lora_downloads": {},
+  "vae_downloads": {},
+  "model_list": [
+    "text_encoders,unlimited_svg.safetensors,6681443528,864b016f16c87869efd82f81d85399a4ec4efe8ab8a8f7c273919431aa7c82d9,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/text_encoders/unlimited_svg.safetensors,https://huggingface.co/jtydhr88/Unlimited-SVG-ComfyUI/resolve/653891abd55c4b3b36d2738e04f8f0a4b37d919d/unlimited_svg.safetensors"
+  ]
+}

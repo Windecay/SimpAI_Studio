@@ -124,6 +124,10 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
     if task_method_l == "scene_idol" and default_params.get("var_number7") in (None, 0):
         # Older inputs may carry the hidden control's zero. Use the workflow default.
         default_params.pop("var_number7", None)
+    if task_method_l == "scene_unlimited_svg":
+        if default_params.get("var_number") is not None:
+            default_params["var_number"] = int(default_params["var_number"])
+        total_steps = default_params.get("var_number") or 30000
     if task_method_l in ("scene_vosr2", "scene_vosr2_video", "scene_relayvsr_x2", "scene_relayvsr_x4",
                          "scene_kandinsky_image_x2", "scene_kandinsky_image_x4", "scene_kandinsky_video_x2"):
         # Upscale progress is reported by the node, independently of sampler steps.
@@ -183,6 +187,11 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
         comfy_params.update_mapping_rule("i2i_inpaint_image", "LoadImage:Kandinsky Image Source:image")
     elif task_method_l == "scene_kandinsky_video_x2":
         comfy_params.update_mapping_rule("video", "LoadVideo:Kandinsky Video Source:file")
+    if task_method_l == "scene_unlimited_svg":
+        comfy_params.update_mapping_rule("i2i_inpaint_image", "LoadImage:Unlimited SVG Source:image")
+        comfy_params.update_mapping_rule("var_number", "UnlimitedSVGImageToSVG:Image to SVG:max_length")
+        comfy_params.update_mapping_rule("var_number2", "UnlimitedSVGImageToSVG:Image to SVG:temperature")
+        comfy_params.update_mapping_rule("seed", "UnlimitedSVGImageToSVG:Image to SVG:seed")
     if sampling_sigmas is not None:
         comfy_params.update_mapping_rule("sampling_sigmas", "ManualSigmas:SimpAI Sampling Sigmas:sigmas")
         comfy_params.update_mapping_rule("use_sampling_sigmas", "ComfySwitchNode:SimpAI Sampling Branch:switch")

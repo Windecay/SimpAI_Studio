@@ -11,6 +11,7 @@ import socket
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -32,6 +33,27 @@ _scan_tasks_lock = threading.RLock()
 _IDENTITY_CACHE: dict[tuple[str, str], tuple[float, str, bool]] = {}
 _IDENTITY_CACHE_LOCK = threading.RLock()
 _IDENTITY_CACHE_TTL = 30.0
+
+
+class GradioOutputSvgGuard:
+    """Keep user SVGs on the identity-scoped media routes."""
+
+    def __init__(self, app, userhome: str):
+        self.app = app
+        self.userhome = Path(userhome).resolve()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            _, _, name = scope["path"].partition("/gradio_api/file=")
+            if name.rstrip(" .").lower().endswith(".svg"):
+                try:
+                    parts = Path(name).resolve().relative_to(self.userhome).parts
+                except (OSError, ValueError):
+                    parts = ()
+                if any(part.lower() in {"outputs", "gallery"} for part in parts[:-1]):
+                    await JSONResponse({"ok": False, "error": "Media file not found."}, status_code=404)(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
 
 
 def _root_path(request: Request) -> str:
@@ -149,7 +171,7 @@ def _item_urls(
     trash_query = "?trash=1" if item.get("is_trashed") else ""
     item["media_url"] = f"{base}/media/{media_id}{trash_query}"
     item["download_url"] = f"{base}/download/{media_id}{trash_query}"
-    if item.get("media_type") == "image":
+    if item.get("media_type") in {"image", "svg"}:
         signature = media_library._source_file_signature(item.get("size"), item.get("mtime_ns"))
         version = media_library._thumbnail_version(signature)
         version_param = f"v={quote(version, safe='')}"
@@ -576,6 +598,22 @@ async def media_library_media(request: Request, media_id: str):
     path = await run_in_threadpool(lambda: library.media_path(media_id, include_trashed=include_trashed)) if item else ""
     if not item or not path:
         return JSONResponse({"ok": False, "error": "Media file not found."}, status_code=404)
+    if item.get("media_type") == "svg":
+        # LAN HTTP requests can omit Sec-Fetch-Dest. An <img> still needs the SVG MIME type,
+        # while the attachment disposition keeps direct navigation as a download.
+        as_image = request.headers.get("Sec-Fetch-Dest") == "image"
+        return FileResponse(
+            path,
+            media_type="image/svg+xml",
+            filename=None if as_image else item["name"],
+            headers={
+                "Cache-Control": "private, no-store",
+                "Vary": "Sec-Fetch-Dest",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+            },
+            content_disposition_type="inline" if as_image else "attachment",
+        )
     cache_control = "private, no-store" if item.get("media_type") == "mesh" else "private, max-age=3600"
     return FileResponse(
         path,
@@ -595,8 +633,8 @@ async def media_library_download(request: Request, media_id: str):
         return JSONResponse({"ok": False, "error": "Media file not found."}, status_code=404)
     return FileResponse(
         path,
-        media_type=item.get("mime") or None,
-        filename=os.path.basename(path),
+        media_type="application/octet-stream" if item.get("media_type") == "svg" else item.get("mime") or None,
+        filename=item["name"] if item.get("media_type") == "svg" else os.path.basename(path),
         headers={"Cache-Control": "private, no-store", "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff"},
         content_disposition_type="attachment",
     )

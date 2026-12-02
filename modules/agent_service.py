@@ -585,13 +585,13 @@ class AgentService:
     def _summary(entry):
         capability = entry.get("media_capability") or {}
         output_type = capability.get("output_type") or entry.get("engine_type")
-        mesh = output_type == "mesh"
+        studio_only = output_type in {"mesh", "svg"}
         fixed_prompt = entry["name"].casefold() == "onekeykontext"
-        prompt_mode = "none" if mesh or capability.get("prompt_mode") == "none" else "preset_fixed" if fixed_prompt else "instruction"
+        prompt_mode = "none" if studio_only or capability.get("prompt_mode") == "none" else "preset_fixed" if fixed_prompt else "instruction"
         return {"preset_id": entry["name"], "backend_engine": entry.get("backend_engine"),
-                "automatic_routing": not mesh and capability.get("automatic_routing") is not False and not fixed_prompt,
+                "automatic_routing": not studio_only and capability.get("automatic_routing") is not False and not fixed_prompt,
                 "prompt_mode": prompt_mode,
-                **({"generation_surface": "studio"} if mesh else {}),
+                **({"generation_surface": "studio"} if studio_only else {}),
                 "category": entry.get("preset_category"), "output_type": output_type,
                 "tasks": capability.get("supported_tasks") or [], "themes": (entry.get("schema") or {}).get("themes") or [],
                 "model_status": "missing" if entry.get("missing") else "unchecked",
@@ -1240,14 +1240,18 @@ class AgentService:
         return node
 
     @staticmethod
-    def _require_studio_mesh_generation(context):
+    def _require_studio_generation(context, output_type):
         chinese = context.state.get("__lang") == "cn"
+        if output_type == "svg":
+            task = "image_to_svg"
+            message = ("请在 Studio 主界面选择 UnlimitedSVG 预置生成并预览 SVG。" if chinese
+                       else "Use the UnlimitedSVG preset in the Studio main interface to generate and preview the SVG.")
+        else:
+            task = "image_to_3d"
+            message = ("请在 Studio 主界面选择 3D 预置生成并查看模型。" if chinese
+                       else "Use a 3D preset in the Studio main interface to generate and view the model.")
         raise AgentAPIError(
-            "studio_generation_required",
-            "请在 Studio 主界面选择 3D 预置生成并查看模型。"
-            if chinese else "Use a 3D preset in the Studio main interface to generate and view the model.",
-            409,
-            {"task": "image_to_3d", "generation_surface": "studio"},
+            "studio_generation_required", message, 409, {"task": task, "generation_surface": "studio"},
         )
 
     def _prepare(self, request, context):
@@ -1259,8 +1263,10 @@ class AgentService:
             raise AgentAPIError("task_required", "Supply an instruction, task or explicit preset.", 422)
         task_key = request.task.strip().lower().replace("-", "_").replace(" ", "_")
         task_key = chat.GENERATION_TASK_ALIASES.get(task_key, task_key)
+        if task_key == "image_to_svg":
+            self._require_studio_generation(context, "svg")
         if task_key == "image_to_3d":
-            self._require_studio_mesh_generation(context)
+            self._require_studio_generation(context, "mesh")
         if request.task and task_key not in chat.GENERATION_TASKS:
             raise AgentAPIError("invalid_task", "Use a task ID returned by capabilities or the preset catalog.", 422)
         if request.parameters and not request.preset_id:
@@ -1272,8 +1278,9 @@ class AgentService:
         catalog = self._catalog(context)
         if request.preset_id:
             selected = self._entry(request.preset_id, context, catalog)
-            if (selected.get("media_capability") or {}).get("output_type") == "mesh":
-                self._require_studio_mesh_generation(context)
+            output_type = (selected.get("media_capability") or {}).get("output_type")
+            if output_type in {"mesh", "svg"}:
+                self._require_studio_generation(context, output_type)
             catalog = {selected["name"]: selected}
         profile = (self._profile_snapshot(selected["name"], request.parameter_profile, context,
                                           request.expected_parameter_profile_fingerprint)["profile"]
