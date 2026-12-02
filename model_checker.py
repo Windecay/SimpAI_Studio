@@ -4437,6 +4437,16 @@ packages = {'base_package': {'id': 1,
      'info_links': ['https://modelscope.cn/models/Comfy-Org/YuE2', 'https://huggingface.co/Comfy-Org/YuE2'],
      'preset_sample': [],
  },
+ 'unlimited_svg_package': {
+     'id': 61,
+     'name': '[61]Unlimited图转SVG',
+     'note': '将单张图片转换为 SVG 矢量图',
+     'files': [
+         'text_encoders,unlimited_svg.safetensors,6681443528,864b016f16c87869efd82f81d85399a4ec4efe8ab8a8f7c273919431aa7c82d9,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/text_encoders/unlimited_svg.safetensors,https://huggingface.co/jtydhr88/Unlimited-SVG-ComfyUI/resolve/653891abd55c4b3b36d2738e04f8f0a4b37d919d/unlimited_svg.safetensors',
+     ],
+     'info_links': ['https://modelscope.cn/models/baidu/Unlimited-SVG', 'https://huggingface.co/jtydhr88/Unlimited-SVG-ComfyUI'],
+     'preset_sample': [],
+ },
 }
 MANUAL_DOWNLOAD_MAP = {
 }
