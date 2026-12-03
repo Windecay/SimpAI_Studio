@@ -50,9 +50,10 @@ comfy_compiler_group.add_argument("--disable-comfy-compiler", action="store_true
                                   help="Disable the Comfy model compiler.")
 comfy_compiler_group.add_argument("--enable-comfy-compiler", action="store_true",
                                   help="Explicitly enable the Comfy model compiler (Studio default).")
+args_parser.parser.add_argument("--disable-cuda-graphs", action="store_true", help="Disable CUDA graph capture in Comfyd while keeping the model compiler available.")
 
 args_parser.parser.add_argument("--reserve-vram", type=float, default=None, help="Set the amount of vram in GB you want to reserve for use by your OS/other software. By default some amount is reverved depending on your OS.")
-args_parser.parser.add_argument("--vram-headroom", type=float, default=None, help="Set the amount of vram in GB for DynamicVRAM to maintain as extra headroom.")
+args_parser.parser.add_argument("--vram-headroom", type=float, default=None, help="Set extra DynamicVRAM headroom in GiB. With automatic reservation the Windows NVIDIA compiler default is 1/16 of device VRAM, up to 2 GiB. Use 0 for the upstream default.")
 
 args_parser.parser.add_argument("--disable-backend", action='store_true',
                                 help="disable generate backend and ready to remote process", default=False)

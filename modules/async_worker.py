@@ -1345,7 +1345,9 @@ def worker():
             params_backend = async_task.params_backend.copy()
             input_images = params_backend.pop('input_images', None)
             params_backend.pop('ui_options', None)
-            reserved_vram = ads.get_admin_default('reserved_vram')
+            reserved_vram = args_manager.args.reserve_vram
+            if reserved_vram is None:
+                reserved_vram = ads.get_admin_default('reserved_vram')
             cache_ram_enable = ads.get_admin_default('cache_ram_enable')
             cache_ram = ads.get_admin_default('cache_ram') if cache_ram_enable else 0
             modify_vars = {}

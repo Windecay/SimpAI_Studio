@@ -1332,7 +1332,7 @@
   "Enabling with more infomation in logs.": "输出更详细日志内容",
   "Save default of system": "保存系统默认值",
   "Sync presets nav to guest": "同步预置导航给游客",
-  "Reserve VRAM to prevent OOM or Slow inference.": "预留显存以防止显存溢出(OOM)或推理变慢。",
+  "Use 0 for automatic VRAM reservation. Restart Comfyd when switching between automatic and manual reservation. An explicit --reserve-vram takes priority.": "设为 0 时自动预留显存。在自动与手动预留之间更改设置后，请重启 Comfyd。启动参数 --reserve-vram 优先。",
   "[BETA]Set RAM cache threshold. 0: Classic; >0: RAM Pressure mode (auto-purge when available RAM is low).": "[BETA]设置内存缓存阈值。0：经典模式；大于0：内存压力模式（可用内存低于此值时自动清理）。",
   "Wavespeed optimization strength to improve inference speed on FLUX presets.": "Wavespeed加速跳过步数的阈值，用于在Flux预设上提升推理速度。",
   "When disabled, always use Classic cache mode.": "当禁用时，始终使用经典内存模式。",

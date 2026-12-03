@@ -2489,7 +2489,7 @@ def set_extra_reserved_vram(reserved):
     reserved_vram = int(reserved_gb * 1024 * 1024 * 1024)
     default_reserved = _default_extra_reserved_vram()
 
-    if reserved_vram <= default_reserved:
+    if reserved_vram <= default_reserved and reserved_gb != args.reserve_vram:
         if EXTRA_RESERVED_VRAM != default_reserved:
             logging.info(f'reset EXTRA_RESERVED_VRAM={default_reserved / (1024 * 1024)}MB')
         EXTRA_RESERVED_VRAM = default_reserved

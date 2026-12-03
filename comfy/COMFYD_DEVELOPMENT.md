@@ -398,3 +398,10 @@
 - 沿用上游移除 DirectML 的改动，只保留自定义节点使用的状态查询。Studio 不再向 Comfyd 传递 `--directml`，Forge 的选项不变。
 - 保留从 Studio 同步的 llama.cpp CUDA 启动校验，两个启动入口采用上游 CUDA 版本提示。Memory compiler 和 CUDA graphs 仍默认关闭，显存卸载策略不变。
 - 两仓库的后端依赖声明对齐 frontend `1.59.11`、workflow templates `0.11.114`、embedded docs `0.5.17` 和 Kitchen `0.2.42`；aimdo 保持 `0.6.0`。
+
+## 2026-12-02 Windows 编译器显存预留
+
+- Studio 的 Comfyd 默认开启 Comfy compiler。在 Windows NVIDIA 设备上启用 DynamicVRAM、界面显存预留为 0 时，Comfyd 在启动时按每张卡 CUDA 可用总容量的 1/16 设置额外余量，每卡最多 2 GiB。aimdo 把该值加到显存压力预算，用来提前释放可卸载的模型页。实际空闲显存随工作流和其他进程变化。
+- 启动时显式指定 `--vram-headroom` 会使用给定值。`--vram-headroom 0` 对应上游额外余量，仍可使用编译器。显式 `--reserve-vram` 或界面保存的正数预留会停用自动额外余量。两项启动参数都写时，两项都生效。任务开始时优先使用显式 `--reserve-vram`，包括 0。
+- 设备的额外余量在 Comfyd 启动时确定。界面可以即时调整普通预留，在自动与手动之间更改设置后应重启 Comfyd。Studio 支持 `--disable-cuda-graphs` 单独关闭 CUDA 图，便于对照同一工作流。
+- 独立 GPU 进程使用相同的小张量计算和一页 32 MiB 模型内存，在相同的模拟预算压力下，额外余量为 0 时该页仍在显存，自动模式释放了该页。完整生成的速度需在出现停顿的工作流中比较预热后的每步耗时。

@@ -729,6 +729,7 @@ def _build_comfyd_launch_args(argv=None):
                 _append_comfyd_arg(mapped, comfy_flag, value)
 
     flag_mappings = (
+        ("--disable-cuda-graphs", "--disable-cuda-graphs"),
         ("--async-cuda-allocation", "--cuda-malloc"),
         ("--disable-async-cuda-allocation", "--disable-cuda-malloc"),
         ("--disable-attention-upcast", "--dont-upcast-attention"),

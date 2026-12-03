@@ -575,7 +575,7 @@ sys.argv[1:] = _comfyd_compiler_args(sys.argv[1:])
 import comfy.options
 comfy.options.enable_args_parsing()
 
-from comfy.cli_args import args, enables_dynamic_vram, get_console_log_level, get_file_log_outputs
+from comfy.cli_args import args, enables_dynamic_vram, get_console_log_level, get_file_log_outputs, vram_headroom_defaulted
 
 if args.list_feature_flags:
     import json
@@ -877,15 +877,30 @@ def dynamic_vram_supported():
     return False
 
 
+def _comfyd_aimdo_devices():
+    auto_headroom = (os.name == "nt" and vram_headroom_defaulted and args.reserve_vram is None
+                     and not args.disable_comfy_compiler and comfy.model_management.is_nvidia())
+    devices = []
+    for device in comfy.model_management.get_all_torch_devices():
+        headroom = int(args.vram_headroom * 1024 ** 3)
+        if auto_headroom:
+            headroom = min(comfy.model_management.get_total_memory(device) // 16, 2 * 1024 ** 3)
+            logging.info("Requesting %d MiB extra DynamicVRAM headroom for %s (compiler auto)", headroom // 1024 ** 2, device)
+        devices.append((device.index, headroom))
+    return devices
+
+
 if args.enable_dynamic_vram or (enables_dynamic_vram() and dynamic_vram_supported()):
     if (not args.enable_dynamic_vram) and (comfy.model_management.torch_version_numeric < (2, 8)):
         logging.warning("Unsupported Pytorch detected. DynamicVRAM support requires Pytorch version 2.8 or later (2.12+ is recommended). Falling back to legacy ModelPatcher. VRAM estimates may be unreliable especially on Windows")
     else:
+        aimdo_devices = _comfyd_aimdo_devices()
         try:
-            aimdo_initialized = comfy_aimdo.control.init_devices((d.index, int(args.vram_headroom * 1024 ** 3)) for d in comfy.model_management.get_all_torch_devices())
+            aimdo_initialized = comfy_aimdo.control.init_devices(aimdo_devices)
         except TypeError:
             # comfy-aimdo 0.4.9 protocol.
-            aimdo_initialized = comfy_aimdo.control.init_devices(d.index for d in comfy.model_management.get_all_torch_devices())
+            logging.warning("This comfy-aimdo version does not support per-device VRAM headroom")
+            aimdo_initialized = comfy_aimdo.control.init_devices(device_id for device_id, _ in aimdo_devices)
 
         if aimdo_initialized:
             if console_log_level == 'DEBUG':
