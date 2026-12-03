@@ -88,6 +88,14 @@
       "sections": ["Video Generation And Editing"]
     },
     {
+      "key": "anima_pose",
+      "title": {"en": "Anima Pose Transfer", "cn": "Anima 姿势迁移"},
+      "priority": 710,
+      "exclusive": true,
+      "keywords": ["anima-pose", "anima pose", "anima姿势", "anima 姿势", "role ref kv", "role-ref-kv", "anticpan"],
+      "sections": ["Anima Pose Transfer"]
+    },
+    {
       "key": "qwen_pose",
       "title": {"en": "Qwen2.1 Pose", "cn": "Qwen2.1姿势"},
       "priority": 710,

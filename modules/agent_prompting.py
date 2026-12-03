@@ -177,6 +177,12 @@ def guidance(entry, spec, lang, context=None):
             "and keep the user's original request in instruction. The image supplies appearance. "
             "Do not add image-number markers or layout JSON. Validate and preview before submission."
         )
+    if spec.get("prompt_mode") == "optional":
+        result.update(requires_final_prompt=False, prompt_policy=spec["prompt_policy"])
+        result["workflow"] = (
+            "Keep the user's request in instruction. The references can be used with an empty prompt. "
+            "For an additional text direction, read the selected skills and validate the final prompt."
+        )
     if spec.get("prompt_reference_format") == "none":
         result.update(format="none", prompt_language="none", requires_final_prompt=False,
                       skills=[], skill_ids=[], tools=[],
@@ -194,7 +200,7 @@ def guidance(entry, spec, lang, context=None):
 
 
 def validate(prompt, guide, instruction=""):
-    if guide.get("format") == "none":
+    if guide.get("format") == "none" or (guide.get("prompt_policy", {}).get("mode") == "optional" and not prompt.strip()):
         return {"state": "pass", "checks": [], "guidance_url": guide["guidance_url"]}
     from modules.canvas_danbooru_preflight import prompt_preflight_check
     from modules.lora_stack import TAG_PATTERN

@@ -45,8 +45,8 @@ SimpAI UI guide skill:
   `transparent background` at run time; do not duplicate it in the prompt.
   If deselected, supply the trigger or `isolated on a transparent background`
   yourself. No image, mask,
-  ControlNet or background removal component is needed. It shares the Anima
-  download package with `Anima` and `Anima-Reference`.
+  ControlNet or background removal component is needed. The Anima presets
+  share one download package.
 - Anima is a DiT anime model. It is slower than SDXL / Illustrious routes, but
   better for multi-character scenes, body structure, and limbs. Its style
   control is weaker; strict style direction normally needs targeted LoRA.
@@ -356,8 +356,9 @@ SimpAI UI guide skill:
 
 ## Pose And Camera
 
-- For pose transfer or pose-driven final-image edits, recommend QwenPose first.
-  MiniMax-H3(Pose) remains an alternative.
+- For general pose transfer or pose-driven final-image edits, recommend QwenPose first.
+  MiniMax-H3(Pose) remains an alternative. For anime illustrations, `Anima-Pose`
+  takes the character from the first image and the pose from the second.
 - For facial-expression editing, use `LivePortrait Exp` as the expression editor.
 - For pose preset workflows where image1 is the character/source image and
   image2 supplies the target body pose, recommend MiniMax-H3(Pose): it uses
@@ -393,6 +394,18 @@ SimpAI UI guide skill:
 - MiniMax-H3(Pose) and QwenPose are pose-driven final-image editors.
   SDPose-OOD and DWPose are OneKeyPose skeleton extraction presets.
 - Flux2-KleinPose is unavailable; use the active pose workflows above.
+
+## Anima Pose Transfer
+
+`Anima-Pose` takes the character's face and outfit from **Character Reference
+Image** (first image) and the pose, framing and placement from **Pose Reference
+Image** (second image). The second can be a drawing on white, which helps when
+clothing or body shape carries over from a full illustration. The output follows
+the second image's aspect ratio by default. Original characters need no trained
+character LoRA or trigger. The positive prompt starts empty. Users may add
+English tags or short English sentences for the expression, setting or light.
+The negative prompt is prefilled and editable. The dedicated Role Ref KV v3.1
+node leaves LoRA slot 1 available.
 
 ## Idol Image to 3D
 

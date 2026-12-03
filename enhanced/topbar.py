@@ -307,6 +307,7 @@ PRESET_STORE_ORDER = [
     "ChenkinXL",
     "Anima",
     "Anima-Reference",
+    "Anima-Pose",
     "Anima-RGBA",
     "Wan(I2V)",
     "Wan-Uni3C(I2V)",
@@ -1980,8 +1981,8 @@ def _build_canvas_media_capability(
         capability["interaction_requirements"] = interaction_requirements
     if director.get("automatic_routing") is False:
         capability["automatic_routing"] = False
-    if director.get("prompt_mode") == "none":
-        capability["prompt_mode"] = "none"
+    if director.get("prompt_mode") in ("none", "optional"):
+        capability["prompt_mode"] = director["prompt_mode"]
     return capability
 
 
@@ -2216,7 +2217,7 @@ def _build_preset_store_meta(state, copy_cached=True):
         if not preset_category and str(task_method).lower().removeprefix("scene_").startswith(("moss_image", "moss_reference")):
             preset_category = "MOSS"
         if not preset_category and str(task_method).lower().removeprefix("scene_") in {
-            "anima_aio", "anima_rgba", "anima_reference", "anima_character_reference", "anima_style_reference",
+            "anima_aio", "anima_rgba", "anima_reference", "anima_character_reference", "anima_style_reference", "anima_pose",
         }:
             preset_category = "Anima"
 

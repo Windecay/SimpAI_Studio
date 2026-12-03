@@ -175,6 +175,30 @@
       "contract_summary": "从共享 Rust 检索结果中筛选 prompt_tag，禁止自造标签；未匹配概念用英文 nltags。双参考用于同一角色，两个不同角色使用合照或拼图。"
     },
     {
+      "key": "anima_pose_prompting_en",
+      "title": "Anima Pose Transfer Prompting",
+      "doc": "anima_pose_prompting_en.md",
+      "language": "en",
+      "ownership": "manual_review",
+      "manual_required": true,
+      "auto_generated": false,
+      "edit_target": "docs/vlm_skills/anima_pose_prompting_en.md",
+      "reason": "Role Ref KV takes the character and pose from separate images.",
+      "contract_summary": "The first image supplies appearance and the second supplies pose and framing. The positive prompt is optional."
+    },
+    {
+      "key": "anima_pose_prompting_cn",
+      "title": "Anima 姿势迁移提示词",
+      "doc": "anima_pose_prompting_cn.md",
+      "language": "cn",
+      "ownership": "manual_review",
+      "manual_required": true,
+      "auto_generated": false,
+      "edit_target": "docs/vlm_skills/anima_pose_prompting_cn.md",
+      "reason": "Role Ref KV 分别使用角色参考图和姿势参考图。",
+      "contract_summary": "第一张图提供人物外观，第二张图提供姿势与构图。正向提示词可留空。"
+    },
+    {
       "key": "danbooru_prompt_review",
       "title": "Danbooru Prompt Review Gate",
       "doc": "danbooru_prompt_review.md",

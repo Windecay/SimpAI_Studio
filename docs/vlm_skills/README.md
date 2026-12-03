@@ -48,6 +48,8 @@ Documents:
 - `anima_reference_prompting_cn.md` / `anima_reference_prompting_en.md`:
   Anima reference generation, character/style themes, reference image roles,
   and single/multiple-character scene prompts.
+- `anima_pose_prompting_cn.md` / `anima_pose_prompting_en.md` describe the
+  two image roles and optional scene or expression prompt for `Anima-Pose`.
 - `danbooru_prompt_review.md`: optional second-pass review rules for final
   SDXL/Danbooru prompts, including scoring, conflict checks, and narrow prompt
   fixes before confirmation or submission.

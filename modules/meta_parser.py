@@ -63,6 +63,7 @@ def resolve_engine_class_display(template_engine, task_method):
             'il_v_pre_aio': 'Illustrious',
             'anima_aio': 'Anima',
             'anima_rgba': 'Anima',
+            'anima_pose': 'Anima',
             'moss_image_sft_aio_cn': 'MOSS-Image',
             'moss_reference': 'MOSS-Reference',
             'scene_moss_reference': 'MOSS-Reference',

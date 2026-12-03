@@ -3266,8 +3266,8 @@
       },
       "steps": [
         {
-          "en": "Choose Anima-RGBA. The preset selects Anima and Transparent Background styles, the RGBA LoRA at strength 1.0 and the RGBA VAE automatically. All three Anima presets share the same download package.",
-          "cn": "选择 Anima 透明生图。预置自动勾选 Anima 和“透明背景”风格，默认选择权重 1.0 的 RGBA LoRA 和 RGBA VAE；三个 Anima 预置共用同一个下载包。"
+          "en": "Choose Anima-RGBA. The preset selects Anima and Transparent Background styles, the RGBA LoRA at strength 1.0 and the RGBA VAE automatically. The Anima presets share one download package.",
+          "cn": "选择 Anima 透明生图。预置自动勾选 Anima 和“透明背景”风格，默认选择权重 1.0 的 RGBA LoRA 和 RGBA VAE。Anima 系列预置共用一个下载包。"
         },
         {
           "en": "Describe the subject, pose and framing without duplicating the transparency trigger. Example: no humans, strawberry shortcake, fruit, still life.",
@@ -3281,6 +3281,26 @@
       "keyPoint": {
         "en": "If the background remains opaque, deselect Transparent Background and enter (transparent background:1.3) in the prompt, keeping LoRA strength at 1.0. Raising the LoRA strength can add unwanted semi-transparent debris. Fine hair, glass and smoke may need manual review.",
         "cn": "背景仍不透明时，可取消“透明背景”风格，改在提示词中填写 (transparent background:1.3)，LoRA 权重保持 1.0；提高 LoRA 权重可能产生半透明杂点。细发丝、玻璃和烟雾等细节需要检查。"
+      }
+    },
+    "Anima-Pose": {
+      "intro": {
+        "en": "Draw an anime character from one illustration in the pose and framing of a second image. Original characters work without training a character LoRA or entering a trigger word.",
+        "cn": "用一张插画里的角色，按另一张图的姿势和构图重新绘制。原创角色也可以直接使用，无需训练角色 LoRA 或填写触发词。"
+      },
+      "inputs": {
+        "en": "Upload the face and outfit to “Character Reference Image” and the pose to “Pose Reference Image”. The second image can be an illustration or a pose drawing on white. The output follows its aspect ratio by default.",
+        "cn": "在“角色参考图”上传提供长相和衣着的插画，在“姿势参考图”上传提供动作和人物位置的图片。第二张可以用完整插画或白底姿势线稿，成图默认沿用它的宽高比。"
+      },
+      "steps": [
+        {
+          "en": "The positive prompt starts empty. To change the expression, setting or light, enter English tags or a short English sentence. You can edit the prefilled negative prompt.",
+          "cn": "正向提示词默认留空。想指定表情、场景或光线时，可以填写英文标签或简短的英文句子。反向提示词已预填，也可以修改。"
+        }
+      ],
+      "keyPoint": {
+        "en": "If the pose illustration also brings across its body shape or clothing, try a white-background pose drawing with the intended framing. The preset loads AnticPan Role Ref KV v3.1 automatically, leaving LoRA slot 1 available for your own LoRAs.",
+        "cn": "如果姿势图里的体型、袜子等细节也跟了过来，可以换成构图相同的白底线稿。预置自动加载 AnticPan Role Ref KV v3.1，LoRA 第 1 槽仍可自己使用。"
       }
     },
     "Anima-Reference": {

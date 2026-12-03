@@ -26434,7 +26434,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             image_relight: ['Relight', 'Flux2-AngleLight', 'Qwen2.1-Edit', 'OneKeyKontext'],
             image_style_transfer: ['StyleTransfer+', 'Qwen2.1-Edit'],
             image_face_swap: ['QwenFaceSwap', 'Qwen2.1-Edit', 'Swapface'],
-            image_pose_transfer: ['QwenPose', 'MiniMax-H3(Pose)', 'Qwen2.1-Edit'],
+            image_pose_transfer: ['QwenPose', 'MiniMax-H3(Pose)', 'Anima-Pose', 'Qwen2.1-Edit'],
             image_pose_extraction: ['OneKeyPose'],
             image_anime_to_real: ['Flux2-A2R', 'Krea2-A2R', 'QwenA2R', 'Qwen2.1-Edit'],
             image_view_synthesis: ['QwenMultiAngle', 'Qwen2.1-Edit', 'OneKeyKontext'],

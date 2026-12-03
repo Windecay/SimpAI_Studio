@@ -11,7 +11,8 @@
       "var_number5": 0, "var_number6": 0, "var_number7": 0, "var_number8": 0,
       "var_number9": 0, "var_number10": 0,
       "switch_option1": false, "switch_option2": false, "switch_option3": false, "switch_option4": false,
-      "model_type": 1, "model_type2": 1
+      "model_type": 1, "model_type2": 1,
+      "negative_prompt": "", "sampler": "euler", "scheduler": "simple"
     }
   },
   "2": {

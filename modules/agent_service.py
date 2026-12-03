@@ -587,7 +587,13 @@ class AgentService:
         output_type = capability.get("output_type") or entry.get("engine_type")
         studio_only = output_type in {"mesh", "svg"}
         fixed_prompt = entry["name"].casefold() == "onekeykontext"
-        prompt_mode = "none" if studio_only or capability.get("prompt_mode") == "none" else "preset_fixed" if fixed_prompt else "instruction"
+        prompt_mode = "instruction"
+        if studio_only or capability.get("prompt_mode") == "none":
+            prompt_mode = "none"
+        elif fixed_prompt:
+            prompt_mode = "preset_fixed"
+        elif capability.get("prompt_mode") == "optional":
+            prompt_mode = "optional"
         return {"preset_id": entry["name"], "backend_engine": entry.get("backend_engine"),
                 "automatic_routing": not studio_only and capability.get("automatic_routing") is not False and not fixed_prompt,
                 "prompt_mode": prompt_mode,
@@ -718,6 +724,8 @@ class AgentService:
         if spec["prompt_mode"] == "preset_fixed":
             spec["prompt_policy"] = {"mode": "preset_fixed", "editable": False,
                                      "requires_explicit_theme": True, "value": str(defaults.get("prompt") or "")}
+        elif spec["prompt_mode"] == "optional":
+            spec["prompt_policy"] = {"mode": "optional", "editable": True}
         from modules.agent_prompting import guidance
         spec["prompt_guidance"] = guidance(entry, spec, lang or context.state.get("__lang") or "en", context)
         return spec
@@ -1171,7 +1179,9 @@ class AgentService:
         for item in spec["parameters"]:
             if item.get("group") != "generation" and item.get("default") is not None:
                 params[item["id"]] = copy.deepcopy(item["default"])
-        prompt = request.instruction if request and request.instruction else params.get("prompt", entry.get("default_prompt", ""))
+        prompt = params.get("prompt", entry.get("default_prompt", ""))
+        if request and request.instruction and spec.get("prompt_mode") != "optional":
+            prompt = request.instruction
         params.update({"prompt": prompt, "negative_prompt": entry.get("default_prompt_negative", "")})
         resolution = copy.deepcopy(entry.get("resolution_config") or {})
         for target, source in (("profile", "resolution_control"), ("quantize", "default_resolution_quantize_step"),

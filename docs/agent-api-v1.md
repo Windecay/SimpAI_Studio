@@ -20,6 +20,8 @@ Qwen TTS 使用独立 `tts` 工具，不需要 preset。通过 capabilities 返�
 
 `instruction` 是用户原始需求；新增的 `prompt` 是实际用于模型生成的最终提示词。未提供 `prompt` 时保留原有行为，但选定模型的提示词检查仍执行。例如 Anima 可以保留中文 `instruction`，`prompt` 必须按规范使用英文标签及简短英文 nltags。请求同时传入 `prompt` 和 `parameters.prompt` 时，两者必须一致。预览返回 `source_instruction`、`prompt`、`prompt_guidance` 和 `plan.prompt_validation`；中文 Anima 提示词会返回 `needs_prompt`，不能直接提交。纯转换类任务仍可按预置要求使用空提示词。
 
+`Anima-Pose` 的 `prompt_mode` 为 `optional`。按顺序提供角色参考图和姿势参考图即可预览。省略 `prompt` 时使用预置的空正向提示词，`instruction` 单独保留。可以在 `prompt` 指定英文场景或表情，在 `negative_prompt` 修改默认反向提示词。
+
 JSON 请求以 UTF-8 字节发送，API JSON 响应明确使用 `application/json; charset=utf-8`，兼容 Windows PowerShell 5.1 的读取行为。若文字已全部变成问号或包含 Unicode 替换字符，返回 `text_encoding_error`，不启动生成。原文一旦在调用方丢失，服务端不能恢复，不能通过丢弃 `instruction` 继续提交。
 
 Windows PowerShell 示例：先用编辑器或文件工具将请求保存为 UTF-8 `request.json`，复用私密连接层提供的 `$privateHeaders` 与发现到的 `$previewUrl`。
