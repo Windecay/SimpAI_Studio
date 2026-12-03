@@ -17,7 +17,7 @@ from urllib.parse import quote, unquote
 
 import psutil
 import shared
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -133,8 +133,16 @@ def _user_did_from_payload(payload: Any = None, request: Request | None = None) 
     return "guest"
 
 
+def _gallery_scope(request: Request, did: str) -> str:
+    return hashlib.sha256(f"{_api_base(request)}\0{did}".encode()).hexdigest()[:32]
+
+
 def _library_for_request(payload: Any = None, request: Request | None = None) -> media_library.MediaLibrary:
-    return media_library.get_user_media_library(_user_did_from_payload(payload, request=request))
+    did = _user_did_from_payload(payload, request=request)
+    expected = request.headers.get("x-simpai-gallery-scope") if request is not None else None
+    if expected and expected != _gallery_scope(request, did):
+        raise HTTPException(status_code=409, detail="gallery_identity_changed")
+    return media_library.get_user_media_library(did)
 
 
 def _legacy_gallery_preview_url(
@@ -319,7 +327,8 @@ async def media_library_app(request: Request):
     library = _library_for_request(request=request)
     await _schedule_scan_if_needed(library)
     response = HTMLResponse(
-        render_media_library_html(root_path=_root_path(request), theme=theme, lang=lang),
+        render_media_library_html(root_path=_root_path(request), theme=theme, lang=lang,
+                                  library_scope=_gallery_scope(request, library.user_did)),
         headers={"Cache-Control": "no-store"},
     )
     credential = _cookie_value(request, "aitoken")
@@ -457,12 +466,15 @@ async def media_library_batch_update(request: Request, payload: dict = Body(defa
     ids = payload.get("ids") if isinstance(payload, dict) else None
     if not isinstance(ids, list) or not isinstance(payload.get("add_tags", []), list):
         return JSONResponse({"ok": False, "error": "ids and add_tags must be lists."}, status_code=400)
+    if "blur_hidden" in payload and not isinstance(payload["blur_hidden"], bool):
+        return JSONResponse({"ok": False, "error": "blur_hidden must be a boolean."}, status_code=400)
     library = _library_for_request(request=request)
     try:
         result = await run_in_threadpool(
             lambda: library.batch_update_user_metadata(
                 ids, add_tags=payload.get("add_tags"), rating=_optional_int(payload.get("rating")),
                 favorite=payload.get("favorite") if isinstance(payload.get("favorite"), bool) else None,
+                blur_hidden=payload.get("blur_hidden"),
             )
         )
     except ValueError as exc:
@@ -537,7 +549,9 @@ async def media_library_item(request: Request, media_id: str):
 async def media_library_update_item(request: Request, media_id: str, payload: dict = Body(default={})):  # noqa: B008
     if not isinstance(payload, dict):
         return JSONResponse({"ok": False, "error": "Payload must be an object."}, status_code=400)
-    allowed = {key: payload[key] for key in ("title", "tags", "rating", "favorite", "notes") if key in payload}
+    if "blur_hidden" in payload and not isinstance(payload["blur_hidden"], bool):
+        return JSONResponse({"ok": False, "error": "blur_hidden must be a boolean."}, status_code=400)
+    allowed = {key: payload[key] for key in ("title", "tags", "rating", "favorite", "blur_hidden", "notes") if key in payload}
     if "tags" in allowed and isinstance(allowed["tags"], str):
         allowed["tags"] = [value.strip() for value in allowed["tags"].split(",")]
     library = _library_for_request(request=request)

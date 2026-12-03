@@ -71,6 +71,8 @@ def _icon_font_css(font_url: str) -> str:
         "images": "\\f302",
         "search": "\\f002",
         "star": "\\f005",
+        "eye": "\\f06e",
+        "eye-slash": "\\f070",
         "rotate": "\\f2f1",
         "layer-group": "\\f5fd",
         "arrows-rotate": "\\f021",
@@ -135,7 +137,8 @@ def _icon_font_css(font_url: str) -> str:
 </style>'''
 
 
-def render_media_library_html(*, root_path: str = "", theme: str = "light", lang: str = "en") -> str:
+def render_media_library_html(*, root_path: str = "", theme: str = "light", lang: str = "en",
+                              library_scope: str = "") -> str:
     normalized_theme = "dark" if str(theme or "").lower().startswith("dark") else "light"
     normalized_lang = "cn" if str(lang or "").lower().startswith(("cn", "zh")) else "en"
     api_base = _join_url(root_path, "simpleai/gallery")
@@ -153,13 +156,15 @@ def render_media_library_html(*, root_path: str = "", theme: str = "light", lang
         "theme": normalized_theme,
         "lang": normalized_lang,
         "apiBase": api_base,
+        "libraryScope": library_scope,
+        "blurStorageKey": f"simpai.mediaLibrary.blur.{library_scope}" if library_scope else "",
         "assetBase": str(root_path or "").rstrip("/"),
         "cnUrl": cn_url,
         "studioUrl": studio_url,
     }
     config_json = json.dumps(config, ensure_ascii=False).replace("</", "<\\/")
     return f'''<!doctype html>
-<html lang="{normalized_lang}" data-theme="{normalized_theme}">
+<html lang="{normalized_lang}" data-theme="{normalized_theme}" class="media-blur-enabled">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -168,7 +173,13 @@ def render_media_library_html(*, root_path: str = "", theme: str = "light", lang
   <link rel="stylesheet" href="{css_url}">
   <link rel="stylesheet" href="{audio_css_url}">
   <link rel="stylesheet" href="{mesh_css_url}">
-  <script>window.simpleaiGalleryConfig = {config_json};</script>
+  <script>
+    window.simpleaiGalleryConfig = {config_json};
+    try {{
+      const key = window.simpleaiGalleryConfig.blurStorageKey;
+      if (key && localStorage.getItem(key) === '0') document.documentElement.classList.remove('media-blur-enabled');
+    }} catch (err) {{}}
+  </script>
   <script src="{i18n_url}"></script>
   <script src="{audio_script_url}" defer></script>
   <script src="{mesh_script_url}" defer></script>
@@ -215,6 +226,9 @@ def render_media_library_html(*, root_path: str = "", theme: str = "light", lang
         </button>
         <button class="icon-button" id="autoplay-toggle" type="button" title="Video autoplay" aria-label="Video autoplay" aria-pressed="true">
           <i class="fa fa-play"></i>
+        </button>
+        <button class="icon-button" id="blur-toggle" type="button" title="Blur marked thumbnails" aria-label="Blur marked thumbnails" aria-pressed="true">
+          <i class="fa fa-eye-slash" aria-hidden="true"></i>
         </button>
         <button class="icon-button" id="trash-view" type="button" title="Trash" aria-label="Trash" aria-pressed="false">
           <i class="fa fa-trash"></i>
@@ -295,6 +309,8 @@ def render_media_library_html(*, root_path: str = "", theme: str = "light", lang
           <div class="feed-toolbar-actions">
             <button class="text-button" id="selection-compare" type="button" hidden><i class="fa fa-clone"></i><span data-i18n="Compare">Compare</span></button>
             <button class="text-button" id="selection-edit" type="button" hidden><i class="fa fa-sliders"></i><span data-i18n="Edit selected">Edit selected</span></button>
+            <button class="text-button" id="selection-blur" type="button" hidden><i class="fa fa-eye-slash" aria-hidden="true"></i><span data-i18n="Mark for blur">Mark for blur</span></button>
+            <button class="text-button" id="selection-unblur" type="button" hidden><i class="fa fa-eye" aria-hidden="true"></i><span data-i18n="Remove blur mark">Remove blur mark</span></button>
             <select id="selection-collection" class="compact-select" aria-label="Collection" hidden></select>
             <button class="icon-button" id="selection-add-collection" type="button" title="Add to collection" aria-label="Add to collection" hidden><i class="fa fa-folder-plus"></i></button>
             <button class="icon-button" id="selection-remove-collection" type="button" title="Remove from collection" aria-label="Remove from collection" hidden><i class="fa fa-minus"></i></button>

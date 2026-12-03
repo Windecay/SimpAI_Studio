@@ -10,9 +10,13 @@
     const MAX_RENDERED = 180;
     const WINDOW_BUFFER_PX = 2400;
     const PAGE_SIZE = 48;
+    const BLUR_BATCH_SIZE = 120;
     const CARD_BODY_BASE_HEIGHT = 60;
     const factsTextWidths = new Map();
     const stoppedVideoPreviews = new WeakSet();
+    const pendingBlurIds = new Set();
+    const savedBlurMarks = new Map();
+    let blurWriteSerial = 0;
     let factsMeasureContext = null;
     const AUTOPLAY_STORAGE_KEY = 'simpai.mediaLibrary.videoAutoplay';
     const MAX_AUTOPLAY_BYTES = 256 * 1024 * 1024;
@@ -84,6 +88,7 @@
         pendingMutations: 0,
         removedIds: new Set(),
         itemsRefreshPending: false,
+        identityChanged: false,
         dateRefreshTimer: 0,
         toastTimer: 0,
         refreshing: false,
@@ -98,6 +103,7 @@
     let copyingOriginalImage = false;
     let viewerAudioController = null;
     let detailAudioController = null;
+    let renderedDetailItem = null;
 
     function disposeViewerAudioController() {
         if (viewerAudioController && typeof viewerAudioController.dispose === 'function') {
@@ -231,13 +237,29 @@
     }
 
     async function request(path, options) {
-        const response = await fetch(apiUrl(path), Object.assign({ credentials: 'same-origin' }, options || {}));
+        const beforeWrite = blurWriteSerial;
+        const headers = new Headers(options?.headers);
+        if (config.libraryScope && path.startsWith('/api/items')) headers.set('X-SimpAI-Gallery-Scope', config.libraryScope);
+        const response = await fetch(apiUrl(path), { credentials: 'same-origin', ...options, headers });
         let payload = null;
         try { payload = await response.json(); } catch (err) { payload = {}; }
+        if (response.status === 409 && payload.detail === 'gallery_identity_changed') {
+            state.identityChanged = true;
+            setBlurDisplay(true);
+            showToast(t('Your gallery identity changed. Reload this page.'), true);
+        }
         if (!response.ok || payload.ok === false) {
             const error = new Error(payload.error || `${response.status} ${response.statusText}`);
             error.payload = payload;
             throw error;
+        }
+        // An older list, detail or metadata response may arrive after a confirmed mark.
+        if (beforeWrite !== blurWriteSerial) {
+            const items = Array.isArray(payload.items) ? payload.items : payload.item ? [payload.item] : [];
+            for (const item of items) {
+                const saved = savedBlurMarks.get(item.media_id);
+                if (saved && saved.serial > beforeWrite) item.blur_hidden = saved.value;
+            }
         }
         return payload;
     }
@@ -298,6 +320,7 @@
     }
 
     function showToast(message, error) {
+        if (state.identityChanged && error) message = t('Your gallery identity changed. Reload this page.');
         if (!refs.toast) return;
         refs.toast.textContent = String(message || '');
         refs.toast.classList.toggle('is-error', !!error);
@@ -864,6 +887,29 @@
         refs.autoplayToggle.setAttribute('aria-label', t('Video autoplay'));
     }
 
+    function setBlurDisplay(enabled) {
+        document.documentElement.classList.toggle('media-blur-enabled', enabled);
+        if (!refs.blurToggle) return;
+        refs.blurToggle.title = t('Blur marked thumbnails');
+        refs.blurToggle.setAttribute('aria-label', refs.blurToggle.title);
+        refs.blurToggle.setAttribute('aria-pressed', String(enabled));
+        refs.blurToggle.querySelector('i').className = enabled ? 'fa fa-eye-slash' : 'fa fa-eye';
+        refs.blurToggle.disabled = !!state.identityChanged;
+    }
+
+    function syncBlurButton(button, item) {
+        if (!button) return;
+        const marked = !!item.blur_hidden;
+        const label = t(marked ? 'Remove blur mark' : 'Blur thumbnail');
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.setAttribute('aria-pressed', String(marked));
+        button.disabled = state.identityChanged || pendingBlurIds.has(item.media_id);
+        button.querySelector('i').className = marked ? 'fa fa-eye-slash' : 'fa fa-eye';
+        const caption = button.querySelector('span');
+        if (caption) caption.textContent = label;
+    }
+
     function mediaRatio(item) {
         const width = Number(item && item.width);
         const height = Number(item && item.height);
@@ -880,12 +926,13 @@
         const facts = cardFacts(item);
         const hasOriginal = hasOriginalImage(item);
         const copyLabel = escapeHtml(t('Copy original image'));
-        return `<article class="media-card${selected ? ' selected' : ''}${active ? ' active' : ''}" style="--media-ratio:${mediaRatio(item).toFixed(4)}" data-id="${escapeHtml(item.media_id)}" data-date="${escapeHtml(item.date_key || '')}">
+        return `<article class="media-card${selected ? ' selected' : ''}${active ? ' active' : ''}${item.blur_hidden ? ' is-blur-hidden' : ''}" style="--media-ratio:${mediaRatio(item).toFixed(4)}" data-id="${escapeHtml(item.media_id)}" data-date="${escapeHtml(item.date_key || '')}">
             <div class="media-card-preview" data-type="${escapeHtml(item.media_type)}" draggable="${hasOriginal}">${cardPreview(item)}<span class="media-kind">${escapeHtml(kind)}</span></div>
             <div class="media-card-overlay">
                 <button type="button" class="card-select" title="Select" aria-label="Select" aria-pressed="${state.selectedIds.has(item.media_id) ? 'true' : 'false'}"><i class="fa fa-check"></i></button>
                 <button type="button" class="card-copy-original" title="${copyLabel}" aria-label="${copyLabel}"${hasOriginal ? '' : ' hidden'}><i class="fa fa-copy"></i></button>
                 <button type="button" class="card-favorite${favorite ? ' is-favorite' : ''}" title="${escapeHtml(t('Favorites'))}" aria-label="${escapeHtml(t('Favorites'))}" aria-pressed="${favorite ? 'true' : 'false'}"><i class="fa fa-star"></i></button>
+                <button type="button" class="card-blur-hidden"><i aria-hidden="true"></i></button>
             </div>
             <div class="card-body"><div class="card-meta"><span class="card-name" title="${escapeHtml(item.title || item.name)}">${escapeHtml(item.title || item.name || '')}</span><span class="card-date">${escapeHtml(formatDate(item.date_key))}</span></div>
                 <div class="card-facts${factsNeedWrap(item, state.layout.metrics.innerWidth) ? ' is-wrapped' : ''}"><span class="card-resolution" title="${escapeHtml(t('Output dimensions'))}">${escapeHtml(facts.dimensions)}</span><span class="card-generation-time" title="${escapeHtml(facts.title)}">${escapeHtml(facts.duration)}</span></div>
@@ -1016,6 +1063,7 @@
             state.__lang,
             state.layout?.metrics.innerWidth,
             item.favorite ? '1' : '0',
+            !!item.blur_hidden, pendingBlurIds.has(item.media_id),
             Number(item.rating || 0),
             tags,
             selected ? '1' : '0',
@@ -1039,6 +1087,8 @@
 
         card.classList.toggle('selected', selected);
         card.classList.toggle('active', state.selectedId === item.media_id);
+        card.classList.toggle('is-blur-hidden', !!item.blur_hidden);
+        syncBlurButton(card.querySelector('.card-blur-hidden'), item);
         card.dataset.id = item.media_id;
         card.dataset.date = item.date_key || '';
         card.style.setProperty('--media-ratio', mediaRatio(item).toFixed(4));
@@ -1257,6 +1307,12 @@
             refs.selectionCompare.title = t('Select 2 to 4 media');
         }
         if (refs.selectionEdit) refs.selectionEdit.hidden = !state.selectionMode || count === 0 || state.trashMode;
+        const marking = pendingBlurIds.size > 0 && Array.from(state.selectedIds).some((id) => pendingBlurIds.has(id));
+        for (const button of [refs.selectionBlur, refs.selectionUnblur]) {
+            if (!button) continue;
+            button.hidden = !state.selectionMode || count === 0;
+            button.disabled = state.identityChanged || marking;
+        }
         if (refs.selectionCollection) refs.selectionCollection.hidden = !state.selectionMode || count === 0 || state.trashMode || !state.collections.length;
         if (refs.selectionAddCollection) refs.selectionAddCollection.hidden = !state.selectionMode || count === 0 || state.trashMode || !state.collections.length;
         if (refs.selectionRemoveCollection) refs.selectionRemoveCollection.hidden = !state.selectionMode || count === 0 || state.trashMode || !state.collectionId;
@@ -1633,7 +1689,7 @@
 
     function applyDetailItem(data) {
         if (data.media_id !== state.selectedId) throw new Error('Media item not found.');
-        const existing = state.itemById.get(data.media_id);
+        const existing = state.itemById.get(data.media_id) || (renderedDetailItem?.media_id === data.media_id ? renderedDetailItem : null);
         const previous = Object.assign({}, existing);
         const item = Object.assign(existing || {}, data);
         ['generation_duration_ms', 'generation_batch_duration_ms', 'generation_task_duration_ms', 'generation_batch_size']
@@ -1660,7 +1716,10 @@
             });
             refs.detail.querySelector('#detail-copy-prompt').disabled = false;
             refs.detail.querySelector('#detail-copy-settings').disabled = false;
+            syncBlurButton(refs.detail.querySelector('#detail-blur'), item);
         }
+        renderedDetailItem = item;
+        if (!!previous.blur_hidden !== !!item.blur_hidden) renderWindow(true);
         return item;
     }
 
@@ -1731,6 +1790,7 @@
     }
 
     function renderDetail(item, { pending = false } = {}) {
+        renderedDetailItem = item;
         disposeDetailAudioController();
         const metadata = item.generation_metadata && typeof item.generation_metadata === 'object' ? item.generation_metadata : {};
         const tags = Array.isArray(item.tags) ? item.tags.join(', ') : '';
@@ -1754,12 +1814,16 @@
                 <label for="detail-tags">${escapeHtml(t('Tags'))}</label><input id="detail-tags" value="${escapeHtml(tags)}" maxlength="640">
                 <label for="detail-rating">${escapeHtml(t('Rating'))}</label><select id="detail-rating"><option value="0">${escapeHtml(t('Unrated'))}</option>${[1, 2, 3, 4, 5].map((v) => `<option value="${v}" ${Number(item.rating) === v ? 'selected' : ''}>${escapeHtml(starRating(v))}</option>`).join('')}</select>
                 <label for="detail-notes">${escapeHtml(t('Notes'))}</label><textarea id="detail-notes" maxlength="4000">${escapeHtml(item.notes || '')}</textarea>
-                <div class="detail-actions"><button class="primary-button" type="button" id="detail-save"><i class="fa fa-floppy-disk"></i> ${escapeHtml(t('Save'))}</button><button class="secondary-button" type="button" id="detail-favorite"><i class="fa fa-star"></i> ${escapeHtml(item.favorite ? t('Unfavorite') : t('Favorite'))}</button></div>
+                <div class="detail-actions"><button class="primary-button" type="button" id="detail-save"><i class="fa fa-floppy-disk"></i> ${escapeHtml(t('Save'))}</button><button class="secondary-button" type="button" id="detail-favorite"><i class="fa fa-star"></i> ${escapeHtml(item.favorite ? t('Unfavorite') : t('Favorite'))}</button>
+                    <button class="secondary-button" type="button" id="detail-blur"><i aria-hidden="true"></i> <span></span></button></div>
             </div></section>
             <section class="detail-section"><h3>${escapeHtml(t('File'))}</h3><dl class="detail-grid"><dt>${escapeHtml(t('Name'))}</dt><dd>${escapeHtml(item.name || '')}</dd><dt>${escapeHtml(t('Date'))}</dt><dd>${escapeHtml(formatDate(item.date_key))}</dd><dt>${escapeHtml(t('Size'))}</dt><dd>${escapeHtml(formatBytes(item.size))}</dd><dt>${escapeHtml(t('Dimensions'))}</dt><dd>${item.width && item.height ? `${item.width} × ${item.height}` : '-'}</dd></dl></section>
             <section class="detail-section"><div class="detail-section-heading"><h3>${escapeHtml(t('Generation metadata'))}</h3><div class="detail-actions"><button class="secondary-button copy-prompt-button" type="button" id="detail-copy-prompt" title="${escapeHtml(copyPromptLabel)}" aria-label="${escapeHtml(copyPromptLabel)}"><i class="fa fa-copy"></i><span>${escapeHtml(copyPromptLabel)}</span></button><button class="secondary-button copy-prompt-button" type="button" id="detail-copy-settings"><i class="fa fa-copy"></i><span>${escapeHtml(t('Copy settings'))}</span></button></div></div>${detailLoadStatusMarkup()}<div id="detail-generation-fields">${generationFields(item)}</div></section>
             <section class="detail-section" id="detail-related" hidden></section>`;
         refs.detail.querySelector('#detail-save').addEventListener('click', () => saveDetail(item));
+        const blurButton = refs.detail.querySelector('#detail-blur');
+        syncBlurButton(blurButton, item);
+        blurButton.addEventListener('click', () => toggleThumbnailBlur(item.media_id));
         if (item.media_type === 'audio' && window.SimpAIAudioWaveform) {
             const detailHost = refs.detail.querySelector('.detail-preview');
             if (detailHost && typeof window.SimpAIAudioWaveform.createController === 'function') {
@@ -1824,9 +1888,10 @@
         try {
             const result = await request(`/api/items/${encodeURIComponent(item.media_id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
             const updated = result.item || result;
-            state.itemById.set(item.media_id, Object.assign(item, updated));
+            const cached = state.itemById.get(item.media_id);
+            Object.assign(cached || item, updated);
             renderWindow(true);
-            renderDetail(updated);
+            if (state.selectedId === item.media_id) renderDetail(cached || item);
             showToast(t('Saved'));
         } catch (err) {
             showToast(t('Unable to save changes'), true);
@@ -2111,6 +2176,61 @@
             if (state.favorite === true && !item.favorite) loadPage(true);
         } catch (err) {
             showToast(t('Unable to save changes'), true);
+        }
+    }
+
+    function refreshBlurControls() {
+        renderWindow(true);
+        if (renderedDetailItem && state.selectedId === renderedDetailItem.media_id && refs.detail.dataset.mediaId === state.selectedId) {
+            syncBlurButton(refs.detail.querySelector('#detail-blur'), state.itemById.get(state.selectedId) || renderedDetailItem);
+        }
+        updateSelectionControls();
+    }
+
+    function toggleThumbnailBlur(id) {
+        const item = state.itemById.get(id) || (renderedDetailItem?.media_id === id ? renderedDetailItem : null);
+        if (item) return writeThumbnailMarks([id], !item.blur_hidden, false);
+    }
+
+    async function writeThumbnailMarks(ids, marked, batch) {
+        if (!ids.length || state.identityChanged || ids.some((id) => pendingBlurIds.has(id))) return;
+        ids.forEach((id) => pendingBlurIds.add(id));
+        refreshBlurControls();
+        const updated = new Set();
+        try {
+            for (let start = 0; start < ids.length; start += BLUR_BATCH_SIZE) {
+                const group = ids.slice(start, start + BLUR_BATCH_SIZE);
+                const result = await request(batch ? '/api/items/batch' : `/api/items/${encodeURIComponent(group[0])}`, {
+                    method: batch ? 'POST' : 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: AbortSignal.timeout?.(45000),
+                    body: JSON.stringify(batch ? { ids: group, blur_hidden: marked } : { blur_hidden: marked })
+                });
+                const confirmed = batch ? new Set(result.updated) : new Set(
+                    result.item?.blur_hidden === marked ? [result.item.media_id] : []);
+                const serial = ++blurWriteSerial;
+                group.forEach((id) => {
+                    if (!confirmed.has(id)) return;
+                    savedBlurMarks.set(id, { serial, value: marked });
+                    const item = state.itemById.get(id);
+                    if (item) item.blur_hidden = marked;
+                    if (renderedDetailItem?.media_id === id) renderedDetailItem.blur_hidden = marked;
+                    updated.add(id);
+                });
+                if (start + BLUR_BATCH_SIZE < ids.length) refreshBlurControls();
+            }
+        } catch (err) {
+            // Earlier batches may already be saved; keep their confirmed results.
+        } finally {
+            ids.forEach((id) => pendingBlurIds.delete(id));
+            const partial = updated.size !== ids.length;
+            if (batch && partial && ids.length === state.selectedIds.size && ids.every((id) => state.selectedIds.has(id))) {
+                updated.forEach((id) => state.selectedIds.delete(id));
+            }
+            refreshBlurControls();
+            if (batch) {
+                showToast(t('Updated {updated} of {total} thumbnails').replace('{updated}', updated.size).replace('{total}', ids.length), partial);
+            } else if (partial) showToast(t('Unable to save changes'), true);
         }
     }
 
@@ -2558,6 +2678,13 @@
     function bindEvents() {
         refs.feed.addEventListener('dragstart', dragOriginalImage);
         refs.feed.addEventListener('click', (event) => {
+            const blurButton = event.target.closest('.card-blur-hidden');
+            if (blurButton) {
+                clearCardClickTimer();
+                event.stopPropagation();
+                toggleThumbnailBlur(blurButton.closest('.media-card').dataset.id);
+                return;
+            }
             const copyButton = event.target.closest('.card-copy-original');
             if (copyButton) {
                 clearCardClickTimer();
@@ -2652,6 +2779,8 @@
         refs.selectionRestore?.addEventListener('click', () => applySelectionAction('restore'));
         refs.selectionPurge?.addEventListener('click', () => applySelectionAction('purge'));
         refs.selectionCompare?.addEventListener('click', openCompare);
+        refs.selectionBlur?.addEventListener('click', () => writeThumbnailMarks(Array.from(state.selectedIds), true, true));
+        refs.selectionUnblur?.addEventListener('click', () => writeThumbnailMarks(Array.from(state.selectedIds), false, true));
         refs.selectionEdit?.addEventListener('click', () => {
             refs.batchEditor.hidden = !refs.batchEditor.hidden;
         });
@@ -2708,6 +2837,16 @@
             try { window.localStorage.setItem(AUTOPLAY_STORAGE_KEY, state.autoplayEnabled ? '1' : '0'); } catch (err) { }
             updateAutoplayControl();
             scheduleVideoAutoplay();
+        });
+        refs.blurToggle?.addEventListener('click', () => {
+            const enabled = !document.documentElement.classList.contains('media-blur-enabled');
+            setBlurDisplay(enabled);
+            try { if (config.blurStorageKey) localStorage.setItem(config.blurStorageKey, enabled ? '1' : '0'); } catch (err) { }
+        });
+        window.addEventListener('storage', (event) => {
+            if (!state.identityChanged && config.blurStorageKey && (event.key === config.blurStorageKey || event.key === null)) {
+                setBlurDisplay(event.newValue !== '0');
+            }
         });
         refs.purgeTrash?.addEventListener('click', () => emptyTrash());
         let searchTimer = 0;
@@ -2871,6 +3010,7 @@
         refs.collectionCreateForm = document.getElementById('collection-create-form');
         refs.collectionName = document.getElementById('collection-name');
         refs.autoplayToggle = document.getElementById('autoplay-toggle');
+        refs.blurToggle = document.getElementById('blur-toggle');
         refs.trashView = document.getElementById('trash-view');
         refs.selectionMode = document.getElementById('selection-mode');
         refs.refresh = document.getElementById('refresh-library');
@@ -2883,6 +3023,8 @@
         refs.selectionPurge = document.getElementById('selection-purge');
         refs.selectionCompare = document.getElementById('selection-compare');
         refs.selectionEdit = document.getElementById('selection-edit');
+        refs.selectionBlur = document.getElementById('selection-blur');
+        refs.selectionUnblur = document.getElementById('selection-unblur');
         refs.selectionCollection = document.getElementById('selection-collection');
         refs.selectionAddCollection = document.getElementById('selection-add-collection');
         refs.selectionRemoveCollection = document.getElementById('selection-remove-collection');
@@ -2932,6 +3074,7 @@
         await loadLocale();
         updateStaticTranslations();
         updateAutoplayControl();
+        setBlurDisplay(document.documentElement.classList.contains('media-blur-enabled'));
         updateViewControls();
         bindEvents();
         await Promise.all([loadDates(), loadOrganizers(), loadPresets()]);

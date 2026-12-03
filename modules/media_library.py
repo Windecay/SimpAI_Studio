@@ -35,7 +35,7 @@ from modules.mesh_media import MESH_EXTENSIONS, MESH_MIME_TYPES, is_mesh_file
 
 
 DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 VIDEO_EXTENSIONS = frozenset({".mp4", ".webm", ".mov", ".mkv"})
@@ -612,6 +612,7 @@ class MediaLibrary:
                                 tags_json TEXT NOT NULL DEFAULT '[]',
                                 rating INTEGER NOT NULL DEFAULT 0,
                                 favorite INTEGER NOT NULL DEFAULT 0,
+                                blur_hidden INTEGER NOT NULL DEFAULT 0,
                                 notes TEXT NOT NULL DEFAULT '',
                                 missing_at REAL,
                                 trashed_at REAL,
@@ -656,6 +657,7 @@ class MediaLibrary:
                             "generation_task_duration_ms": "INTEGER",
                             "generation_batch_size": "INTEGER",
                             "generation_info_version": "INTEGER NOT NULL DEFAULT 0",
+                            "blur_hidden": "INTEGER NOT NULL DEFAULT 0",
                         }
                         for column, definition in additions.items():
                             if column not in columns:
@@ -677,8 +679,11 @@ class MediaLibrary:
                             "CREATE INDEX IF NOT EXISTS idx_media_preset "
                             "ON media(preset_id, trashed_at, missing_at, created_at DESC, media_id DESC)"
                         )
-                        # Previously scanned date folders may contain newly supported media formats.
-                        connection.execute("UPDATE library_meta SET value='0' WHERE key='last_scan_at'")
+                        # Versions before 7 need a scan for additional media formats. V8 only adds a user flag.
+                        connection.execute(
+                            "UPDATE library_meta SET value='0' WHERE key='last_scan_at' AND "
+                            "COALESCE((SELECT CAST(value AS INTEGER) FROM library_meta WHERE key='schema_version'), 0) < 7"
+                        )
                         connection.execute(
                             "INSERT OR IGNORE INTO library_meta(key, value) VALUES('schema_version', ?)",
                             (str(SCHEMA_VERSION),),
@@ -723,6 +728,7 @@ class MediaLibrary:
             item["generation_metadata"] = _json_loads(generation_metadata_json, {})
         item["tags"] = _json_loads(item.pop("tags_json", "[]"), [])
         item["favorite"] = bool(item.get("favorite"))
+        item["blur_hidden"] = bool(item["blur_hidden"])
         item["is_trashed"] = bool(item.get("trashed_at"))
         item["is_missing"] = bool(item.get("missing_at"))
         item["updated_at_iso"] = _datetime.datetime.fromtimestamp(float(item.get("created_at") or 0)).isoformat(timespec="seconds") if item.get("created_at") else ""
@@ -1357,7 +1363,7 @@ class MediaLibrary:
             params.extend([decoded["created_at"], decoded["created_at"], decoded["id"]])
 
         order = "created_at DESC, media_id DESC" if sort == "newest" else "created_at ASC, media_id ASC"
-        sql = f"SELECT media_id, relative_path, date_key, name, media_type, mime, size, mtime_ns, created_at, width, height, duration_ms, preset_id, generation_task_id, generation_duration_ms, generation_batch_duration_ms, generation_task_duration_ms, generation_batch_size, title, tags_json, rating, favorite, notes, missing_at, trashed_at, trash_path, original_relative_path, indexed_at FROM media WHERE {' AND '.join(clauses)} ORDER BY {order} LIMIT ?"
+        sql = f"SELECT media_id, relative_path, date_key, name, media_type, mime, size, mtime_ns, created_at, width, height, duration_ms, preset_id, generation_task_id, generation_duration_ms, generation_batch_duration_ms, generation_task_duration_ms, generation_batch_size, title, tags_json, rating, favorite, blur_hidden, notes, missing_at, trashed_at, trash_path, original_relative_path, indexed_at FROM media WHERE {' AND '.join(clauses)} ORDER BY {order} LIMIT ?"
         params.append(limit + 1)
         with self._connect() as connection:
             rows = connection.execute(sql, params).fetchall()
@@ -1499,20 +1505,26 @@ class MediaLibrary:
     @_serialize_media_write
     def batch_update_user_metadata(
         self, media_ids: Iterable[Any], *, add_tags: Iterable[Any] | None = None,
-        rating: int | None = None, favorite: bool | None = None,
+        rating: int | None = None, favorite: bool | None = None, blur_hidden: bool | None = None,
     ) -> dict[str, Any]:
         self.initialize()
-        ids = list(dict.fromkeys(str(value or "") for value in media_ids if value))[:120]
+        ids = list(dict.fromkeys(str(value) for value in media_ids if value))
+        if blur_hidden is not None and len(ids) > 120:
+            raise ValueError("At most 120 media items can be marked per request.")
+        ids = ids[:120]
         tags = [_safe_text(value, 80).strip() for value in (add_tags or [])]
         tags = [value for value in tags if value][:80]
-        if not tags and rating is None and favorite is None:
+        if not tags and rating is None and favorite is None and blur_hidden is None:
             raise ValueError("No metadata changes supplied.")
+        # Thumbnail marks follow a record through the trash. Other batch metadata edits target the active library.
+        mark_only = blur_hidden is not None and not tags and rating is None and favorite is None
+        available = "missing_at IS NULL" if mark_only else "trashed_at IS NULL AND missing_at IS NULL"
         updated: list[str] = []
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             for media_id in ids:
                 row = connection.execute(
-                    "SELECT tags_json FROM media WHERE media_id = ? AND trashed_at IS NULL AND missing_at IS NULL",
+                    f"SELECT tags_json FROM media WHERE media_id = ? AND {available}",
                     (media_id,),
                 ).fetchone()
                 if not row:
@@ -1534,6 +1546,9 @@ class MediaLibrary:
                 if favorite is not None:
                     fields.append("favorite = ?")
                     values.append(1 if favorite else 0)
+                if blur_hidden is not None:
+                    fields.append("blur_hidden = ?")
+                    values.append(int(blur_hidden))
                 connection.execute(
                     f"UPDATE media SET {', '.join(fields)} WHERE media_id = ?", (*values, media_id)
                 )
@@ -1616,6 +1631,7 @@ class MediaLibrary:
         tags: Iterable[Any] | None = None,
         rating: int | None = None,
         favorite: bool | None = None,
+        blur_hidden: bool | None = None,
         notes: str | None = None,
     ) -> dict[str, Any] | None:
         self.initialize()
@@ -1640,15 +1656,22 @@ class MediaLibrary:
         if favorite is not None:
             updates.append("favorite = ?")
             params.append(1 if favorite else 0)
+        if blur_hidden is not None:
+            updates.append("blur_hidden = ?")
+            params.append(int(blur_hidden))
         if notes is not None:
             updates.append("notes = ?")
             params.append(_safe_text(notes, 4000))
         if not updates:
             return self.get_item(media_id, include_trashed=True)
         params.append(str(media_id or ""))
+        where = "media_id = ?"
+        if blur_hidden is not None:
+            where += " AND missing_at IS NULL"
         with self._connect() as connection:
-            connection.execute(f"UPDATE media SET {', '.join(updates)} WHERE media_id = ?", params)
-        return self.get_item(media_id, include_trashed=True)
+            if not connection.execute(f"UPDATE media SET {', '.join(updates)} WHERE {where}", params).rowcount:
+                return None
+        return self.get_item(media_id, include_trashed=True, refresh_generation_metadata=blur_hidden is None)
 
     @contextmanager
     def _file_move_transaction(self):
