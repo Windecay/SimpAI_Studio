@@ -30,6 +30,7 @@
             : fallback;
         const getProject = () => call(projectSource, 'getProject', {}) || {};
         const getNode = (id) => call(nodeSource, 'getNode', null, id);
+        const getRunResult = id => nodeSource.getRunResult?.(id) ?? getNode(id);
         const isQwenTtsNode = (node) => !!call(nodeSource, 'isQwenTtsNode', false, node);
         const nodeStatusState = (node) => call(stateSource, 'nodeStatusState', '', node);
         const isTerminalRunState = (state) => !!call(
@@ -106,14 +107,17 @@
 
         function controlResultRun(node, action) {
             return (async () => {
+                if (node?.producer?.inline_result_id) node = getRunResult(node.producer.inline_result_id);
                 const runId = node?.producer?.run_id || '';
                 if (!runId) {
                     showToast(t('This result has no run id.', '此 Result 没有 run id。'));
                     return null;
                 }
                 const project = getProject();
+                const presetNodeId = node.producer?.preset_node_id
+                    || (project.runs || []).find(run => run.id === runId)?.preset_node_id;
                 const runToken = node.producer?.pending_run_token || node.producer?.run_token || '';
-                const isCurrent = () => getProject() === project && getNode(node.id) === node
+                const isCurrent = () => getProject() === project && getRunResult(node.id) === node
                     && node.producer?.run_id === runId
                     && (node.producer?.pending_run_token || node.producer?.run_token || '') === runToken;
                 if (node?.producer?.qwen_tts_node_id) {
@@ -137,7 +141,7 @@
                 }
                 const response = await sendCanvasControlRunRequest(runId, action);
                 if (!isCurrent()) return { ok: false, error: 'run no longer current', response };
-                applyCanvasRunStatus(runId, node.id, node.producer?.preset_node_id, response);
+                applyCanvasRunStatus(runId, node.id, presetNodeId, response);
                 const actionLabel = action === 'skip' ? t('Skip', '跳过') : t('Stop', '停止');
                 showToast(response?.ok
                     ? t(`${action} requested.`, `${actionLabel}请求已发送。`)
@@ -146,7 +150,7 @@
                         `${actionLabel}失败：${response?.error || '未知错误'}`
                     ));
                 if (response?.ok && !isTerminalRunState(response?.state || '')) {
-                    pollCanvasRun(runId, node.id, node.producer?.preset_node_id);
+                    pollCanvasRun(runId, node.id, presetNodeId);
                 }
                 return response;
             })();
@@ -154,7 +158,7 @@
 
         function interruptResultRunForDeletion(node) {
             const runId = node?.producer?.run_id || '';
-            if (!node || node.type !== 'result' || !runId) return false;
+            if (!node || node.type !== 'result' || !runId || node.producer?.inline_result_id) return false;
             const project = getProject();
             const runs = Array.isArray(project.runs) ? project.runs : [];
             const run = runs.find(item => item.id === runId);
@@ -184,7 +188,7 @@
                     .catch((err) => warn('[SimpAI Canvas] delete-result Qwen TTS stop request failed', err));
                 return true;
             }
-            applyCanvasRunStatus(runId, node.id, node.producer?.preset_node_id, nextResponse);
+            applyCanvasRunStatus(runId, node.id, node.producer?.preset_node_id || run?.preset_node_id, nextResponse);
             Promise.resolve(sendCanvasControlRunRequest(runId, 'stop'))
                 .then((response) => {
                     if (!response?.ok) {

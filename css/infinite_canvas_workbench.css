@@ -15458,6 +15458,11 @@ html.simpai-gallery-frost-enabled .sai-media-browser-node .sai-media-browser-mai
 .sai-inline-preview-head .sai-param-group-toggle { flex: 1 1 auto; width: auto; min-width: 0; padding-left: 0; white-space: nowrap; }
 .sai-inline-preview-head > button:not(.sai-param-group-toggle) { flex: 0 0 28px; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--sai-canvas-muted); cursor: pointer; }
 .sai-inline-preview-head > button:disabled { opacity: .35; cursor: default; }
+.sai-inline-preview-head > button[hidden] { display: none; }
+.sai-preset-inline-preview[data-result-connected] { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 8px; }
+.sai-preset-inline-preview[data-result-connected] .sai-inline-preview-head { order: 1; }
+.sai-preset-inline-preview[data-result-connected] .sai-inline-preview-status { padding: 0; }
+.sai-preset-inline-preview[data-result-connected] .sai-inline-preview-message { order: 2; flex-basis: 100%; }
 .sai-inline-preview-body { overflow: hidden; border-radius: 10px; background: var(--sai-canvas-surface); }
 .sai-inline-preview-body[hidden],
 .sai-inline-preview-message[hidden],

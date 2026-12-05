@@ -865,6 +865,15 @@
         if (next.storage && opts.stripStorage !== false) delete next.storage;
         const sourceRuns = Array.isArray(next.runs) ? next.runs : [];
         const runById = new Map(sourceRuns.map(run => [run.id, run]));
+        const compactNode = node => {
+            const patch = buildProjectNodeStoragePatch(node, {
+                buildVlmChatStoragePatch,
+                compactAsset,
+                maxInlineDataUrlChars: maxInline,
+                stripAllMaterializedDataUrls: !!opts.stripAllMaterializedDataUrls
+            });
+            return isPatchObject(patch) && isPatchObject(patch.node) ? patch.node : node;
+        };
         const compactedNodes = (Array.isArray(next.nodes) ? next.nodes : []).map((node) => {
             if (node.type === 'result') {
                 const run = runById.get(node.producer?.run_id);
@@ -878,15 +887,9 @@
                     });
                 }
             }
-            const patch = buildProjectNodeStoragePatch(node, {
-                buildVlmChatStoragePatch,
-                compactAsset,
-                maxInlineDataUrlChars: maxInline,
-                stripAllMaterializedDataUrls: !!opts.stripAllMaterializedDataUrls
-            });
-            return isPatchObject(patch) && isPatchObject(patch.node)
-                ? patch.node
-                : node;
+            const stored = compactNode(node);
+            if (node.inline_result?.type === 'result') stored.inline_result = compactNode(node.inline_result);
+            return stored;
         });
         const nodesPatch = buildProjectNodesPatch(next, compactedNodes);
         Object.assign(next, isPatchObject(nodesPatch) && Array.isArray(nodesPatch.nodes)
@@ -894,7 +897,8 @@
             : { nodes: compactedNodes });
         const runLimit = Math.max(0, Number(opts.runHistoryLimit ?? 12));
         const recentIds = new Set((runLimit ? sourceRuns.slice(-runLimit) : []).map(run => run.id));
-        const activeResultRunIds = new Set((next.nodes || []).filter(node => node.type === 'result'
+        const results = (next.nodes || []).flatMap(node => node.inline_result ? [node, node.inline_result] : [node]);
+        const activeResultRunIds = new Set(results.filter(node => node.type === 'result'
             && node.producer?.run_id && (node.producer?.refreshing || node.source?.refreshing
                 || ['queued', 'running', 'waiting', 'preparing', 'cancelling', 'skipping'].includes(node.status?.state || node.status)))
             .map(node => node.producer.run_id));

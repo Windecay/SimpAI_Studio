@@ -388,7 +388,13 @@
             const idSet = new Set(deletableIds);
             idSet.forEach((id) => actionCall('stopResultPreviewPlayer', undefined, id));
             const deletableNodes = (project.nodes || []).filter(node => idSet.has(node.id));
-            actionCall('interruptDeletedResultRuns', undefined, deletableNodes);
+            for (const edge of project.edges || []) {
+                if (edge.type === 'generate' && idSet.has(edge.to) && !idSet.has(edge.from)) {
+                    actionCall('retainDisconnectedOutput', undefined, getNode(edge.from), getNode(edge.to), { deleting: true });
+                }
+            }
+            actionCall('interruptDeletedResultRuns', undefined, deletableNodes.flatMap(node => node.inline_result
+                ? [node, node.inline_result] : [node]));
             const outpaintOverlayState = actionCall('getOutpaintOverlayState', {}) || {};
             if (outpaintOverlayState.active && idSet.has(outpaintOverlayState.nodeId)) actionCall('hideOutpaintOverlay', undefined);
             const activeInlineTagCartNodeId = actionCall('getActiveInlineTagCartNodeId', '') || '';
@@ -712,9 +718,13 @@
             }
             if (edge && edge.type === 'generate') {
                 const result = getNode(edge.to);
+                const preset = getNode(edge.from);
+                actionCall('retainDisconnectedOutput', undefined, preset, result);
                 if (result?.producer?.preset_node_id === edge.from) {
+                    const working = preset?.detached_result_id === result.id;
                     applyResultProducerPatch(result, { preset_node_id: null });
-                    applyResultStatusPatch(result, { statusPatch: { state: 'manual', message: t('Preset output connection disconnected.', '已断开 preset 输出连接。') } });
+                    if (result.producer) delete result.producer.inline_result_id;
+                    if (!working) applyResultStatusPatch(result, { statusPatch: { state: 'manual', message: t('Preset output connection disconnected.', '已断开 preset 输出连接。') } });
                 }
                 if (result?.producer?.timeline_node_id === edge.from) {
                     applyResultProducerPatch(result, { timeline_node_id: null });

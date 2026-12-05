@@ -7063,7 +7063,7 @@ function initResolutionControlWidget(widget, options = {}) {
         if (widget) _rc_scheduleSourceSync(widget, widget.__rc_sync);
         if (widget && typeof widget.__rc_sync === 'function') {
             if (options === true || options.force === true) {
-                _rc_syncResolutionWidget(widget, widget.__rc_sync, { force: true });
+                _rc_syncResolutionWidget(widget, () => widget.__rc_sync(options), { force: true });
             } else {
                 _rc_scheduleResolutionWidgetSync(widget, widget.__rc_sync, { delay: 80, minInterval: 180 });
             }
@@ -7553,6 +7553,9 @@ function initResolutionControlWidget(widget, options = {}) {
         const oh = _ro_getSliderValue(targetHeightId);
         const source = mode ? readImageSource(getSourceIds()) : null;
         if (profileUsesProjectedChoices(profile)) {
+            if (widget.__rc_restoring_projected_size && ow > 0 && oh > 0) {
+                return { width: ow, height: oh, manual: true, profileMode: mode };
+            }
             const projectedKey = projectedChoiceKey(widget.__rc_projected_choice_key || defaultProjectedChoiceKey());
             if (projectedKey === 'origin' && !source) {
                 return { width: 0, height: 0, manual: false, profileMode: mode, waitingOriginal: true };
@@ -7642,6 +7645,7 @@ function initResolutionControlWidget(widget, options = {}) {
     };
 
     const setHiddenOverride = (enabled, commit = true) => {
+        if (!enabled) widget.__rc_restoring_projected_size = false;
         _rc_setCheckboxValue(targetOverrideId, enabled, commit);
         _rc_setCheckboxValue('scene_use_resolution_override_checkbox', enabled, false);
     };
@@ -7760,6 +7764,7 @@ function initResolutionControlWidget(widget, options = {}) {
 
     const commitProjectedChoice = (choice, commit = true) => {
         if (!choice) return false;
+        widget.__rc_restoring_projected_size = false;
         const choiceKey = projectedChoiceKey(choice.value);
         if (choice.pendingSource) {
             setHiddenOverride(false, commit);
@@ -7803,6 +7808,7 @@ function initResolutionControlWidget(widget, options = {}) {
     const applyRatio = (ratio, commit = true) => {
         if (!controlsAreInteractive()) return;
         if (!ratio) return;
+        widget.__rc_restoring_projected_size = false;
         const customMatch = String(ratio || "").match(/^(\d+)\s*[xX\u00d7*]\s*(\d+)\|custom$/);
         if (customMatch) {
             const w = parseInt(customMatch[1], 10);
@@ -7883,6 +7889,7 @@ function initResolutionControlWidget(widget, options = {}) {
         const h = pair.height;
         if (!(w > 0 && h > 0)) return false;
         clearManualInputState();
+        widget.__rc_restoring_projected_size = false;
         setHiddenOverride(true, commit);
         if (overrideToggle) overrideToggle.checked = true;
         _ro_setSliderValue(targetWidthId, w, { commit });
@@ -7938,7 +7945,8 @@ function initResolutionControlWidget(widget, options = {}) {
         return true;
     };
 
-    const syncFromHidden = () => {
+    const syncFromHidden = (options = {}) => {
+        if (window.SimpAIWorkspaceRecovery?.isApplyingValues?.()) return;
         const profile = getActiveProfile();
         const activeMode = profileMode(profile);
         const preprocessFitMode = profilePreprocessFitMode(profile);
@@ -7959,6 +7967,7 @@ function initResolutionControlWidget(widget, options = {}) {
             widget.__rc_profile_key = profileKey;
             widget.__rc_user_custom_resolution = false;
             widget.__rc_user_edit_mode = false;
+            widget.__rc_restoring_projected_size = false;
             widget.__rc_force_projected_default = true;
             widget.__rc_manual_draft = null;
             widget.__rc_manual_editing = false;
@@ -7981,17 +7990,41 @@ function initResolutionControlWidget(widget, options = {}) {
             const currentWidth = _ro_getSliderValue(targetWidthId);
             const currentHeight = _ro_getSliderValue(targetHeightId);
             const hasValidOverride = currentWidth > 0 && currentHeight > 0;
-            const sourceReady = !!readImageSource(getSourceIds());
-            const projectedKey = projectedChoiceKey(widget.__rc_projected_choice_key || defaultProjectedChoiceKey());
-            if (!sourceReady && hasValidOverride && !widget.__rc_user_custom_resolution) {
-                setHiddenOverride(false, true);
-                _ro_setSliderValue(targetWidthId, -1, { commit: true });
-                _ro_setSliderValue(targetHeightId, -1, { commit: true });
+            const source = readImageSource(getSourceIds());
+            const sourceReady = !!source;
+            if (options.restoreWorkspaceSize) {
+                widget.__rc_projected_choice_key = defaultProjectedChoiceKey();
+                widget.__rc_user_custom_resolution = false;
+                widget.__rc_restoring_projected_size = hasValidOverride && _rc_getCheckboxValue(targetOverrideId);
+                widget.__rc_force_projected_default = !widget.__rc_restoring_projected_size;
             }
-            const hasValidOverrideNow = _ro_getSliderValue(targetWidthId) > 0 && _ro_getSliderValue(targetHeightId) > 0;
-            const waitingForOriginalSource = !sourceReady && projectedKey === 'origin' && !hasValidOverrideNow;
-            if (!waitingForOriginalSource && ((widget.__rc_force_projected_default && sourceReady) || !hasValidOverrideNow)) {
-                commitProjectedChoice(getRememberedProjectedChoice() || getFirstProjectedChoice(), true);
+            if (widget.__rc_restoring_projected_size && hasValidOverride) {
+                // Keep the saved dimensions while the restored image decodes.
+                // Match the selected preset by its dimensions once the source is ready.
+                const sourceDecoded = sourceReady
+                    && (source.kind !== 'img' || source.node.naturalWidth > 0)
+                    && (source.kind !== 'video' || source.node.videoWidth > 0);
+                if (sourceDecoded) {
+                    const choice = getProjectedChoiceByKey(widget.__rc_projected_choice_key);
+                    if (choice?.width !== currentWidth || choice?.height !== currentHeight) {
+                        widget.__rc_user_custom_resolution = true;
+                        widget.__rc_projected_choice_key = `custom-area:${currentWidth * currentHeight}`;
+                    }
+                    widget.__rc_restoring_projected_size = false;
+                    widget.__rc_force_projected_default = false;
+                }
+            } else {
+                const projectedKey = projectedChoiceKey(widget.__rc_projected_choice_key || defaultProjectedChoiceKey());
+                if (!sourceReady && hasValidOverride && !widget.__rc_user_custom_resolution) {
+                    setHiddenOverride(false, true);
+                    _ro_setSliderValue(targetWidthId, -1, { commit: true });
+                    _ro_setSliderValue(targetHeightId, -1, { commit: true });
+                }
+                const hasValidOverrideNow = _ro_getSliderValue(targetWidthId) > 0 && _ro_getSliderValue(targetHeightId) > 0;
+                const waitingForOriginalSource = !sourceReady && projectedKey === 'origin' && !hasValidOverrideNow;
+                if (!waitingForOriginalSource && ((widget.__rc_force_projected_default && sourceReady) || !hasValidOverrideNow)) {
+                    commitProjectedChoice(getRememberedProjectedChoice() || getFirstProjectedChoice(), true);
+                }
             }
         }
         populateRatios();
@@ -8321,7 +8354,7 @@ function initResolutionControlWidget(widget, options = {}) {
     widget.dataset.rcInitialized = '1';
     widget.__rc_sync = syncFromHidden;
     _rc_scheduleSourceSync(widget, syncFromHidden);
-    _rc_syncResolutionWidget(widget, syncFromHidden, { force: true });
+    _rc_syncResolutionWidget(widget, () => syncFromHidden(options), { force: true });
 }
 
 function initResolutionControlWidgets(options = {}) {
@@ -8347,7 +8380,7 @@ function syncResolutionControlWidgets(options = {}) {
     if (!widgets.length) {
         if (appliedDefault || isScene) {
             window.__rc_resolution_empty_retry_timer = window.setTimeout(() => {
-                initResolutionControlWidgets();
+                initResolutionControlWidgets(options);
                 if (_rc_getResolutionWidgets().length) {
                     syncResolutionControlWidgets();
                 }
@@ -8358,7 +8391,7 @@ function syncResolutionControlWidgets(options = {}) {
     for (const widget of widgets) {
         if (widget && typeof widget.__rc_sync === 'function') {
             if (force) {
-                _rc_syncResolutionWidget(widget, widget.__rc_sync, { force: true });
+                _rc_syncResolutionWidget(widget, () => widget.__rc_sync(options), { force: true });
             } else {
                 _rc_scheduleResolutionWidgetSync(widget, widget.__rc_sync, { delay: 60, minInterval: 180 });
             }
@@ -8371,7 +8404,8 @@ function syncResolutionControlWidgets(options = {}) {
 function refreshResolutionControlSource(sourceId, reason) {
     simpaiUiTrace("log", '[UI-TRACE] resolution_control.source_refresh', { sourceId, reason });
     const reasonText = String(reason || '');
-    const mutatesSource = reasonText === 'upload' || reasonText === 'clear' || reasonText === 'change';
+    const mutatesSource = !window.SimpAIWorkspaceRecovery?.isApplyingValues?.()
+        && (reasonText === 'upload' || reasonText === 'clear' || reasonText === 'change');
     const delays = mutatesSource ? [0, 220, 900, 1800] : [80, 420];
     const token = (Number(window.__rc_resolution_source_refresh_token || 0) || 0) + 1;
     window.__rc_resolution_source_refresh_token = token;
@@ -8388,7 +8422,8 @@ function refreshResolutionControlSource(sourceId, reason) {
                 const wasInitialized = widget?.dataset?.rcInitialized === '1';
                 if (!wasInitialized) initResolutionControlWidget(widget, { force: delay === 0 });
                 _rc_markResolutionSourceDirty(widget);
-                if (mutatesSource) {
+                if (mutatesSource && (reasonText !== 'change' || !widget.__rc_restoring_projected_size)) {
+                    widget.__rc_restoring_projected_size = false;
                     const customArea = String(widget.__rc_projected_choice_key || '').startsWith('custom-area:');
                     widget.__rc_user_custom_resolution = customArea;
                     widget.__rc_force_projected_default = reasonText !== 'clear';

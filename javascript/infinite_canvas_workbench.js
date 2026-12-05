@@ -3209,6 +3209,7 @@
                     deleteTimelineClipById: (...args) => deleteTimelineClipById(...args),
                     stopResultPreviewPlayer: (...args) => CANVAS_RESULT_PREVIEW_CONTROLLER?.stopResultPreviewPlayer?.(...args),
                     interruptDeletedResultRuns,
+                    retainDisconnectedOutput: (...args) => CANVAS_RESULT_CONNECTION_CONTROLLER?.retainDisconnectedOutput?.(...args),
                     getOutpaintOverlayState: () => outpaintOverlayState,
                     hideOutpaintOverlay,
                     getActiveInlineTagCartNodeId: () => activeInlineTagCartNodeId,
@@ -4396,7 +4397,7 @@
             filterProjectEdges: (...args) => filterProjectEdges(...args),
             appendProjectEdge: (...args) => appendProjectEdge(...args),
             buildCanvasEdge: (...args) => buildCanvasEdge(...args),
-            ensureGenerateEdge: (...args) => ensureGenerateEdge(...args)
+            ensureGenerateEdge: (fromId, toId) => ensureGenerateEdge(fromId, toId, { receiveInlineOutput: true })
         },
         resultSource: {
             buildReservedResultNode: (...args) => buildReservedResultNode(...args)
@@ -5407,6 +5408,23 @@
         renderSource: SPECIAL_RESULT_BRIDGE_CONTEXT_SOURCE.renderSource,
         persistenceSource: {
             scheduleSave: (...args) => scheduleSave(...args)
+        },
+        outputSource: {
+            connectedResult: node => CANVAS_PRESET_RUN_RUNTIME_CONTROLLER.findConnectedResultNodeForPreset?.(node),
+            isActive: node => isResultRefreshing(node) || isCanvasRunActiveState(nodeStatusState(node)),
+            buildOutput: node => buildReservedResultNode({
+                position: presetResultBasePosition(node),
+                size: defaultResultNodeSize(),
+                title: `${node.title || 'Preset'} ${t('Output', '输出')}`,
+                producer: { preset_node_id: node.id, run_id: null, task_id: null },
+                collapsed: false
+            }),
+            appendOutput: (node, result) => {
+                const position = findOpenNodePosition(presetResultBasePosition(node), { w: result.w, h: result.h });
+                Object.assign(result, buildResultLayoutPatch(result, { position }));
+                Object.assign(project, buildProjectNodeAppendPatch(project, result));
+            },
+            focusNode: (...args) => focusNode(...args)
         },
         patchSource: {
             buildResultProducerPatch: (...args) => buildResultProducerPatch(...args),
@@ -10977,10 +10995,12 @@
     const refreshMainGalleryAfterCanvasRun = (...args) => CANVAS_GALLERY_REFRESH_CONTROLLER.refreshMainGalleryAfterCanvasRun?.(...args);
     const PRESET_RUN_RUNTIME_CONTEXT_SOURCE = {
         projectSource: {
-            getProject: () => project
+            getProject: () => project,
+            getWorkbenchUserContext: () => getWorkbenchUserContext()
         },
         nodeSource: {
-            getNode: (...args) => getNode(...args)
+            getNode: (...args) => getNode(...args),
+            getRunResult: (...args) => getRunResult(...args)
         },
         runSource: {
             buildCanvasRunResponsePatch: (...args) => buildCanvasRunResponsePatch(...args),
@@ -11143,6 +11163,7 @@
         },
         workflowSource: {
             ensureGenerateEdge: (...args) => ensureGenerateEdge(...args),
+            syncPresetRunOutput: (...args) => CANVAS_RESULT_CONNECTION_CONTROLLER.syncPresetRunOutput?.(...args),
             dockCanvasAgentPanelBottomLeft: (...args) => dockCanvasAgentPanelBottomLeft(...args),
             createCanvasAgentWorkflowGroup: (...args) => createCanvasAgentWorkflowGroup(...args)
         },
@@ -11177,6 +11198,7 @@
         },
         renderSource: {
             refreshResultNodePreviewDom: (...args) => refreshResultNodePreviewDom(...args),
+            syncNodePresentationDom: (node, el) => CANVAS_NODE_PRESENTATION_CONTROLLER?.syncNodeDom(node, el),
             refreshActiveResultInspector: (...args) => refreshActiveResultInspector(...args),
             renderStatus: (...args) => renderStatus(...args),
             renderRunQueuePanelIfOpen: (...args) => renderRunQueuePanelIfOpen(...args)
@@ -11197,6 +11219,7 @@
         },
         nodeSource: {
             getNode: (...args) => getNode(...args),
+            getRunResult: (...args) => getRunResult(...args),
             isQwenTtsNode: (...args) => isQwenTtsNode(...args)
         },
         stateSource: {
@@ -12885,8 +12908,8 @@
         CANVAS_PROJECT_PERSISTENCE_CONTROLLER.mutate(options);
     }
 
-    function pollUpdate() {
-        CANVAS_RESULT_STATUS_DOM_CONTROLLER.pollUpdate();
+    function pollUpdate(...args) {
+        CANVAS_RESULT_STATUS_DOM_CONTROLLER.pollUpdate(...args);
     }
 
     function ensureWorkbench() {
@@ -13143,6 +13166,21 @@
         return CANVAS_VIEWPORT_FIT_CONTROLLER.centerViewportOnWorld?.(worldX, worldY);
     }
 
+    function focusNode(node, options) {
+        if (!node || getNode(node.id) !== node) return;
+        const rect = getNodeRect(node);
+        CANVAS_SELECTION_CONTROLLER.setNodeSelectionPreservingGroup(node.id);
+        const x = rect.x + rect.w / 2;
+        const y = rect.y + rect.h / 2;
+        const visible = options?.keepViewportIfVisible && getVisibleWorldRect();
+        if (visible && x >= visible.x && x <= visible.x + visible.w && y >= visible.y && y <= visible.y + visible.h) {
+            CANVAS_SELECTION_CONTROLLER.updateSelectionDomClasses();
+        } else {
+            centerViewportOnWorld(x, y);
+        }
+        renderInspector();
+    }
+
     function ensureNodeResizeHandle(nodeEl, node) {
         return CANVAS_NODE_APPEARANCE_CONTROLLER.ensureNodeResizeHandle?.(nodeEl, node);
     }
@@ -13188,6 +13226,7 @@
         },
         refreshLayout: (nodeId, options) => refreshNodeLayoutForAgent(nodeId, 0, options),
         focusResult: node => focusNode(node),
+        viewAsset: (...args) => openAssetViewer(...args),
         resultAction: (node, action, button, evt) => CANVAS_NODE_ACTION_CONTROLLER.handleNodeAction(node, action, button, evt),
         selectResultAsset: (node, index) => CANVAS_RESULT_ASSET_CONTROLLER.selectResultAsset(node, index),
         onResultSelectionChange: () => { scheduleSave(); renderNodes(); },
@@ -15152,12 +15191,7 @@
         },
         viewportSource: {
             defaultNodeSize,
-            focusNode: (node) => {
-                if (!node) return;
-                CANVAS_SELECTION_CONTROLLER.setNodeSelectionPreservingGroup(node.id);
-                centerViewportOnWorld((node.x || 0) + (node.w || defaultNodeSize(node.type).w) / 2, (node.y || 0) + (node.h || defaultNodeSize(node.type).h) / 2);
-                renderAll();
-            }
+            focusNode
         },
         assetSource: {
             readAssetSize
@@ -15758,7 +15792,7 @@
     }
 
     function runPresetNodeFromUi(node, options) {
-        return styleSelectorRunPresetNodeFromUi?.(node, options, STYLE_SELECTOR_NODE_CONTEXT)
+        return styleSelectorRunPresetNodeFromUi?.(node, { inlineOutput: true, ...options }, STYLE_SELECTOR_NODE_CONTEXT)
             ?? { ok: false, error: 'preset run unavailable' };
     }
 
@@ -16168,8 +16202,8 @@
         return CANVAS_PRESET_RUN_RUNTIME_CONTROLLER.runDirectorSegmentedPresetNode(node, plan, opts);
     }
 
-    function ensureGenerateEdge(fromId, toId) {
-        return CANVAS_RESULT_CONNECTION_CONTROLLER.ensureGenerateEdge(fromId, toId);
+    function ensureGenerateEdge(fromId, toId, options) {
+        return CANVAS_RESULT_CONNECTION_CONTROLLER.ensureGenerateEdge(fromId, toId, options);
     }
 
     function resultNodeHasOutput(node) {
@@ -16362,6 +16396,7 @@
             getNode: (...args) => getNode(...args)
         },
         doubleClickSource: {
+            showPresetResultNode: node => CANVAS_RESULT_CONNECTION_CONTROLLER.showPresetResultNode?.(node),
             getInputPortHandleSelector: () => INPUT_PORT_HANDLE_SELECTOR,
             getConnectionTargetFromHandle: (...args) => getConnectionTargetFromHandle(...args),
             inputTargetEdges: (...args) => inputTargetEdges(...args),
@@ -16438,6 +16473,10 @@
 
     function getNode(id) {
         return project.nodes.find(node => node.id === id) || null;
+    }
+
+    function getRunResult(id) {
+        return WORKBENCH_CANVAS_RUN_POLLING.getProjectRunResult?.(project, id) || getNode(id);
     }
 
     function formatBytes(bytes) {

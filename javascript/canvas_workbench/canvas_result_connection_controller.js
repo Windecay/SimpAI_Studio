@@ -11,6 +11,7 @@
         const selectionSource = scope.selectionSource || {};
         const persistenceSource = scope.persistenceSource || {};
         const renderSource = scope.renderSource || {};
+        const outputSource = scope.outputSource || {};
         const languageSource = scope.languageSource || {};
         const uiSource = scope.uiSource || {};
         const call = (source, name, fallback, ...args) => typeof source[name] === 'function'
@@ -24,6 +25,91 @@
             return call(languageSource, 't', state.__lang === 'cn' || state.__lang === 'zh' ? cn : en, en, cn, state);
         };
         const buildCanvasEdge = (fromId, toId) => call(edgeSource, 'buildCanvasEdge', null, 'generate', { from: fromId, to: toId });
+        const isPreset = node => ['preset', 'classic'].includes(node?.type);
+        const isActive = node => !!call(outputSource, 'isActive', false, node);
+        const hasMedia = node => !!(node?.asset || node?.assets?.length);
+
+        function copyOutput(from, to, presetId, liveOutputId = null) {
+            const fields = ['status', 'preview', 'preview_frames', 'preview_step_key', 'error_details', 'run_events'];
+            if (hasMedia(from) || !hasMedia(to)) fields.push('asset', 'assets', 'selected_asset_index');
+            for (const key of fields) {
+                if (from[key] === undefined) delete to[key];
+                else to[key] = from[key];
+            }
+            to.source = { ...to.source, ...from.source };
+            to.producer = { ...to.producer, ...from.producer, preset_node_id: presetId };
+            if (liveOutputId) to.producer.inline_result_id = liveOutputId;
+            else delete to.producer.inline_result_id;
+        }
+
+        function receivePresetOutput(preset, receiver) {
+            if (!isPreset(preset) || receiver?.type !== 'result') return false;
+            const detached = getNode(preset.detached_result_id);
+            if (receiver === detached && isActive(detached)) {
+                delete preset.detached_result_id;
+                return true;
+            }
+            const output = detached || preset.inline_result;
+            if (!output || (!hasMedia(output) && !isActive(output))) return false;
+            if (hasMedia(receiver) && !isActive(output)) return false;
+            copyOutput(output, receiver, preset.id, isActive(output) ? output.id : null);
+            return true;
+        }
+
+        function retainDisconnectedOutput(preset, result, options) {
+            if (!isPreset(preset) || result?.type !== 'result') return;
+            // A receiving node may only be displaying a run owned by the preset.
+            if (result.producer?.inline_result_id) return;
+            if (isActive(result) && result.producer?.run_id) {
+                if (!options?.deleting) preset.detached_result_id = result.id;
+                return;
+            }
+            if (preset.detached_result_id === result.id) delete preset.detached_result_id;
+            if (!hasMedia(result)) return;
+            const output = call(outputSource, 'buildOutput', null, preset);
+            if (!output) return;
+            copyOutput(result, output, preset.id);
+            preset.inline_result = output;
+        }
+
+        function syncPresetRunOutput(preset, result) {
+            if (!isPreset(preset)) return;
+            const detached = preset.detached_result_id === result.id;
+            if (preset.inline_result !== result && !detached) return;
+            for (const edge of getProject().edges || []) {
+                if (edge.type !== 'generate' || edge.from !== preset.id) continue;
+                const receiver = getNode(edge.to);
+                if (receiver?.producer?.inline_result_id === result.id) {
+                    copyOutput(result, receiver, preset.id, isActive(result) ? result.id : null);
+                }
+            }
+            if (detached && !isActive(result)) retainDisconnectedOutput(preset, result);
+        }
+
+        function showPresetResultNode(preset) {
+            if (!isPreset(preset) || getNode(preset.id) !== preset) return;
+            const connected = call(outputSource, 'connectedResult', null, preset);
+            if (connected) {
+                call(outputSource, 'focusNode', undefined, connected, { keepViewportIfVisible: true });
+                return;
+            }
+            if (call(nodeSource, 'isNodeLocked', false, preset)) {
+                showToast(t('Locked nodes cannot change connections', '锁定节点不能修改连接'));
+                return;
+            }
+            const detached = getNode(preset.detached_result_id);
+            const useDetached = detached?.type === 'result' && isActive(detached);
+            const result = useDetached ? detached : preset.inline_result || call(outputSource, 'buildOutput', null, preset);
+            if (!result) return;
+            call(historySource, 'pushHistory', undefined, 'Show result node');
+            if (!useDetached) call(outputSource, 'appendOutput', undefined, preset, result);
+            delete preset.inline_result;
+            delete preset.detached_result_id;
+            Object.assign(result, call(patchSource, 'buildResultProducerPatch', {}, result, { preset_node_id: preset.id }));
+            ensureGenerateEdge(preset.id, result.id);
+            call(renderSource, 'mutate', undefined);
+            call(outputSource, 'focusNode', undefined, result, { keepViewportIfVisible: true });
+        }
 
         function writeResultConnection(fromId, toId, from, to, automatic) {
             call(edgeSource, 'filterProjectEdges', undefined, edge => !(edge.type === 'generate' && edge.to === toId));
@@ -32,9 +118,10 @@
                 ? { qwen_tts_node_id: fromId, preset_node_id: null, timeline_node_id: null }
                 : (from.type === 'timeline'
                     ? { timeline_node_id: fromId, preset_node_id: null, qwen_tts_node_id: null }
-                    : { preset_node_id: fromId, timeline_node_id: null, qwen_tts_node_id: null });
+                    : { preset_node_id: fromId, timeline_node_id: null, qwen_tts_node_id: null, inline_result_id: null });
             if (automatic) Object.assign(producer, { run_id: null, task_id: null });
             Object.assign(to, call(patchSource, 'buildResultProducerPatch', {}, to, producer));
+            if (receivePresetOutput(from, to)) return;
             let message;
             if (automatic) {
                 message = isQwenTtsNode(from)
@@ -77,6 +164,14 @@
                 showToast(t('Locked nodes cannot change connections', '锁定节点不能修改连接'));
                 return;
             }
+            if (isActive(to) && from.detached_result_id !== toId) {
+                if (to.producer?.preset_node_id === fromId) {
+                    call(selectionSource, 'selectConnectionNode', undefined, toId);
+                } else {
+                    showToast(t('This result already has an active run.', '这个结果节点已有运行中的任务。'));
+                }
+                return;
+            }
             if (!options || options.history !== false) call(historySource, 'pushHistory', undefined, 'Connect result edge');
             writeResultConnection(fromId, toId, from, to, false);
             call(selectionSource, 'selectConnectionNode', undefined, toId);
@@ -99,17 +194,21 @@
                     : t('and connected preset output automatically', '并已自动连接 preset 输出');
         }
 
-        function ensureGenerateEdge(fromId, toId) {
+        function ensureGenerateEdge(fromId, toId, options) {
             const project = getProject();
             const edges = Array.isArray(project.edges) ? project.edges : [];
             const existing = edges.find(edge => edge.type === 'generate' && edge.from === fromId && edge.to === toId);
             if (existing) return existing;
             const edge = buildCanvasEdge(fromId, toId);
             call(edgeSource, 'appendProjectEdge', undefined, edge);
+            if (options?.receiveInlineOutput) {
+                const result = getNode(toId);
+                if (result?.status?.state === 'reserved') receivePresetOutput(getNode(fromId), result);
+            }
             return edge;
         }
 
-        return { createGenerateEdge, ensureGenerateEdge, connectPendingResultSource };
+        return { createGenerateEdge, ensureGenerateEdge, connectPendingResultSource, retainDisconnectedOutput, showPresetResultNode, syncPresetRunOutput };
     }
 
     window.SimpAICanvasWorkbenchResultConnection = Object.assign(

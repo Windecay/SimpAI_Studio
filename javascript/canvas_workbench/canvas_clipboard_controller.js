@@ -453,6 +453,8 @@
                 };
             }
             if (node.type === 'preset' || node.type === 'classic') {
+                delete node.inline_result;
+                delete node.detached_result_id;
                 const uploadSlots = {};
                 const slots = node.type === 'classic'
                     ? (configCall('getVisibleClassicUploadSlots', [], node) || [])
@@ -498,6 +500,7 @@
             if (node.type === 'compare') applyCompareStatePatch(node, { inputs: {} });
             if (node.type === 'result') {
                 applyResultProducerPatch(node, { preset_node_id: null, run_id: null, task_id: null });
+                if (node.producer) delete node.producer.inline_result_id;
                 if (node.status && !node.asset) {
                     applyResultStatusPatch(node, { statusPatch: {
                         state: 'manual',

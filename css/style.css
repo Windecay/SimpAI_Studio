@@ -2502,6 +2502,11 @@ html.simpai-scene-parameter-normalized #general_setting_tabs button[data-tab-id=
   transform: none !important;
 }
 
+.simpai-sketch.has-outpaint-control > .canvas-tooltip,
+#scene_canvas[data-simpai-outpaint-enabled="1"] > .canvas-tooltip {
+  --canvas-tooltip-bottom: calc(26px + var(--simpai-sketch-outpaint-height, 0px));
+}
+
 .canvas-tooltip-info {
   position: absolute;
   top: auto !important;

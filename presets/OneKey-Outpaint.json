@@ -8,7 +8,7 @@
         "scene_frontend": {
             "version": "m1.1",
             "theme": ["Flux_OneKey-Outpaint"],
-            "theme_title": "Flux.1 One-Key Outpaint [Click the brush at bottom-right, hold Shift + Left-click to set the area]",
+            "theme_title": "Flux.1 One-Key Outpaint",
             "disvisible": ["scene_additional_prompt", "scene_additional_prompt_2","scene_input_image1", "scene_input_image2", "scene_video", "scene_audio", "scene_refiner_model", "scene_switch_option1", "scene_switch_option2", "scene_switch_option3", "scene_switch_option4",
                 "scene_var_number", "scene_var_number2", "scene_var_number3", "scene_var_number4", "scene_var_number5", "scene_var_number6", "scene_steps", "scene_aspect_ratio","sam3_input_video","sam3_mask_video"],
             "task_method": {

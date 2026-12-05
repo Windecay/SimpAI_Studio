@@ -722,7 +722,7 @@ ${(mode === 'ip' && ipMax > 1) ? `<label class="sai-node-field sai-node-range"><
 <div class="sai-preset-param-list">${renderPresetParamGroups(node)}</div>
 <div class="sai-node-foot" data-preset-live-status hidden></div>
 ${presentationSource.renderInlinePreviewHtml?.(node) || ''}
-<button type="button" class="sai-node-handle sai-node-handle-out" data-handle-out="preset" title="${escapeHtml(t('Generated output', '生成输出'))}"></button>`;
+<button type="button" class="sai-node-handle sai-node-handle-out" data-handle-out="preset" title="${escapeHtml(localizeCanvasLabel('Double-click to show result node'))}"></button>`;
         }
 
         function isClassicRunDisabled(node) {
@@ -782,7 +782,7 @@ ${renderPresetSpecialController(node)}
 <div class="sai-preset-param-list">${renderPresetParamGroups(node, params)}</div>
 <div class="sai-node-foot" data-preset-live-status hidden></div>
 ${presentationSource.renderInlinePreviewHtml?.(node) || ''}
-<button type="button" class="sai-node-handle sai-node-handle-out" data-handle-out="preset" title="${escapeHtml(t('Generated output', '生成输出'))}"></button>`;
+<button type="button" class="sai-node-handle sai-node-handle-out" data-handle-out="preset" title="${escapeHtml(localizeCanvasLabel('Double-click to show result node'))}"></button>`;
         }
 
         return {

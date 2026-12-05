@@ -165,10 +165,11 @@
             } else if (action === 'replace-image' && node.type !== 'result') {
                 call('replaceNodeImage', node);
             } else if (action === 'toggle-image-frameless' && ['image', 'result'].includes(node.type)) {
-                call('pushHistory', call('isImageNodeFrameless', node) ? 'Show image frame' : 'Hide image frame');
-                Object.assign(node, call('buildMediaNodeStatePatch', node, {
-                    displayMode: call('isImageNodeFrameless', node) ? 'card' : 'frameless'
-                }));
+                const frameless = call('isImageNodeFrameless', node);
+                call('pushHistory', frameless ? 'Show image frame' : 'Hide image frame');
+                const displayMode = frameless ? 'card' : 'frameless';
+                if (node.type === 'result') node.display_mode = displayMode;
+                else Object.assign(node, call('buildMediaNodeStatePatch', node, { displayMode }));
                 call('mutate', { inspector: selectionSource.getSelectedNodeId?.() === node.id });
             } else if (action === 'edit-mask') {
                 call('openMaskEditor', node);
@@ -193,6 +194,12 @@
 
         function handleNodeActionEvent(node, evt) {
             if (!evt?.target) return false;
+            if (evt.detail === 0 && ['preset', 'classic'].includes(node.type) && evt.target.closest('[data-handle-out="preset"]')) {
+                evt.preventDefault();
+                evt.stopPropagation();
+                doubleClickCall('showPresetResultNode', node);
+                return true;
+            }
             const actionElement = evt.target.closest('[data-node-action]');
             if (!actionElement) return false;
             evt.preventDefault();
@@ -280,6 +287,12 @@
         }
 
         function handleNodeDoubleClick(node, evt) {
+            if (['preset', 'classic'].includes(node.type) && evt.target.closest('[data-handle-out="preset"]')) {
+                evt.preventDefault();
+                evt.stopPropagation();
+                doubleClickCall('showPresetResultNode', node);
+                return;
+            }
             const resultAsset = evt.target.closest('[data-result-asset-index]');
             if (resultAsset && node.type === 'result') {
                 evt.preventDefault();

@@ -6074,11 +6074,12 @@ function sceneOutpaintContext(systemParams) {
     const method = sceneTaskMethodForTheme(frontend, theme);
     // Ordinary WebUI receives a projected state, not the original scene_frontend.
     const taskMethod = state.__scene_task_method || method.value;
+    const isFlux = taskMethod === "ok_outpaint";
     const isScene = !!state.__is_scene_frontend || sceneThemeBelongsToFrontend(frontend, theme);
     const enabled = isScene && matchesTheme
-        && (taskMethod === "qwen_image21_outpaint"
+        && (isFlux || taskMethod === "qwen_image21_outpaint"
             || sceneBoolValueForTheme(frontend, "canvas_outpaint_control", theme, false));
-    return { enabled, theme, key: `${state.__preset || ""}:${theme}`, frontend };
+    return { enabled, isFlux, theme, key: `${state.__preset || ""}:${theme}`, frontend };
 }
 
 function readSceneOutpaintValue(id, fallback) {
@@ -6145,7 +6146,7 @@ function syncSceneCanvasOutpaintMode(systemParams) {
         values[direction] = samePreset ? readSceneOutpaintValue(`scene_var_number${index}`, fallback) : Number(fallback);
     }
     const config = {
-        enabled: context.enabled, key: context.key, values, defaultValues,
+        enabled: context.enabled, key: context.key, isFlux: context.isFlux, values, defaultValues,
         lang: String(state.__lang || "en").toLowerCase().startsWith("en") ? "en" : "cn",
         maxMegapixels: samePreset
             ? readSceneOutpaintValue("scene_var_number3", defaults.scene_var_number3 ?? byTheme("var_number3", 0))
@@ -6176,7 +6177,9 @@ async function applySceneOutpaintSubmitValues(args, indices) {
         window.alert(message);
         throw new Error(message);
     }
-    for (const index of [3, ...Object.values(SCENE_OUTPAINT_FIELDS)]) {
+    const fields = Object.values(SCENE_OUTPAINT_FIELDS);
+    if (!context.isFlux) fields.push(3);  // Qwen generation canvas limit.
+    for (const index of fields) {
         const id = `scene_var_number${index}`;
         if (Number.isInteger(indices[id])) args[indices[id]] = readSceneOutpaintValue(id, args[indices[id]]);
     }

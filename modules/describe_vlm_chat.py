@@ -7110,9 +7110,15 @@ _ANIMA_PERIOD_RE = re.compile(r"(?:^|,\s*)(?:newest|recent|mid|early|old|year\s+
 _ANIMA_RATING_RE = re.compile(r"(?:^|,\s*)(?:safe|sensitive|nsfw|explicit)(?:\s*,|$)", re.I)
 
 
-def _is_anima_positive_prompt(prompt):
+def _is_anima_positive_prompt(prompt, *, allow_scene_lines=False):
     source = LORA_TAG_PATTERN.sub("", str(prompt or "")).strip()
-    if not source or _ANIMA_PROMPT_CJK_RE.search(source) or source.count(",") < 4:
+    if not source or _ANIMA_PROMPT_CJK_RE.search(source):
+        return False
+    if allow_scene_lines and "\n" in source:
+        head = source.splitlines()[0]
+        if "," in head or re.fullmatch(r"[1-6]\s*(?:girls?|boys?)|no[ _]+humans|multiple[ _]+others", head, re.I):
+            return True
+    if source.count(",") < 4:
         return False
     return bool(
         _ANIMA_QUALITY_RE.search(source)
@@ -7124,7 +7130,9 @@ def _is_anima_positive_prompt(prompt):
 def _repair_creative_anima_prompt(item, source_prompt=""):
     action = dict(item) if isinstance(item, dict) else {}
     prompt = str(action.get("prompt") or "").strip()
-    if not prompt or not _is_anima_prompt_target({"preset": action.get("preset")}) or _is_anima_positive_prompt(prompt):
+    preset = action.get("preset")
+    ordinary_anima = str(preset or "").strip().lower() in {"anima", "anima动漫"}
+    if not prompt or not _is_anima_prompt_target({"preset": preset}) or _is_anima_positive_prompt(prompt, allow_scene_lines=ordinary_anima):
         return action
 
     from modules import canvas_vlm_agent

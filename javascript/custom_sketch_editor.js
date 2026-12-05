@@ -315,6 +315,12 @@
             .simpai-sketch.is-outpainting canvas[data-role="background"] {
                 opacity: 0;
             }
+            .simpai-sketch.is-outpainting .simpai-sketch__stage :is(canvas.mask, .simpai-sketch__selection-points) {
+                inset: var(--outpaint-source-top) auto auto var(--outpaint-source-left);
+                width: var(--outpaint-source-width);
+                height: var(--outpaint-source-height);
+                z-index: 4;
+            }
             .simpai-sketch__outpaint-header,
             .simpai-sketch__outpaint-footer {
                 display: flex;
@@ -1140,6 +1146,19 @@
         return geometry(sourceWidth, sourceHeight);
     }
 
+    function fluxOutpaintGeometry(sourceWidth, sourceHeight, values) {
+        const { up, down, left, right } = outpaintPercentages(values);
+        const [topFactor, bottomFactor, leftFactor, rightFactor] = [up, down, left, right].map((value) => 1 + value / 100);
+        // Match the extended image returned by InpaintCropImproved before internal sampling padding.
+        return {
+            sourceWidth, sourceHeight,
+            left: Math.trunc(sourceWidth * (leftFactor - 1)),
+            top: Math.trunc(sourceHeight * (topFactor - 1)),
+            width: Math.trunc(sourceWidth * (1 + leftFactor - 1 + rightFactor - 1)),
+            height: Math.trunc(sourceHeight * (1 + topFactor - 1 + bottomFactor - 1)),
+        };
+    }
+
     function bindSketchDockAutoHide(dock) {
         if (!dock || dock.dataset.simpaiDockDebounced === "1") return;
         dock.dataset.simpaiDockDebounced = "1";
@@ -1447,7 +1466,7 @@
             editor.classList.toggle("is-smart-selecting", active);
             smartButton.classList.toggle("active", active);
             smartButton.setAttribute("aria-pressed", String(active));
-            smartButton.disabled = !hasImage || !sourceImageDataUrl || maskDisabled || cropMode || !!outpaintConfig.enabled;
+            smartButton.disabled = !hasImage || !sourceImageDataUrl || maskDisabled || cropMode;
             smartButton.firstElementChild.className = active && smartTask
                 ? "fa-solid fa-spinner fa-spin" : "fa-solid fa-wand-magic-sparkles";
             selectionGroup.hidden = !active;
@@ -1505,7 +1524,7 @@
         }
 
         function startSmartSelection() {
-            if (!hasImage || !sourceImageDataUrl || maskDisabled || cropMode || outpaintConfig.enabled) return false;
+            if (!hasImage || !sourceImageDataUrl || maskDisabled || cropMode) return false;
             stopSmartSelection();
             mode = "smart-select";
             smartBase = captureMaskState();
@@ -1681,11 +1700,24 @@
         }
 
         function outpaintGeometry() {
-            return qwenOutpaintGeometry(width, height, outpaintDraft);
+            const geometry = outpaintConfig.isFlux ? fluxOutpaintGeometry : qwenOutpaintGeometry;
+            return geometry(width, height, outpaintDraft);
+        }
+
+        function syncOutpaintPanelHeight() {
+            if (destroyed) return;
+            const height = outpaintPanel.offsetHeight;
+            const name = "--simpai-sketch-outpaint-height";
+            // LayerForge is mounted on the input root. In fullscreen only the tooltip follows the editor.
+            const embeddedHeight = !fullscreenMode && height ? `${height}px` : "";
+            const tooltipHeight = height ? `${height + (fullscreenMode ? 16 : 0)}px` : "";
+            if (root.style.getPropertyValue(name) !== embeddedHeight) root.style.setProperty(name, embeddedHeight);
+            if (editor.style.getPropertyValue(name) !== tooltipHeight) editor.style.setProperty(name, tooltipHeight);
         }
 
         function refreshOutpaintControl() {
             outpaintPanel.hidden = !outpaintConfig.enabled;
+            editor.classList.toggle("has-outpaint-control", !!outpaintConfig.enabled);
             const visible = outpaintConfig.enabled && hasImage && !cropMode;
             editor.classList.toggle("is-outpainting", !!visible);
             editor.querySelector("[data-role='outpaint-title']").textContent = outpaintText("Outpaint proportions", "\u6269\u56fe\u6bd4\u4f8b");
@@ -1727,6 +1759,10 @@
                 return;
             }
             const geometry = outpaintGeometry();
+            stage.style.setProperty("--outpaint-source-left", `${100 * geometry.left / geometry.width}%`);
+            stage.style.setProperty("--outpaint-source-top", `${100 * geometry.top / geometry.height}%`);
+            stage.style.setProperty("--outpaint-source-width", `${100 * geometry.sourceWidth / geometry.width}%`);
+            stage.style.setProperty("--outpaint-source-height", `${100 * geometry.sourceHeight / geometry.height}%`);
             const scale = Math.min(1, Math.max(1, editor.clientWidth || configuredWidth) / geometry.width, configuredHeight / geometry.height);
             outpaintPreview.width = Math.max(1, Math.round(geometry.width * scale));
             outpaintPreview.height = Math.max(1, Math.round(geometry.height * scale));
@@ -1755,6 +1791,7 @@
             refreshOutpaintControl();
             if (fullscreenMode) fitFullscreenStage();
             else updateStageDisplay();
+            if (typeof ResizeObserver === "undefined") syncOutpaintPanelHeight();
         }
 
         function cancelOutpaintSave() {
@@ -1882,7 +1919,7 @@
         }
 
         function refreshToolbarState() {
-            if (mode === "smart-select" && (!hasImage || !sourceImageDataUrl || maskDisabled || cropMode || outpaintConfig.enabled)) {
+            if (mode === "smart-select" && (!hasImage || !sourceImageDataUrl || maskDisabled || cropMode)) {
                 stopSmartSelection();
             }
             if (!hasImage && cropMode) {
@@ -3314,8 +3351,8 @@
             brushCursor.style.borderStyle = mode === "eraser" ? "dashed" : "solid";
             if (!event) return;
             const p = point(event);
-            const x = p.x * localScaleX;
-            const y = p.y * localScaleY;
+            const x = maskCanvas.offsetLeft + p.x * localScaleX;
+            const y = maskCanvas.offsetTop + p.y * localScaleY;
             brushCursor.style.transform = `translate(${x - localSize / 2}px, ${y - localSize / 2}px)`;
         }
 
@@ -3755,6 +3792,7 @@
 
         if (typeof ResizeObserver !== "undefined") {
             resizeObserver = new ResizeObserver(() => {
+                syncOutpaintPanelHeight();
                 if (fullscreenMode || panFloatingMode) return;
                 if (resizeFrame) return;
                 resizeFrame = requestAnimationFrame(() => {
@@ -3763,8 +3801,12 @@
                 });
             });
             resizeObserver.observe(editor);
+            resizeObserver.observe(outpaintPanel);
         } else {
-            addLifecycleListener(window, "resize", updateStageDisplay);
+            addLifecycleListener(window, "resize", () => {
+                updateStageDisplay();
+                syncOutpaintPanelHeight();
+            });
         }
         addLifecycleListener(window, "resize", fitFullscreenStage);
         addLifecycleListener(document, "mousemove", (event) => {
@@ -3886,6 +3928,7 @@
             maskDisabledObserver.disconnect();
             observer.disconnect();
             resizeObserver?.disconnect();
+            root.style.removeProperty("--simpai-sketch-outpaint-height");
             if (resizeFrame) {
                 cancelAnimationFrame(resizeFrame);
                 resizeFrame = null;

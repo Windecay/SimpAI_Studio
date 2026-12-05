@@ -344,6 +344,10 @@
             selectionCall('selectNode', undefined, node.id);
             connectState = {
                 from: node.id,
+                requireDrag: ['preset', 'classic'].includes(node.type),
+                startClientX: evt.clientX,
+                startClientY: evt.clientY,
+                moved: false,
                 fromPoint: nodeCall('getOutputPoint', undefined, node),
                 currentPoint: clientToWorld(evt.clientX, evt.clientY)
             };
@@ -384,6 +388,10 @@
                 updateTempEdge();
                 return;
             }
+            if (connectState.requireDrag && !connectState.moved) {
+                if (Math.hypot(evt.clientX - connectState.startClientX, evt.clientY - connectState.startClientY) < 5) return;
+                connectState.moved = true;
+            }
             const snapTarget = findNearestConnectionTarget(evt.clientX, evt.clientY);
             connectState.currentPoint = snapTarget
                 ? nodeCall('getHandleCenterWorldPoint', undefined, snapTarget.handle)
@@ -406,7 +414,8 @@
                 }
                 return;
             }
-            const snapTarget = findNearestConnectionTarget(evt.clientX, evt.clientY);
+            const tappedOutput = connectState.requireDrag && !connectState.moved;
+            const snapTarget = tappedOutput ? null : findNearestConnectionTarget(evt.clientX, evt.clientY);
             const connected = !!(snapTarget && connectSourceToTarget(connectState.from, snapTarget));
             const menuWorld = clientToWorld(evt.clientX, evt.clientY);
             const pendingFromId = connectState.from;
@@ -414,6 +423,7 @@
             clearConnectionTargetHighlights();
             renderCall('renderTempEdge', undefined, null);
             removeConnectionListeners();
+            if (tappedOutput) return;
             if (connected) renderCall('renderAll', undefined);
             else {
                 actionCall('setPendingConnection', undefined, pendingFromId, menuWorld);

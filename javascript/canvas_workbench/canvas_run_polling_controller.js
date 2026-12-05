@@ -2,6 +2,14 @@
     'use strict';
 
     const TERMINAL_STATES = new Set(['finished', 'failed', 'canceled', 'skipped']);
+    const EMPTY_REQUEST_IDENTITY = '["","",""]';
+
+    function getProjectRunResult(project, id) {
+        if (!id) return null;
+        const nodes = project?.nodes || [];
+        return nodes.find(node => node.id === id)
+            || nodes.find(node => node.inline_result?.id === id)?.inline_result || null;
+    }
 
     function createCanvasRunPollingController(source) {
         const scope = source?.runPollingSource || source || {};
@@ -142,20 +150,29 @@
         const identityKey = () => String(source.getIdentityKey());
         const scopeKey = () => String(source.getScopeKey());
         const currentProject = () => source.getProject();
-        const nodeFor = (project, id) => (project?.nodes || []).find(node => node.id === id);
-        const responseMatches = (job, response) => (!response?.run_id || response.run_id === job.runId)
-            && (!response?.job_id || response.job_id === job.runId)
-            && (!response?.project_id || response.project_id === job.projectId)
-            && (!response?.placeholder_node_id || response.placeholder_node_id === job.resultNodeId);
+        const nodeFor = getProjectRunResult;
+        const runFor = (project, id) => (project?.runs || []).find(run => run.id === id);
+        function responseMatches(job, response) {
+            if (job.legacyRequestIdentity && response?.ok) {
+                // The old draft had no identity. Require the authenticated server's full receipt.
+                return response.run_id === job.runId && response.project_id === job.projectId
+                    && response.placeholder_node_id === job.resultNodeId;
+            }
+            return (!response?.run_id || response.run_id === job.runId)
+                && (!response?.job_id || response.job_id === job.runId)
+                && (!response?.project_id || response.project_id === job.projectId)
+                && (!response?.placeholder_node_id || response.placeholder_node_id === job.resultNodeId);
+        }
         const matches = (job, project) => {
             if (project?.id !== job.projectId) return false;
             const node = nodeFor(project, job.resultNodeId);
-            const run = (project.runs || []).find(item => item.id === job.runId);
+            const run = runFor(project, job.runId);
             return !!run && !!node && node.producer?.run_id === job.runId
                 && tokenOf(node) === job.runToken && (run.run_token || '') === job.runToken
                 && (!node.producer?.pending_run_token || node.producer.pending_run_token === job.runToken)
                 && (!node.source?.pending_run_token || node.source.pending_run_token === job.runToken)
-                && (!run.request_identity || run.request_identity === job.identity);
+                && (!run.request_identity || run.request_identity === job.identity
+                    || run.request_identity === job.legacyRequestIdentity);
         };
         const authorized = job => job.identity === identityKey() && job.scope === scopeKey();
         const visible = job => authorized(job) && currentProject() === job.project && matches(job, job.project)
@@ -164,6 +181,7 @@
 
         function apply(job) {
             if (!visible(job) || !job.response || job.applied.get(job.project) === job.version) return;
+            if (job.legacyIdentityConfirmed) runFor(job.project, job.runId).request_identity = job.identity;
             source.applyResult(job, job.response);
             job.applied.set(job.project, job.version);
             job.unread = false;
@@ -179,6 +197,7 @@
             job.version += 1;
             job.recoverable = !!response?.transport_error;
             if (!job.recoverable) {
+                if (job.legacyRequestIdentity && response?.ok) job.legacyIdentityConfirmed = true;
                 job.state = stateOf(response);
                 job.unread = TERMINAL_STATES.has(job.state) && !visible(job);
             }
@@ -234,15 +253,18 @@
         function trackRun(config) {
             const project = config.project;
             const result = nodeFor(project, config.resultNodeId);
-            const run = (project?.runs || []).find(item => item.id === config.runId);
+            const run = runFor(project, config.runId);
             if (!project?.id || !run || !result) return Promise.resolve({ ok: false, error: 'run no longer current' });
-            const identity = run.request_identity || identityKey();
+            const kind = config.kind || 'preset';
+            const legacyRequestIdentity = kind === 'preset' && run.request_identity === EMPTY_REQUEST_IDENTITY
+                ? EMPTY_REQUEST_IDENTITY : '';
+            const identity = legacyRequestIdentity ? identityKey() : run.request_identity || identityKey();
             if (identity !== identityKey()) return Promise.resolve({ ok: false, error: 'run identity changed' });
-            const key = JSON.stringify([scopeKey(), identity, project.id, config.kind || 'preset', config.runId, tokenOf(result)]);
+            const key = JSON.stringify([scopeKey(), identity, project.id, kind, config.runId, tokenOf(result)]);
             let job = jobs.get(key);
             if (!job) {
                 job = { key, project, projectId: project.id, scope: scopeKey(), identity,
-                    runId: config.runId, runToken: tokenOf(result), kind: config.kind || 'preset',
+                    runId: config.runId, runToken: tokenOf(result), kind, legacyRequestIdentity,
                     resultNodeId: result.id, producerNodeId: config.producerNodeId,
                     state: run.state || 'queued', version: 0, applied: new WeakMap(), unread: false };
                 jobs.set(key, job);
@@ -254,7 +276,7 @@
                 return Promise.resolve({ ok: false, error: 'run no longer current' });
             }
             job.project = active?.id === project.id ? active : project;
-            if (config.response) receive(job, config.response);
+            if (config.response && !(legacyRequestIdentity && config.response === run.background_response)) receive(job, config.response);
             else apply(job);
             if (TERMINAL_STATES.has(job.state) && !job.recoverable) {
                 return Promise.resolve({ ok: job.state === 'finished', state: job.state, result: job.response,
@@ -301,13 +323,14 @@
                 apply(job);
                 if (job.unread) job.unread = false;
             }
-            for (const result of project?.nodes || []) {
-                if (result.type !== 'result') continue;
-                const run = runs.get(result.producer?.run_id);
-                if (!run || TERMINAL_STATES.has(run.state) && !run.connection_error) continue;
+            for (const run of runs.values()) {
+                if (TERMINAL_STATES.has(run.state) && !run.connection_error) continue;
+                const result = nodeFor(project, run.placeholder_node_id)
+                    || (project.nodes || []).find(node => node.type === 'result' && node.producer?.run_id === run.id);
+                if (result?.type !== 'result' || result.producer?.run_id !== run.id || result.producer?.inline_result_id) continue;
                 // Older browser snapshots did not preserve the token in the run record.
                 if (!run.run_token && result.producer?.run_token) run.run_token = result.producer.run_token;
-                const producerNodeId = result.producer?.qwen_tts_node_id || result.producer?.preset_node_id;
+                const producerNodeId = result.producer?.qwen_tts_node_id || result.producer?.preset_node_id || run.preset_node_id;
                 if (!producerNodeId || run.backend === 'dry_run') continue;
                 void trackRun({ project, runId: run.id, resultNodeId: result.id, producerNodeId,
                     kind: result.producer?.qwen_tts_node_id ? 'qwen_tts' : 'preset', response: run.background_response });
@@ -335,6 +358,6 @@
     window.SimpAICanvasWorkbenchRunPolling = Object.assign(
         {},
         window.SimpAICanvasWorkbenchRunPolling || {},
-        { createCanvasRunPollingController, createCanvasBackgroundRunController }
+        { createCanvasRunPollingController, createCanvasBackgroundRunController, getProjectRunResult }
     );
 })();

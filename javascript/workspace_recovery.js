@@ -1798,6 +1798,20 @@
             const number = Number(rawValue);
             return Number.isFinite(number) ? number : rawValue;
         }
+        if (kind === 'image') {
+            // Reconnect can start before the image change callback has saved.
+            // Read a completed Gradio preview, leaving pending uploads alone.
+            const image = field.querySelector?.('.image-frame img[src]');
+            const src = image?.currentSrc || image?.getAttribute?.('src');
+            if (!src) return undefined;
+            try {
+                const url = new URL(src, window.location.href);
+                if (url.origin === window.location.origin && url.pathname.includes('/gradio_api/file=')) {
+                    return url.href;
+                }
+            } catch (error) {}
+            return undefined;
+        }
         if (kind === 'file') {
             // The native link is available before an asynchronous change callback
             // necessarily saves the value. Preserve completed uploads on pagehide.
@@ -2251,10 +2265,14 @@
         if (!restoreRequested || restoreCompleted) return false;
         const request = restoreRequest || pendingManualReconnectRequest();
         if (!request) return false;
-        restoreCompleted = true;
         try {
             markRestoredSceneParameterEdit(request);
             restoreUiState(request.owner);
+            const restoredSceneSize = ['scene_aspect_ratio', 'overwrite_width', 'overwrite_height'].every(
+                (id) => workspaceEntryForElemId(request.restore_snapshot, request.owner, id)
+            );
+            restoreCompleted = true;
+            window.syncResolutionControlWidgets?.({ force: true, restoreWorkspaceSize: restoredSceneSize });
         } catch (error) {
             markPerformance('workspace.restore_finish_failed', {
                 owner: request.owner || '',
@@ -2356,6 +2374,7 @@
         automaticRestoreRequest,
         prepareInitialSystemParams,
         prepareRestoreRequest,
+        isApplyingValues: () => restoreRequested && !restoreCompleted && !!restoreRequest?.restore_snapshot,
         finishRestoreAsync,
         finishRestore,
         restoreUiState,

@@ -71,7 +71,7 @@
             const mediaKey = mediaAssetRenderKey(mediaAsset);
             if (['preset', 'classic'].includes(node.type) && typeof nodeSource.getPresetControlSignature === 'function') {
                 // Editable values and live status are synchronized in place. Only structural changes rebuild the editor.
-                const { params, status, model_status, ui, ...structure } = node;
+                const { params, status, model_status, ui, inline_result, detached_result_id, ...structure } = node;
                 return JSON.stringify({ ...structure, controls: nodeSource.getPresetControlSignature(node) });
             }
             if (['video', 'audio', 'image', 'mask'].includes(node.type)) {

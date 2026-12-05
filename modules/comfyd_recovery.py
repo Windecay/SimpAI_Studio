@@ -18,6 +18,8 @@ import httpx
 
 logger = logging.getLogger(__name__)
 HEALTH_PATH = "/simpai/health"
+# Both Comfyd entry points use EX_IOERR specifically for asset database I/O at startup.
+ASSET_DB_IO_EXIT = 74
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,8 @@ class ComfydSupervisor:
         self._attempts = 0
         self._next_start = 0.0
         self._last_patch = []
+        self._implicit_assets = False
+        self._retry_without_assets = False
         self._runtime_vars = {}
         self._vars_pending = False
         self._clients = 0
@@ -168,9 +172,19 @@ class ComfydSupervisor:
     def _launch(self, background=False):
         defaults = [["--preview-method", "auto"], ["--port", "8187"], ["--disable-auto-launch"]]
         args = _merged_arguments(defaults, self.backend.comfyd_args, self._last_patch)
+        flags = {arg[0] for arg in args}
+        self._implicit_assets = "--windows-standalone-build" in flags and flags.isdisjoint({
+            "--enable-assets", "--disable-assets", "--enable-asset-hashing", "--database-url",
+        })
+        retry_args = []
+        if self._retry_without_assets and self._implicit_assets:
+            retry_args.append(["--disable-assets"])
+            self._implicit_assets = False
+            logger.warning("[Comfyd] Starting generation with the optional Comfy asset catalog disabled for this process after a database I/O error")
         preferred = next(int(arg[1]) for arg in args if arg[0] == "--port")
         port = self.select_port(preferred)
-        args = _merged_arguments(args, [["--port", str(port)]])
+        retry_args.append(["--port", str(port)])
+        args = _merged_arguments(args, retry_args)
         self.publish_port(port)
         self.pipeline.COMFYUI_ENDPOINT_PORT = port
         self.pipeline.ws = None
@@ -192,7 +206,7 @@ class ComfydSupervisor:
             command += [value for arg in args for value in arg]
             self.backend.comfyd_process = self.popen(command, env=self.backend._build_process_env())
         else:
-            self._original_start(args_patch=_merged_arguments(self._last_patch, [["--port", str(port)]]))
+            self._original_start(args_patch=_merged_arguments(self._last_patch, retry_args))
         self._started_at = self.clock()
         process = self._process()
         logger.info("[Comfyd] Started managed PID=%s port=%s recovery_attempt=%s",
@@ -209,6 +223,7 @@ class ComfydSupervisor:
         with self.lock:
             if force:
                 self._desired = False
+                self._retry_without_assets = False
                 self._terminate()
             self._desired = True
             self._ensure_monitor()
@@ -264,6 +279,7 @@ class ComfydSupervisor:
             self._desired = False
             self._next_start = 0.0
             self._attempts = 0
+            self._retry_without_assets = False
             self._terminate()
 
     def free(self, all=False):
@@ -317,6 +333,8 @@ class ComfydSupervisor:
             if process is None or process.poll() is not None:
                 if process is not None:
                     code = process.poll()
+                    if code == ASSET_DB_IO_EXIT and self._implicit_assets and self._ready_since is None:
+                        self._retry_without_assets = True
                     self._terminate()
                     self._schedule_retry(f"child exited with code {code}")
                 if self._clients or self.clock() < self._next_start:
@@ -345,6 +363,7 @@ class ComfydSupervisor:
             self._next_probe = now + self.interval
             if health.state == "ready":
                 self._http_ready = True
+                self._retry_without_assets = False
                 if self._ready_since is None:
                     logger.info("[Comfyd] HTTP ready PID=%s port=%s", process.pid, port)
                     self._ready_since = now

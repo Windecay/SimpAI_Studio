@@ -34,15 +34,19 @@
             return true;
         }
 
-        function pollUpdate() {
+        function pollUpdate(presetNodeId) {
             const root = domSource.getRoot?.();
             if (!root || root.hidden) return;
             const project = projectSource.getProject();
             const nodesLayer = domSource.getNodesLayer?.();
             project.nodes.forEach((node) => {
-                if (node.type !== 'result') return;
+                if (node.type !== 'result' && node.id !== presetNodeId) return;
                 const nodeEl = nodesLayer?.querySelector(`[data-node-id="${utilitySource.escapeNodeId(node.id)}"]`);
                 if (!nodeEl) return;
+                if (node.type !== 'result') {
+                    renderSource.syncNodePresentationDom?.(node, nodeEl);
+                    return;
+                }
                 refreshResultStatusDom(node, nodeEl);
                 renderSource.refreshResultNodePreviewDom?.(node, nodeEl);
             });

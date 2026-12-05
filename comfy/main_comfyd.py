@@ -1126,7 +1126,7 @@ WITHOUT_ASSETS = "Or start ComfyUI without the assets system: --disable-assets /
 
 def stop_startup(kind, message):
     logging.error(f"ASSETS_STARTUP_FAILED: {kind}\n{message}")
-    sys.exit(1)
+    sys.exit(74 if kind == "disk_io" else 1)  # EX_IOERR, also on Windows
 
 
 def database_failure_message(error, db_url):
@@ -1152,6 +1152,10 @@ def database_failure_message(error, db_url):
         failure = "path_blocked"
         what = f"A file is in the way of the folder for the asset database '{location}' ({detail})."
         fix = "Move that file, or choose another folder. / 请移走阻挡目录创建的文件，或选择其他目录。"
+    elif kind == "disk_io":
+        failure = kind
+        what = f"SQLite could not access the asset database '{location}' ({detail})."
+        fix = "Check for processes holding its database, WAL or SHM files and check the storage device. Keep all three files together."
     elif kind in ("read_only", "unable_to_open") or isinstance(error, OSError):
         failure = "not_writable"
         what = f"ComfyUI can't create, open or write the asset database '{location}' ({detail})."

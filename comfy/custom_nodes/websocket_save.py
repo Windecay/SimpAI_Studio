@@ -184,7 +184,6 @@ class SaveVideoWebsocket:
         import torch
         from tqdm import tqdm
         from fractions import Fraction
-        import math
 
         codec_map = {
             "h264": "libx264",
@@ -200,71 +199,49 @@ class SaveVideoWebsocket:
         if crf > 51 and format == "MP4":
             crf = 51
 
-        buffer = io.BytesIO()
-
-        container = av.open(buffer, mode='w', format=format.lower())
-
-        stream = container.add_stream(codec_map[codec], rate=Fraction(round(fps * 1000), 1000))
-
-        height, width = images[0].shape[0], images[0].shape[1]
-        stream.width = width
-        stream.height = height
-        stream.pix_fmt = 'yuv420p'
-
-        stream.options = {'crf': str(crf)}
-
-        if audio is not None:
-            try:
-                audio_waveform = audio['waveform']
-                audio_sample_rate = audio['sample_rate']
-                # audio_stream = container.add_stream('aac', rate=audio_sample_rate)
-                audio_codec = 'aac' if format == 'MP4' else 'libvorbis'
-                audio_stream = container.add_stream(audio_codec, rate=audio_sample_rate)
-            except Exception as e:
-                msg = str(e)
-                if "Output file does not contain any stream" in msg:
-                    print("Warning: No audio stream found in input video. Saving without audio.")
-                else:
-                    print(f"Warning: Could not extract audio from input: {e}")
-                audio = None
-            
         pbar = comfy.utils.ProgressBar(len(images))
+        with io.BytesIO() as buffer:
+            # Finish native I/O while its Python buffer is alive, even when a progress hook cancels.
+            with av.open(buffer, mode="w", format=format.lower()) as container:
+                stream = container.add_stream(codec_map[codec], rate=Fraction(round(fps * 1000), 1000))
+                stream.height, stream.width = images[0].shape[:2]
+                stream.pix_fmt = 'yuv420p'
+                stream.options = {'crf': str(crf)}
 
-        for i, img in tqdm(enumerate(images), desc="Encoding Frame", unit="frame", total=len(images)):
-            frame_data = torch.clamp(img[..., :3] * 255, min=0, max=255).to(device=torch.device("cpu"), dtype=torch.uint8).numpy()
-            frame = av.VideoFrame.from_ndarray(frame_data, format='rgb24')
-            for packet in stream.encode(frame):
-                container.mux(packet)
-            pbar.update(1)
+                if audio is not None:
+                    try:
+                        audio_waveform = audio['waveform']
+                        audio_sample_rate = audio['sample_rate']
+                        audio_codec = 'aac' if format == 'MP4' else 'libvorbis'
+                        audio_stream = container.add_stream(audio_codec, rate=audio_sample_rate)
+                    except Exception as e:
+                        if "Output file does not contain any stream" in str(e):
+                            print("Warning: No audio stream found in input video. Saving without audio.")
+                        else:
+                            print(f"Warning: Could not extract audio from input: {e}")
+                        audio = None
 
-        for packet in stream.encode():
-            container.mux(packet)
+                for img in tqdm(images, desc="Encoding Frame", unit="frame", total=len(images)):
+                    frame_data = torch.clamp(img[..., :3] * 255, min=0, max=255).to(device="cpu", dtype=torch.uint8).numpy()
+                    frame = av.VideoFrame.from_ndarray(frame_data, format='rgb24')
+                    for packet in stream.encode(frame):
+                        container.mux(packet)
+                    pbar.update(1)
 
-        if audio is not None:
+                for packet in stream.encode():
+                    container.mux(packet)
 
-            waveform = audio_waveform[0] # [channels, samples]
-            
-            # Ensure it's CPU and numpy
-            waveform = waveform.cpu().numpy()
-            
-            if not waveform.flags['C_CONTIGUOUS']:
-                waveform = np.ascontiguousarray(waveform)
-
-            layout = 'stereo' if waveform.shape[0] > 1 else 'mono'
-
-            frame = av.AudioFrame.from_ndarray(waveform, format='fltp', layout=layout)
-            frame.sample_rate = audio_sample_rate
-            frame.pts = 0
-            
-            for packet in audio_stream.encode(frame):
-                container.mux(packet)
-                
-            for packet in audio_stream.encode():
-                container.mux(packet)
-
-        container.close()
-
-        video_data = buffer.getvalue()
+                if audio is not None:
+                    waveform = np.ascontiguousarray(audio_waveform[0].cpu().numpy())
+                    layout = 'stereo' if waveform.shape[0] > 1 else 'mono'
+                    frame = av.AudioFrame.from_ndarray(waveform, format='fltp', layout=layout)
+                    frame.sample_rate = audio_sample_rate
+                    frame.pts = 0
+                    for packet in audio_stream.encode(frame):
+                        container.mux(packet)
+                    for packet in audio_stream.encode():
+                        container.mux(packet)
+            video_data = buffer.getvalue()
 
         result = _finalize_recovery_video(pbar, video_data, format)
         return {"ui": {"video": [result] if result is not None else []}, "result": (images, )}

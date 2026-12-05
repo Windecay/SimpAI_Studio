@@ -44,6 +44,20 @@ _HIDDEN_INTERNAL_MARKERS = (
     "_hidden",
 )
 
+# The visible resolution widget writes these generation inputs. Other hidden
+# controls, including source metadata, should never be captured as settings.
+_RECOVERABLE_HIDDEN_COMPONENT_IDS = {
+    "aspect_ratios_selection",
+    "scene_aspect_ratio",
+    "overwrite_width",
+    "overwrite_height",
+    "use_resolution_override_checkbox",
+    "random_aspect_ratio_checkbox",
+    "resolution_original_input_checkbox",
+    "resolution_multiplier",
+    "resolution_quantize_step",
+}
+
 _RUNTIME_RANGE_COMPONENT_IDS = {
     "scene_video_duration",
     "scene_var_number",
@@ -153,17 +167,18 @@ def _is_hidden_internal_component(component: Any) -> bool:
 def _is_workspace_component(component: Any, input_ids: set[int]) -> bool:
     kind = _component_kind(component)
     component_id = getattr(component, "_id", None)
+    elem_id = _component_text(getattr(component, "elem_id", None))
     if kind is None or component_id not in input_ids:
         return False
     if getattr(component, "interactive", None) is False:
         return False
-    if getattr(component, "visible", None) == "hidden":
+    if getattr(component, "visible", None) == "hidden" and elem_id not in _RECOVERABLE_HIDDEN_COMPONENT_IDS:
         return False
     if kind in {"image", "video", "audio", "file"} and getattr(component, "visible", None) is False:
         return False
     if _is_hidden_internal_component(component):
         return False
-    if not _component_text(getattr(component, "elem_id", None)) and not _component_text(getattr(component, "label", None)):
+    if not elem_id and not _component_text(getattr(component, "label", None)):
         return False
     return not _is_sensitive_component(component, kind)
 
@@ -449,7 +464,8 @@ def install_workspace_recovery(blocks: Any, after_event: Any | None = None) -> W
     owner_field = gr.Textbox(value="local", visible="hidden", elem_id="workspace_recovery_owner")
 
     for spec in specs:
-        save_event = spec.component.change if spec.kind in {"file", "video"} else spec.component.input
+        # Media written by an editor or another component fires change without input.
+        save_event = spec.component.change if spec.kind in {"file", "image", "video"} else spec.component.input
         save_event(
             fn=None,
             inputs=[browser_state, spec.component],

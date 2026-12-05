@@ -397,7 +397,7 @@
         const offset = getLayerForgeButtonOffset(imgContainer);
         
         btn.style.position = 'absolute';
-        btn.style.bottom = `${offset.bottom}px`;
+        btn.style.bottom = `calc(${offset.bottom}px + var(--simpai-sketch-outpaint-height, 0px))`;
         btn.style.right = `${offset.right}px`;
         btn.style.zIndex = '900';
         btn.style.background = 'rgba(0, 0, 0, 0.6)';

@@ -201,6 +201,12 @@ def _normalize_project_asset_references(project):
             _normalize_asset_reference(asset)
         for asset in node.get("preview_frames") or []:
             _normalize_asset_reference(asset)
+        inline_result = node.get("inline_result")
+        if isinstance(inline_result, dict):
+            _normalize_asset_reference(inline_result.get("asset"))
+            _normalize_asset_reference(inline_result.get("preview"))
+            for asset in inline_result.get("assets") or []:
+                _normalize_asset_reference(asset)
         chat = node.get("chat") if isinstance(node.get("chat"), dict) else {}
         for message in chat.get("messages") or []:
             if not isinstance(message, dict):

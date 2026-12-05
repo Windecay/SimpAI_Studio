@@ -1240,7 +1240,8 @@
         }
 
         function vlmAgentActionPrompt(node, messageIndex, action) {
-            const direct = vlmAgentCleanActionPrompt(action?.final_prompt || action?.recommended_prompt || action?.prompt || action?.image_prompt || '');
+            const value = action?.final_prompt || action?.recommended_prompt || action?.prompt || action?.image_prompt || '';
+            const direct = action?._anima_scene_prompt === true ? String(value).trim() : vlmAgentCleanActionPrompt(value);
             if (direct) return direct;
             const assistantPrompt = vlmAgentCleanActionPrompt(
                 extractVlmPreparedImagePrompt(getVlmChatMessage(node, messageIndex)?.content || '')
@@ -1493,9 +1494,11 @@
             if ((requestedAspect || promptAspect) && !next.aspect_ratio && !next.aspect && !next.ratio && !next.orientation) {
                 next.aspect_ratio = requestedAspect || promptAspect;
             }
-            ['prompt', 'image_prompt', 'recommended_prompt', 'final_prompt'].forEach((key) => {
-                if (next[key]) next[key] = stripCanvasAgentInlineGenerationParams(next[key]);
-            });
+            if (next._anima_scene_prompt !== true) {
+                ['prompt', 'image_prompt', 'recommended_prompt', 'final_prompt'].forEach((key) => {
+                    if (next[key]) next[key] = stripCanvasAgentInlineGenerationParams(next[key]);
+                });
+            }
             const requestedCount = extractRequestedImageCount(source);
             if (requestedCount && requestedCount > 1) {
                 next.image_number = requestedCount;
@@ -1650,9 +1653,12 @@
                 }
                 const purpose = vlmAgentActionPurpose(type);
                 const target = canvasAgentPromptTargetFromPurpose(purpose, { presetName: action?.preset || '' });
-                let prompt = vlmAgentCleanActionPrompt(action.prompt || action.image_prompt || action.recommended_prompt || action.final_prompt || '') || stripCanvasAgentInlineGenerationParams(preparedFromText) || '';
+                const preserveScene = action._anima_scene_prompt === true;
+                const value = action.prompt || action.image_prompt || action.recommended_prompt || action.final_prompt || '';
+                let prompt = (preserveScene ? String(value).trim() : vlmAgentCleanActionPrompt(value))
+                    || stripCanvasAgentInlineGenerationParams(preparedFromText) || '';
                 const actionPresetEntry = findCanvasAgentPresetEntryByAlias(action?.preset || '');
-                if (prompt && actionPresetEntry) {
+                if (prompt && actionPresetEntry && !preserveScene) {
                     prompt = stripCanvasAgentPresetFromPrompt(prompt, actionPresetEntry) || prompt;
                 }
                 const backendLocked = String(action?._backend_repaired || action?._canonical_locked || '').toLowerCase() === 'true';
@@ -1754,6 +1760,7 @@
             const promptTarget = canvasAgentPromptTargetFromPurpose(purpose, { presetName: action?.preset || '' });
             const targetEntry = canvasAgentPromptTargetEntryForPurpose(purpose, { presetName: action?.preset || '' });
             const backendLocked = String(action?._backend_repaired || action?._canonical_locked || '').toLowerCase() === 'true';
+            const preserveAnimaScene = action?._anima_scene_prompt === true && ['anima', 'anima_aio', 'anima_danbooru'].includes(promptTarget?.key);
             const subjectCounts = vlmAgentSubjectCountHintFromAction(action);
             const forceDanbooruRepair = String(promptTarget?.key || '') === 'sdxl_danbooru'
                 && vlmAgentDanbooruPromptNeedsForcedCanonicalRepair(prompt, sourceUserPrompt, subjectCounts);
@@ -1798,7 +1805,7 @@
                     presetDefaults: canvasAgentPresetPromptDefaults(targetEntry),
                     userPrompt: sourceUserPrompt
                 };
-                const localFallback = canvasAgentPromptNeedsTargetRewrite(prompt, promptTarget)
+                const localFallback = !preserveAnimaScene && canvasAgentPromptNeedsTargetRewrite(prompt, promptTarget)
                     ? await canvasAgentDanbooruFallbackRewrite(prompt, promptTarget, purpose, rewriteContext)
                     : '';
                 if (localFallback && vlmAgentPreparedPromptFastPath(localFallback, promptTarget)) {
@@ -1806,20 +1813,25 @@
                     preparedPromptOverride = prompt;
                     preflight = vlmAgentLocalPromptPreflightPass(prompt, promptTarget, type, purpose);
                 } else {
-                    const targetRewrite = await ensureCanvasAgentPromptMatchesTarget(prompt, promptTarget, purpose, rewriteContext);
-                    if (targetRewrite.ok && targetRewrite.prompt) {
-                        prompt = targetRewrite.prompt;
+                    if (preserveAnimaScene) {
                         preparedPromptOverride = prompt;
+                    } else {
+                        const targetRewrite = await ensureCanvasAgentPromptMatchesTarget(prompt, promptTarget, purpose, rewriteContext);
+                        if (targetRewrite.ok && targetRewrite.prompt) {
+                            prompt = targetRewrite.prompt;
+                            preparedPromptOverride = prompt;
+                        }
                     }
+                    const encoderPrompt = preserveAnimaScene ? prompt.replace(/<lora:[^:<>]+:[^<>]+>/g, '').trim() : prompt;
                     const wildcardPreview = await wildcardsPreview({
                         user_context: getWorkbenchUserContext(),
-                        prompt,
+                        prompt: encoderPrompt,
                         negative_prompt: '',
                         seed: -1,
                         image_number: 1,
                         max_samples: 3
                     });
-                    preflight = await canvasAgentPromptPreflight(prompt, promptTarget, purpose, {
+                    preflight = await canvasAgentPromptPreflight(encoderPrompt, promptTarget, purpose, {
                         entry: targetEntry,
                         action: type,
                         presetName: action?.preset || '',

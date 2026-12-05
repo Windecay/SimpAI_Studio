@@ -4,6 +4,7 @@ import locale
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 from typing import Any
 
 import aiosqlite
@@ -86,38 +87,28 @@ def check_and_repair_db(db_path: str, db_type: str = None) -> bool:
             except Exception as e:
                 print(f"关闭连接池连接时出错: {e}")
 
-        conn = sqlite3.connect(db_path, timeout=30)
-        cursor = conn.cursor()
-
-        # 先尝试 WAL checkpoint 回放未提交的 WAL 日志
-        try:
-            cursor.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            conn.commit()
-        except sqlite3.Error:
-            pass  # WAL 不是必需的
-
-        # 对大数据库使用 quick_check（快得多），小数据库用 integrity_check
-        if file_size_mb > 100:
-            print(f"  大数据库 ({file_size_mb:.1f} MB)，使用 quick_check...")
-            cursor.execute("PRAGMA quick_check")
-        else:
-            cursor.execute("PRAGMA integrity_check")
-        result = cursor.fetchone()
-        conn.close()
-
-        if result and result[0] == "ok":
-            print(f"  数据库完整性检查通过")
-            return True
-
-        print(f"数据库损坏: {result}, 尝试修复: {db_path}")
-        return repair_database(db_path)
+        # SQLite reads committed WAL pages during the check. No checkpoint or file truncation is needed.
+        with closing(sqlite3.connect(db_path, timeout=30)) as conn:
+            check = "PRAGMA quick_check" if file_size_mb > 100 else "PRAGMA integrity_check"
+            result = conn.execute(check).fetchone()
     except sqlite3.Error as e:
-        print(f"检查数据库时出错: {e}")
-        return repair_database(db_path)
+        code = getattr(e, "sqlite_errorcode", 0) & 0xFF
+        if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            # A stale Windows mapping or an unavailable disk can still contain a valid database.
+            print(f"数据库暂时无法读取，保留数据库及日志文件: {e}")
+            raise
+        print(f"数据库完整性检查失败: {e}")
     except Exception as e:
         print(f"检查数据库时出现意外错误: {e}")
-        # 非 sqlite3 错误不删除数据库，直接放行
         return True
+    else:
+        if result and result[0] == "ok":
+            print("  数据库完整性检查通过")
+            return True
+        if not result:
+            raise sqlite3.DatabaseError("数据库完整性检查未返回结果")
+        print(f"数据库损坏: {result}, 尝试修复: {db_path}")
+    return repair_database(db_path)
 
 
 def repair_database(db_path: str) -> bool:

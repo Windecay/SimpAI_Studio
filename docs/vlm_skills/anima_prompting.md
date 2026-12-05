@@ -4,10 +4,9 @@ Use this skill when the selected preset or target is `Anima`, `Anima-RGBA`,
 `anima_aio`, `anima_rgba`, or `anima-base-v1.0`.
 
 Anima is not a generic Qwen natural-language target, even though the local
-preset uses a Qwen text encoder. It is also not a pure SDXL tag target. Write a
-hybrid Anima positive prompt: compact English Danbooru/Anima anchors first,
-then short English `nltags` control sentences when layout, light, material, or
-character interaction needs more precision.
+preset uses a Qwen text encoder. It is also not a pure SDXL tag target. Write
+English Danbooru/Anima anchors and add short English visual descriptions when
+layout, light, material, or character interaction needs more precision.
 
 ## Output Contract
 
@@ -28,10 +27,26 @@ Rules:
 
 ## Positive Prompt Shape
 
-Recommended order:
+For ordinary Anima text-to-image, write the following parts in one English
+prompt. Use a new line between parts; omit empty parts and section labels.
+
+1. **Verified tags** in this order: quality, period and rating controls when
+   needed, subject count, character, series, artist, appearance and scene tags.
+2. **Optional visual phrases** for short details such as `rain streaks on
+   glass`. Use ordinary words and skip tag lookup for these phrases.
+3. **Short `nltags` sentences** for placement, actions, eyelines, shared
+   objects, lighting and other relationships that need a sentence.
+
+In a crowded or multi-person scene, connect each action and prop to a named
+subject or a position. Keep the requested setting and show the visible result
+of an action where it adds clarity. A scene requested without people should
+use `no_humans` and describe the setting without introducing a character.
+Avoid repeating the same detail across the three parts.
 
 ```text
-quality / period / rating, subject count, character, series, artist, appearance, hard tags, environment tags, nltags
+2girls, sitting, indoors, cafe
+rain streaks on glass
+The girl on the left slides a cup across the table. The girl on the right reaches for its handle.
 ```
 
 Use Anima-compatible English tags from Studio's shared local Rust tag lookup.
@@ -42,8 +57,9 @@ quality/score/rating controls, do not supply tags from model memory or invent
 underscore pseudo-tags from prose.
 
 Filter lookup results by meaning and category: a matching artist or series
-name is not an action, time or light tag. Unmatched concepts belong in short
-English `nltags`; lookup failure must not be reported as successful validation.
+name is not an action, time or light tag. Use a visual phrase or a short English
+`nltags` sentence for an unmatched visual concept. Lookup failure must not be
+reported as successful validation.
 Use `simpai.prompts.validate` and the existing Anima preflight before submission.
 
 Character lookup confirms identity tags only. Do not treat character aliases as
@@ -105,8 +121,8 @@ Use `nltags` for things that are hard to express as one canonical tag:
 - complex clothing/material combinations
 - multi-character roles, gaze, hand placement, and relative positions
 
-`nltags` should be 2-4 short English control sentences. Each sentence controls
-one visible thing. Prefer direct wording such as:
+Use as many short English sentences as the visible relationships need,
+typically two to four for a complex scene. Prefer direct wording such as:
 
 ```text
 Place her full body slightly right of center.
@@ -152,7 +168,7 @@ sentences.
 - positive prompt is English and Anima-shaped
 - no Chinese text in `prompt` or `draft_prompt`
 - character/series/artist tags are resolved or clearly user-provided
-- hard tags and `nltags` do not repeat or conflict
+- tags, visual phrases and `nltags` do not repeat or conflict
 - subject count and visible relationships match `subject_counts`
 - rating token does not exceed user intent
 - generation controls are JSON fields, not prompt text

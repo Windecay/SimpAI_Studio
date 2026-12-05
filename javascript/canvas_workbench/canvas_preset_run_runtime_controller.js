@@ -50,6 +50,7 @@
             ...args
         );
         const getNode = (id) => call(nodeSource, 'getNode', null, id);
+        const getRunResult = id => nodeSource.getRunResult?.(id) ?? getNode(id);
         const isNodeIgnored = (...args) => !!call(nodeSource, 'isNodeIgnored', false, ...args);
         const directorRunContextForPreset = (...args) => call(directorSource, 'directorRunContextForPreset', null, ...args);
         const runDirectorSegmentedPresetNode = (...args) => call(
@@ -447,6 +448,7 @@
         const defaultResultNodeSize = (...args) => call(layoutSource, 'defaultResultNodeSize', { w: 240, h: 260 }, ...args);
         const applyNodeLayoutPatch = (...args) => call(layoutSource, 'applyNodeLayoutPatch', undefined, ...args);
         const ensureGenerateEdge = (...args) => call(workflowSource, 'ensureGenerateEdge', null, ...args);
+        const syncPresetRunOutput = (...args) => call(workflowSource, 'syncPresetRunOutput', undefined, ...args);
         const dockCanvasAgentPanelBottomLeft = (...args) => call(workflowSource, 'dockCanvasAgentPanelBottomLeft', undefined, ...args);
         const createCanvasAgentWorkflowGroup = (...args) => call(workflowSource, 'createCanvasAgentWorkflowGroup', undefined, ...args);
 
@@ -464,7 +466,7 @@
 
         function isCurrentResultRun(project, runId, resultNodeId, runToken) {
             if (getProject() !== project) return false;
-            const resultNode = getNode(resultNodeId);
+            const resultNode = getRunResult(resultNodeId);
             return (runToken === undefined || (resultNode?.producer?.run_token || '') === runToken)
                 && resultRunIsCurrent(resultNode, runId, (project.runs || []).find(run => run.id === runId));
         }
@@ -487,13 +489,23 @@
                 .filter(edge => edge.type === 'generate' && edge.from === presetNode.id)
                 .map(edge => edge.to)
                 .filter(Boolean));
-            return (Array.isArray(project.nodes) ? project.nodes : [])
-                .filter(node => node?.type === 'result' && (node.producer?.preset_node_id === presetNode.id || edgeTargetIds.has(node.id)))
-                .sort((a, b) => resultNodeRunSortScore(b) - resultNodeRunSortScore(a));
+            const results = (Array.isArray(project.nodes) ? project.nodes : [])
+                .filter(node => node?.type === 'result' && !node.producer?.inline_result_id
+                    && (edgeTargetIds.has(node.id) || node.producer?.preset_node_id === presetNode.id || presetNode.detached_result_id === node.id));
+            if (presetNode.inline_result?.type === 'result') results.push(presetNode.inline_result);
+            return results.sort((a, b) => resultNodeRunSortScore(b) - resultNodeRunSortScore(a));
         }
 
         function findReusableResultNodeForPreset(presetNode) {
-            return generatedResultNodesForPreset(presetNode)[0] || null;
+            return generatedResultNodesForPreset(presetNode).find(result => result !== presetNode.inline_result
+                && result.id !== presetNode.detached_result_id) || null;
+        }
+
+        function findConnectedResultNodeForPreset(presetNode) {
+            const edges = getProject().edges || [];
+            const targets = edges.filter(edge => edge.type === 'generate' && edge.from === presetNode?.id);
+            return targets.map(edge => getNode(edge.to)).filter(result => result?.type === 'result')
+                .sort((a, b) => resultNodeRunSortScore(b) - resultNodeRunSortScore(a))[0] || null;
         }
 
         function findActiveResultNodeForPreset(presetNode) {
@@ -999,7 +1011,8 @@
             }
             const opts = options || {};
             const resumeResult = (opts.resultNode ? [opts.resultNode] : generatedResultNodesForPreset(node))
-                .find(result => getNode(result.id) === result && result.producer?.preset_node_id === node.id
+                .find(result => getRunResult(result.id) === result
+                    && (result.producer?.preset_node_id === node.id || node.detached_result_id === result.id)
                     && (project.runs || []).some(run => run.id === result.producer?.run_id && (run.connection_error
                         || typeof pollingSource.trackSubmittedRun === 'function' && !isTerminalRunState(run.state)
                             && (isResultRefreshing(result) || isCanvasRunActiveState(nodeStatusState(result))))));
@@ -1070,7 +1083,7 @@
             }
             const activeResult = findActiveResultNodeForPreset(node);
             if (isCanvasRunActiveState(nodeStatusState(node)) || activeResult) {
-                const focusNode = activeResult || findReusableResultNodeForPreset(node) || node;
+                const focusNode = findConnectedResultNodeForPreset(node) || node;
                 setSelection(focusNode);
                 const rect = getNodeRect(focusNode);
                 if (rect) centerViewportOnWorld(rect.x + rect.w / 2, rect.y + rect.h / 2);
@@ -1089,11 +1102,12 @@
             let runId = '';
             let inputFingerprint = '';
             let runToken = '';
+            const useInlineOutput = opts.inlineOutput && !opts.forceNewResult && !opts.resultNode && !opts.agentWorkflowTitle;
             try {
                 const preflight = await preflightDirectPresetRun(node, Object.assign({}, opts, { shouldContinue: isCurrent }));
                 if (!isCurrent()) return staleRun();
                 if (!preflight.ok) return preflight;
-                existingResultNode = opts.forceNewResult ? null : opts.resultNode
+                existingResultNode = opts.forceNewResult || useInlineOutput ? null : opts.resultNode
                     || (opts.reuseExistingResult ? findReusableResultNodeForPreset(node) : canvasAgentResultForPresetRun(node));
                 if (existingResultNode && getNode(existingResultNode.id) !== existingResultNode) return staleRun();
                 inputFingerprint = computePresetRunFingerprint(node);
@@ -1121,6 +1135,9 @@
                     }
                     return modelGate;
                 }
+                const connectedResultNode = useInlineOutput ? findConnectedResultNodeForPreset(node) : null;
+                const inline = useInlineOutput && !connectedResultNode;
+                if (useInlineOutput) existingResultNode = connectedResultNode || node.inline_result || null;
                 pushHistory('Run preset node');
                 runId = uid('run');
                 const basePosition = presetResultBasePosition(node);
@@ -1142,7 +1159,7 @@
                     },
                     step: 0,
                     totalSteps: presetGenerationStepValue(node),
-                    message: t('Result placeholder created; submitting to AsyncTask.', '已创建结果占位节点；正在提交到 AsyncTask。'),
+                    message: t('Submitting run...', '正在提交任务…'),
                     source: {
                         kind: 'generated_placeholder',
                         output_path: null,
@@ -1165,13 +1182,13 @@
                         runId,
                         runToken,
                         inputFingerprint,
-                        producerPatch: { task_id: null },
+                        producerPatch: { task_id: null, inline_result_id: null },
                         errorDetails: null
                     }));
                     Object.assign(resultNode, buildResultStatusPatch(resultNode, {
                         status: buildCanvasRunStatus(
                             'queued',
-                            t('Reusing result node; submitting to AsyncTask.', '正在复用结果节点；提交到 AsyncTask。'),
+                            t('Submitting run...', '正在提交任务…'),
                             {
                                 queuePosition: null,
                                 step: 0,
@@ -1189,9 +1206,14 @@
                         x: basePosition.x,
                         y: basePosition.y
                     }));
-                    Object.assign(project, buildProjectNodeAppendPatch(project, resultNode));
+                    if (inline) node.inline_result = resultNode;
+                    else Object.assign(project, buildProjectNodeAppendPatch(project, resultNode));
                 }
-                ensureGenerateEdge(node.id, resultNode.id);
+                if (!inline) {
+                    ensureGenerateEdge(node.id, resultNode.id);
+                    if (useInlineOutput) delete node.inline_result;
+                }
+                if (useInlineOutput) delete node.detached_result_id;
                 if (!existingResultNode && opts.agentWorkflowTitle) {
                     dockCanvasAgentPanelBottomLeft({ render: false });
                     applyNodeLayoutPatch(node, { collapsed: true });
@@ -1207,11 +1229,11 @@
                 })));
                 Object.assign(node, buildCanvasNodeStatusPatch(node, { status: 'queued' }));
                 notifyRunCallback(opts.onRunCreated, runId, resultNode.id);
-                if (!opts.keepSelection) setSelection(resultNode);
+                if (!opts.keepSelection) setSelection(inline ? node : resultNode);
                 clearSchedulerBlockedState();
                 mutate();
-                if (!existingResultNode && !opts.keepViewport) centerPresetRunViewport(node, resultNode);
-                showToast(t('Result placeholder created; submitting to AsyncTask.', '已创建结果占位节点，正在提交到 AsyncTask'));
+                if (!inline && !existingResultNode && !opts.keepViewport) centerPresetRunViewport(node, resultNode);
+                showToast(t('Submitting run...', '正在提交任务…'));
                 let runResult;
                 try {
                     const payload = buildRunDryRunPayload(node, resultNode, runId);
@@ -1234,7 +1256,7 @@
             } catch (err) {
                 if (!isCurrent()) return staleRun();
                 const error = err?.message || String(err);
-                if (resultNode && getNode(resultNode.id) === resultNode
+                if (resultNode && getRunResult(resultNode.id) === resultNode
                     && isCurrentResultRun(project, runId, resultNode.id, runToken)) {
                     return applyRunNodeResult(runId, resultNode.id, node.id, { ok: false, state: 'failed', error }, opts);
                 }
@@ -1274,7 +1296,7 @@
         }
 
         function applyRunDryRunResult(runId, resultNodeId, presetNodeId, response) {
-            const resultNode = getNode(resultNodeId);
+            const resultNode = getRunResult(resultNodeId);
             const presetNode = getNode(presetNodeId);
             const project = getProject();
             const run = (Array.isArray(project.runs) ? project.runs : []).find(item => item.id === runId);
@@ -1318,7 +1340,7 @@
                 }
                 return;
             }
-            const resultNode = getNode(resultNodeId);
+            const resultNode = getRunResult(resultNodeId);
             const presetNode = getNode(presetNodeId);
             const project = getProject();
             const run = (Array.isArray(project.runs) ? project.runs : []).find(item => item.id === runId);
@@ -1399,9 +1421,10 @@
                 } else if (isTerminalRunState(state) && !response?.asset) {
                     stopResultPreviewPlayer(resultNode.id);
                 }
+                syncPresetRunOutput(presetNode, resultNode);
             }
             const anotherActiveResult = presetNode && (project.nodes || []).some(node =>
-                node?.type === 'result' && node.id !== resultNodeId
+                node?.type === 'result' && node.id !== resultNodeId && !node.producer?.inline_result_id
                 && (isResultRefreshing(node) || isCanvasRunActiveState(nodeStatusState(node)))
                 && (node.producer?.preset_node_id === presetNodeId || (project.edges || []).some(edge =>
                     edge.type === 'generate' && edge.from === presetNodeId && edge.to === node.id
@@ -1420,13 +1443,13 @@
             if (isTerminalRunState(state)) {
                 mutate();
             } else {
-                pollUpdate();
+                pollUpdate(presetNodeId);
                 scheduleSave();
             }
         }
 
         function applyRunConnectionError(runId, resultNodeId, response, exhausted) {
-            const resultNode = getNode(resultNodeId);
+            const resultNode = getRunResult(resultNodeId);
             const run = (getProject().runs || []).find(item => item.id === runId);
             const message = exhausted
                 ? t('Task status is unconfirmed. Retry checks the existing task.', '暂时无法确认任务状态，点击重试将查询原任务。')
@@ -1443,7 +1466,9 @@
                     })
                 }));
             }
-            pollUpdate();
+            const presetNodeId = resultNode?.producer?.preset_node_id || run?.preset_node_id;
+            if (resultNode) syncPresetRunOutput(getNode(presetNodeId), resultNode);
+            pollUpdate(presetNodeId);
             scheduleSave();
             return { ok: false, state: 'unknown', recoverable: true, error: message,
                 run_id: runId, result_node_id: resultNodeId, result: response };
@@ -1465,7 +1490,7 @@
                         refreshMainGalleryAfterCanvasRun(response);
                         showToast(t('Canvas task finished.', '画布任务已完成。'));
                         return Promise.resolve({ ok: true, state, result: response, result_node_id: resultNodeId,
-                            preset_node_id: presetNodeId, run_id: runId, run_token: getNode(resultNodeId)?.producer?.run_token || '' });
+                            preset_node_id: presetNodeId, run_id: runId, run_token: getRunResult(resultNodeId)?.producer?.run_token || '' });
                     }
                     showToast(t(`Canvas task ${state}.`, `画布任务${state}。`));
                     return Promise.resolve({ ok: false, state, error: response.message || response.error || `Canvas task ${state}.`, result: response });
@@ -1484,7 +1509,7 @@
             const tracked = pollingSource.trackSubmittedRun?.({ project, runId, resultNodeId,
                 producerNodeId: presetNodeId, options: opts });
             if (tracked) return tracked;
-            const runToken = getNode(resultNodeId)?.producer?.run_token || '';
+            const runToken = getRunResult(resultNodeId)?.producer?.run_token || '';
             const run = (project.runs || []).find(item => item.id === runId);
             const identity = run?.request_identity || runIdentityKey(getWorkbenchUserContext());
             if (run && !run.request_identity) run.request_identity = identity;
@@ -1614,6 +1639,7 @@
             pollCanvasRun,
             submitDirectorSegmentRun,
             findReusableResultNodeForPreset,
+            findConnectedResultNodeForPreset,
             findActiveResultNodeForPreset,
             reconcilePresetRunCompletion,
             generatedResultNodesForPreset,

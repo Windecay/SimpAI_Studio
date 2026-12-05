@@ -450,10 +450,13 @@
             delete receipt.preview_frames;
             const attach = project => {
                 const run = (project?.runs || []).find(item => item.id === job.runId);
-                const result = (project?.nodes || []).find(item => item.id === job.resultNodeId);
+                const result = window.SimpAICanvasWorkbenchRunPolling?.getProjectRunResult?.(project, job.resultNodeId)
+                    || (project?.nodes || []).find(item => item.id === job.resultNodeId);
+                const recoveredIdentity = job.legacyIdentityConfirmed && run?.request_identity === job.legacyRequestIdentity;
                 if (!run || !result || result.producer?.run_id !== job.runId
                     || (run.run_token || '') !== job.runToken || (result.producer?.run_token || '') !== job.runToken
-                    || run.request_identity && run.request_identity !== job.identity) return false;
+                    || (run.request_identity && run.request_identity !== job.identity && !recoveredIdentity)) return false;
+                if (recoveredIdentity) run.request_identity = job.identity;
                 run.background_response = receipt;
                 touchProject(project);
                 return true;

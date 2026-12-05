@@ -14,6 +14,7 @@ import modules.canvas_vlm_prompt_pipeline as canvas_vlm_prompt_pipeline
 import modules.minimax_h3_prompt_compiler as minimax_h3_prompt_compiler
 import modules.prompt_actions as prompt_actions
 from modules.llama_cpp_runtime import LLAMA_CPP_N_CTX_MAX
+from modules.lora_stack import TAG_PATTERN as LORA_TAG_PATTERN
 import modules.vlm_preset_guide_router as vlm_preset_guide_router
 
 try:
@@ -547,7 +548,12 @@ def _canvas_vlm_prompt_rewrite_skill_excerpt(doc, target_key, target=None, *, ca
                    or _canvas_vlm_markdown_section(content, "## Caption"))
         if caption:
             return content.splitlines()[0] + "\n\n" + caption
-    if str(item.get("path") or "").replace("\\", "/") != VLM_IMAGE_PROMPT_SKILL_FILE:
+    skill_path = str(item.get("path") or "").replace("\\", "/")
+    if skill_path == VLM_ANIMA_PROMPT_SKILL_FILE and _canvas_uses_anima_scene_prompt(target):
+        shape = _canvas_vlm_markdown_section(content, "## Positive Prompt Shape")
+        if shape:
+            content = content.splitlines()[0] + "\n\n" + shape
+    if skill_path != VLM_IMAGE_PROMPT_SKILL_FILE:
         return _canvas_vlm_prompt_rewrite_compact_text(
             content,
             VLM_PROMPT_REWRITE_SKILL_EXCERPT_MAX_CHARS,
@@ -657,7 +663,13 @@ def _canvas_vlm_prompt_rewrite_system_prompt(base, payload, prompt=""):
     qwen21_t2i = bool(
         {"qwen_image21_t2i_en.md", "qwen_image21_t2i_cn.md"}.intersection(required_docs)
     )
-    if target_requires_anima:
+    if _canvas_uses_anima_scene_prompt(target_meta):
+        format_rule = (
+            "Final prompt: English Anima prompt with verified tags first, optional short visual phrases "
+            "next, and short nltags sentences last. Write in plain text without section labels. "
+            "Preserve the requested subject count, setting, and who does what."
+        )
+    elif target_requires_anima:
         format_rule = "Final prompt: English Anima hybrid prompt, with compact Anima/Danbooru anchors plus short nltags control sentences when useful. No Chinese characters."
     elif target_requires_danbooru:
         format_rule = "Final prompt: comma-separated Danbooru-style English tags, not prose."
@@ -2552,7 +2564,10 @@ def _canvas_natural_adult_intent_protocol_line(adult_intent):
     )
 
 
-def _canvas_vlm_compact_action_protocol_text(image_prompt_intent, danbooru_prompt_required, current_turn_locks, target_key=None, adult_intent=None, anima_prompt_required=False):
+def _canvas_vlm_compact_action_protocol_text(
+    image_prompt_intent, danbooru_prompt_required, current_turn_locks, target_key=None,
+    adult_intent=None, anima_prompt_required=False, anima_scene_prompt=False,
+):
     if image_prompt_intent:
         lock_lines = []
         if isinstance(current_turn_locks, dict) and current_turn_locks:
@@ -2589,6 +2604,14 @@ def _canvas_vlm_compact_action_protocol_text(image_prompt_intent, danbooru_promp
             else "prompt follows the selected target format."
         )
         if anima_prompt_required:
+            format_rule = (
+                "- In prompt, put confirmed tags on the first line, optional visual phrases on the next line, "
+                "and short nltags sentences last. Keep all lines in one English string without section labels.\n"
+                "- Keep the requested scene. In a multi-person scene, name or locate the actor for every action, "
+                "look, touch, and prop. Show visible effects where useful. Keep person-free scenes free of people.\n"
+                if anima_scene_prompt else
+                "- prompt is the final Anima positive prompt in English: compact Anima/Danbooru anchors first, then short English nltags control sentences when useful.\n"
+            )
             return (
                 "Anima image action protocol:\n"
                 "- Return JSON only, exactly one object, action=\"generate_image\".\n"
@@ -2596,11 +2619,11 @@ def _canvas_vlm_compact_action_protocol_text(image_prompt_intent, danbooru_promp
                 "\"negative_prompt\":\"...\",\"prompt_intent\":{\"locked_tags\":[],\"must_preserve\":[]},"
                 "\"subject_counts\":{\"girls\":0,\"boys\":0,\"others\":0,\"total\":0},"
                 "\"summary\":\"...\",\"confidence\":0.95}.\n"
-                "- prompt is the final Anima positive prompt in English: compact Anima/Danbooru anchors first, then short English nltags control sentences when useful.\n"
+                f"{format_rule}"
                 "- draft_prompt is an English Anima skeleton, not Chinese prose and not a generic Qwen paragraph.\n"
                 "- Use this order: quality/period/rating, subject count, character, series, one confirmed @artist when available, appearance, hard visual tags, environment, nltags.\n"
                 "- Use safe/sensitive/nsfw/explicit only to match user intent and local policy; do not escalate an ordinary SFW request.\n"
-                "- Keep nltags to 2-4 short English layout/light/focus sentences; no literary backstory, no video-only motion commands.\n"
+                "- Use short English nltags sentences for visible details; no literary backstory or video-only motion commands.\n"
                 "- Character lookup aliases are identity hints only, not appearance/outfit facts; keep uncertain character design details in nltags instead of blind appearance searches.\n"
                 "- For multi-image requests, choose canvas/size per image from its composition; do not reuse one allowed resolution for all images by default.\n"
                 "- Put width, height, aspect_ratio, image_number, seed, steps, cfg_scale, sampler, scheduler, and negative_prompt only in JSON fields when explicitly requested or preset-provided.\n"
@@ -2799,6 +2822,8 @@ def _canvas_two_stage_local_prompt_locks(payload, params, prompt):
         prompt,
         effective_prompt,
     )
+    if not persona_image_subject and _canvas_uses_anima_scene_prompt(_canvas_prompt_target_for_payload(payload)):
+        return _canvas_anima_scene_prompt_locks(prompt)
     lock_source = _canvas_vlm_persona_lock_source(prompt, effective_prompt, persona_image_subject)
     locks = _canvas_vlm_current_turn_prompt_locks(
         lock_source,
@@ -3458,7 +3483,7 @@ def _canvas_local_two_stage_intent_response(payload, params, prompt):
     subject_count_tags = list(local_locks.get("subject_count_tags") or [])
     character_tags = list(local_locks.get("character_tags") or [])
     copyright_tags = list(local_locks.get("copyright_tags") or [])
-    if is_anima_target:
+    if is_anima_target and not _canvas_uses_anima_scene_prompt(_canvas_prompt_target_for_payload(payload)):
         anima_signals = _canvas_anima_prompt_signal_tags(effective_prompt, local_locks)
         for tag in (anima_signals.get("locked_tags") or []):
             clean = canvas_danbooru_service._canvas_clean_prompt_tag_name(tag)
@@ -4930,8 +4955,11 @@ def _canvas_build_vlm_agent_system_prompt(params, payload, prompt):
     danbooru_prompt_intent = _canvas_vlm_danbooru_prompting_intent(effective_prompt)
     danbooru_prompt_required = prompt_skill_intent and (danbooru_prompt_intent or target_requires_danbooru)
     anima_prompt_required = prompt_skill_intent and target_requires_anima
+    anima_scene_prompt = anima_prompt_required and _canvas_uses_anima_scene_prompt(payload_text_target or h3_target)
     current_turn_locks = {}
-    if danbooru_prompt_required or anima_prompt_required:
+    if anima_scene_prompt and not persona_image_subject:
+        current_turn_locks = _canvas_merge_two_stage_locks(_canvas_anima_scene_prompt_locks(prompt), params)
+    elif danbooru_prompt_required or anima_prompt_required:
         locked_prompt_context = canvas_vlm_prompt_pipeline.locked_prompt_context_text(lock_source)
         if locked_prompt_context:
             if compact_prompt and len(locked_prompt_context) > 1800:
@@ -5071,6 +5099,7 @@ def _canvas_build_vlm_agent_system_prompt(params, payload, prompt):
                 target_key,
                 natural_adult_intent,
                 anima_prompt_required,
+                anima_scene_prompt,
             )
         )
     if routed_preset_guide:
@@ -6310,6 +6339,138 @@ def _canvas_is_anima_prompt_target_key(target_key, target=None):
     )
 
 
+def _canvas_uses_anima_scene_prompt(target):
+    data = target if isinstance(target, dict) else {}
+    method = str(data.get("task_method") or "").strip().lower()
+    names = " ".join(str(data.get(key) or "") for key in ("key", "name", "label", "source"))
+    if re.search(r"\banima[ _-]+(?:rgba|pose|(?:character[ _-]+|style[ _-]+)?reference)\b", names, re.I):
+        return False
+    if method:
+        return method == "anima_aio" and not _canvas_target_is_image_edit(data)
+    return str(data.get("key") or data.get("name") or "").strip().lower() in CANVAS_ANIMA_TARGET_KEYS
+
+
+_ANIMA_NO_PEOPLE_RE = re.compile(
+    r"\b(?:no[ _]+|without\s+)(?:any\s+)?(?:people|humans?|persons?|characters?)\b"
+    r"(?!\s+(?:except|other\s+than|besides|in\s+the\s+(?:background|foreground))\b)"
+    r"|(?:没有|沒有|不要|不带|不帶|不画|不畫)(?:出现|出現)?(?:任何)?(?:人物|人类|人類|角色|人(?=[，。！、；\s]|$))"
+    r"|[无無]人(?![机機艇船]|驾驶|駕駛|值守|[车車](?!站|厢|廂))|空[镜鏡]|空[无無]一人",
+    re.I,
+)
+_ANIMA_PROMPT_HEAD_DELIMITER = re.compile(r'''\\.|"(?:\\.|[^"\\])*"|<[^<>]*>|\([^()]*\)|\{[^{}]*\}|,''')
+_ANIMA_PROMPT_INLINE_CONTROL = re.compile(
+    r"^(?:aspect[_ -]*ratio|ratio|resolution[_ -]*scale|scale|upscale|steps?|cfg(?:_scale)?|"
+    r"guidance(?:_scale)?|seed(?:_random)?|width|height|sampler|scheduler)\s*[:=]",
+    re.I,
+)
+
+
+def _canvas_anima_scene_prompt_locks(request):
+    if _ANIMA_NO_PEOPLE_RE.search(str(request or "")):
+        counts = {"girls": 0, "boys": 0, "others": 0, "total": 0}
+    else:
+        explicit = canvas_vlm_prompt_pipeline._explicit_subject_mention_counts(request)
+        total = max(
+            explicit["girls"] + explicit["boys"],
+            canvas_vlm_prompt_pipeline._explicit_person_total_count(request),
+        )
+        if not total:
+            return {}
+        counts = {**explicit, "others": 0, "total": total}
+    tags = _canvas_anima_count_tags_from_counts(counts)
+    # A total without specific subjects can be expressed in nltags.
+    if not counts["girls"] and not counts["boys"] and counts["total"] > 0:
+        tags = []
+    return {"subject_counts": counts, "subject_count_tags": tags, "required_prompt_tags": tags}
+
+
+def _canvas_anima_prompt_head_parts(head):
+    start = 0
+    for match in _ANIMA_PROMPT_HEAD_DELIMITER.finditer(head):
+        if match.group() == ",":
+            yield head[start:match.start()].strip()
+            start = match.end()
+    yield head[start:].strip()
+
+
+def _canvas_preserve_anima_scene_prompt(action, request):
+    """Normalize standalone controls while keeping the English scene draft."""
+    original = _canvas_action_prompt_text(action)
+    text_without_loras = LORA_TAG_PATTERN.sub("", original).strip()
+    if not text_without_loras or re.search(r"[\u3400-\u9fff]", text_without_loras):
+        return action
+
+    # Only the tag line is eligible for corrections. A legacy single-line
+    # draft keeps its visual phrases and sentences in their original order.
+    head, separator, scene = text_without_loras.replace("\r\n", "\n").partition("\n")
+    parts = [(part, canvas_danbooru_service._canvas_clean_prompt_tag_name(part))
+             for part in _canvas_anima_prompt_head_parts(head) if part]
+    count_tags = canvas_vlm_prompt_pipeline.SUBJECT_COUNT_TAGS
+    draft_count_tags = {tag for _, tag in parts if tag in count_tags}
+    draft_counts = _canvas_subject_counts_from_count_tags(draft_count_tags) if draft_count_tags else None
+    requested = _canvas_anima_scene_prompt_locks(request)
+    requested_counts = requested.get("subject_counts")
+    counts = draft_counts or requested_counts
+    selected_count_tags = _canvas_anima_count_tags_from_counts(draft_counts)
+    if requested_counts and (
+        not draft_counts
+        or draft_counts["total"] != requested_counts["total"]
+        or (requested_counts["girls"] and draft_counts["girls"] != requested_counts["girls"])
+        or (requested_counts["boys"] and draft_counts["boys"] != requested_counts["boys"])
+    ):
+        counts = requested_counts
+        selected_count_tags = requested["subject_count_tags"]
+
+    request_rating = _canvas_anima_rating_tag(request)
+    has_rating = False
+    controls = []
+    details = []
+    for part, tag in parts:
+        if tag in count_tags or (tag == "solo" and counts) or _ANIMA_PROMPT_INLINE_CONTROL.match(part):
+            continue
+        if tag in CANVAS_ANIMA_RATING_TAGS:
+            if not has_rating:
+                controls.append(request_rating if tag in {"nsfw", "explicit"} and request_rating != "explicit" else tag)
+                has_rating = True
+        elif tag in CANVAS_ANIMA_QUALITY_TAGS or tag in CANVAS_ANIMA_PERIOD_TAGS or re.fullmatch(r"score_\d|year_\d{4}", tag):
+            if part not in controls:
+                controls.append(part)
+        elif (
+            tag not in CANVAS_ANIMA_ARTIST_BLOCKLIST
+            and tag not in VLM_AGENT_INVALID_PROMPT_TAGS
+            and tag not in VLM_AGENT_PROMPT_META_TAGS
+            and not canvas_danbooru_service._canvas_is_forbidden_positive_tag(tag)
+        ):
+            if re.fullmatch(r"@?[a-z0-9][a-z0-9 _.'-]*\([^()]+\)", part):
+                part = canvas_danbooru_service._canvas_prompt_safe_danbooru_tag(part)
+            details.append(part)
+
+    prompt = (", ".join(controls + selected_count_tags + details) + separator + scene).strip()
+    if not prompt:
+        return action
+    lora_tags = [match.group() for match in LORA_TAG_PATTERN.finditer(original)]
+    if lora_tags:
+        prompt = "\n".join([prompt, *lora_tags])
+    item = dict(action)
+    item["_anima_scene_prompt"] = True
+    for key in ("prompt", "image_prompt", "recommended_prompt", "final_prompt"):
+        item[key] = prompt
+    item.setdefault("draft_prompt", original)
+    if counts:
+        item["subject_counts"] = counts
+        intent = dict(item.get("prompt_intent")) if isinstance(item.get("prompt_intent"), dict) else {}
+        intent["subject_counts"] = counts
+        for key in ("locked_tags", "must_preserve"):
+            if isinstance(intent.get(key), list):
+                preserved = [
+                    value for value in intent[key]
+                    if canvas_danbooru_service._canvas_clean_prompt_tag_name(value) not in count_tags | {"solo"}
+                ]
+                intent[key] = selected_count_tags + preserved
+        item["prompt_intent"] = intent
+    return item
+
+
 def _canvas_anima_add_tag(output, tag, *, allow_quality=True):
     clean = canvas_danbooru_service._canvas_clean_prompt_tag_name(tag)
     if not clean:
@@ -6576,6 +6737,15 @@ def _canvas_compose_anima_prompt(effective_prompt, action=None, current_turn_loc
 
 
 def _canvas_repair_anima_actions(actions, payload, params, prompt):
+    if _canvas_uses_anima_scene_prompt(_canvas_prompt_target_for_payload(payload)):
+        return [
+            _canvas_preserve_anima_scene_prompt(action, prompt)
+            if isinstance(action, dict)
+            and _canvas_normalize_vlm_action_name(action.get("action") or action.get("type")) == "generate_image"
+            and str(action.get("preset") or "Anima").strip().lower() in {"anima", "anima动漫"}
+            else action
+            for action in actions
+        ]
     effective_prompt = _canvas_vlm_effective_prompt(payload if isinstance(payload, dict) else {}, prompt)
     try:
         base_locks = _canvas_vlm_current_turn_prompt_locks(
@@ -8103,6 +8273,7 @@ def _canvas_repair_vlm_agent_actions(actions, payload, params, prompt, review_ll
     target_key = canvas_danbooru_preflight.payload_text_to_image_target_key(payload)
     target_meta = _canvas_prompt_target_for_payload(payload, target_key)
     target_requires_anima = _canvas_is_anima_prompt_target_key(target_key, target_meta)
+    preserve_anima_scene = target_requires_anima and _canvas_uses_anima_scene_prompt(target_meta)
     target_requires_danbooru = target_key in {"sdxl_danbooru", "danbooru", "illustrious", "noob", "pony", "animagine"}
     effective_prompt = _canvas_vlm_effective_prompt(payload if isinstance(payload, dict) else {}, prompt)
     actions = _canvas_capture_initial_draft_prompts(actions)
@@ -8112,13 +8283,14 @@ def _canvas_repair_vlm_agent_actions(actions, payload, params, prompt, review_ll
     actions = _canvas_strip_unrequested_generation_controls(actions, effective_prompt, prompt)
     if target_requires_danbooru:
         actions = _canvas_sanitize_action_prompt_fields(actions, effective_prompt, prompt)
-    if target_requires_anima or target_requires_danbooru:
+    if (target_requires_anima and not preserve_anima_scene) or target_requires_danbooru:
         actions = _canvas_escape_action_prompt_parenthetical_tags(actions)
     add_timing("normalize_and_sanitize", phase_started)
     if target_requires_anima:
         repaired = timed_call("anima_prompt_repair", lambda: _canvas_repair_anima_actions(actions, payload, params, prompt))
         reviewed = timed_call("review_actions", lambda: _canvas_review_vlm_agent_actions(repaired, payload, params, prompt, review_llm_fn))
-        reviewed = _canvas_escape_action_prompt_parenthetical_tags(reviewed)
+        if not preserve_anima_scene:
+            reviewed = _canvas_escape_action_prompt_parenthetical_tags(reviewed)
         return log_repair_result("anima_target", reviewed)
     if not target_requires_danbooru:
         repaired = _canvas_repair_random_natural_actions(actions, payload, params, prompt, target_key)

@@ -17,6 +17,8 @@
         let indexedRuns = null;
         let indexedRunLength = -1;
         const latestResults = new Map();
+        const connectedResults = new Map();
+        const resultsById = new Map();
         const paramLayouts = new Map();
         const observedMedia = new WeakSet();
         let mediaObserver = null;
@@ -34,6 +36,8 @@
             indexedRuns = project.runs;
             indexedRunLength = runs.length;
             latestResults.clear();
+            connectedResults.clear();
+            resultsById.clear();
             paramLayouts.clear();
             const runTimes = new Map(runs.map(run => [run.id, Date.parse(run.updated_at || run.created_at || '') || 0]));
             const producers = new Map();
@@ -44,7 +48,9 @@
             }
             for (const result of nodes) {
                 if (result.type !== 'result') continue;
-                const owners = new Set(producers.get(result.id) || []);
+                resultsById.set(result.id, result);
+                const connected = producers.get(result.id) || [];
+                const owners = new Set(connected);
                 if (result.producer?.preset_node_id) owners.add(result.producer.preset_node_id);
                 const state = result.status?.state || '';
                 const active = isActive(state) || result.producer?.refreshing || result.source?.refreshing;
@@ -55,6 +61,10 @@
                     const previous = latestResults.get(owner);
                     if (!previous || score > previous.score) latestResults.set(owner, { result, score });
                 }
+                for (const owner of connected) {
+                    const previous = connectedResults.get(owner);
+                    if (!previous || score > previous.score) connectedResults.set(owner, { result, score });
+                }
             }
         }
 
@@ -63,8 +73,12 @@
             if (project !== indexedProject || project.nodes !== indexedNodes || (project.nodes?.length || 0) !== indexedLength
                 || project.edges !== indexedEdges || (project.edges?.length || 0) !== indexedEdgeLength
                 || project.runs !== indexedRuns || (project.runs?.length || 0) !== indexedRunLength) beginRender();
-            const result = latestResults.get(node?.id)?.result || null;
-            const status = result?.status || node?.status || {};
+            const connected = connectedResults.get(node?.id)?.result || null;
+            const local = resultsById.get(node?.detached_result_id) || node?.inline_result;
+            const localActive = isActive(local?.status?.state) || local?.producer?.refreshing || local?.source?.refreshing;
+            const result = localActive ? local : connected || local || latestResults.get(node?.id)?.result || null;
+            const preparing = node?.status?.state === 'waiting' && !isActive(result?.status?.state);
+            const status = (preparing ? node.status : result?.status) || node?.status || {};
             const state = status.state || 'idle';
             const active = isActive(state) || !!(result?.producer?.refreshing || result?.source?.refreshing);
             const assets = Array.isArray(result?.assets) ? result.assets : [];
@@ -73,7 +87,7 @@
             const preview = result?.preview || (Array.isArray(frames) ? frames[frames.length - 1] : null);
             const asset = (active && preview) || (result && source.getSelectedResultAsset?.(result)) || assets[selected] || result?.asset || preview || null;
             return {
-                result, asset, state, active, selected, count: assets.length,
+                result, connected, asset: connected ? null : asset, state, active, selected, count: assets.length, preparing,
                 percent: Math.max(0, Math.min(100, Math.round((Number(status.percent) || 0) * 100))),
                 message: status.message || '',
                 stale: !!(result?.producer?.stale || result?.source?.stale),
@@ -95,7 +109,8 @@
         }
 
         function thumbnailSrc(asset) {
-            const candidate = asset?.thumb || asset?.preview_url || (String(asset?.mime || '').startsWith('image/') ? asset?.data_url : '') || '';
+            const inlineImage = /^data:image\//i.test(asset?.data_url || '') ? asset.data_url : '';
+            const candidate = asset?.thumb || asset?.preview_url || inlineImage;
             if (!candidate && /^(video|audio)\//i.test(asset?.mime || '')) return '';
             const src = source.assetDisplaySrc?.(asset, candidate) || candidate;
             return /^data:(video|audio)\//i.test(src) ? '' : src;
@@ -116,10 +131,11 @@
         function renderInlinePreviewHtml(node) {
             const state = previewState(node);
             const expanded = node.ui?.preview_collapsed !== true;
-            return `<section class="sai-preset-inline-preview" data-preset-inline-preview>
-  <div class="sai-inline-preview-head"><button type="button" class="sai-param-group-toggle" data-node-action="toggle-inline-preview" aria-expanded="${expanded}"><i class="fa-solid fa-chevron-${expanded ? 'down' : 'right'}" aria-hidden="true"></i><span>${escape(label('Preview'))}</span></button><button type="button" data-node-action="focus-inline-result" title="${escape(label('Locate result node'))}" aria-label="${escape(label('Locate result node'))}" ${state.result ? '' : 'disabled'}><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></button></div>
+            const showBody = expanded && !state.connected;
+            return `<section class="sai-preset-inline-preview" data-preset-inline-preview ${state.connected ? 'data-result-connected' : ''}>
+  <div class="sai-inline-preview-head"><button type="button" class="sai-param-group-toggle" data-node-action="toggle-inline-preview" aria-expanded="${expanded}" ${state.connected ? 'hidden' : ''}><i class="fa-solid fa-chevron-${expanded ? 'down' : 'right'}" aria-hidden="true"></i><span>${escape(label('Preview'))}</span></button><button type="button" data-node-action="focus-inline-result" title="${escape(label('Locate result node'))}" aria-label="${escape(label('Locate result node'))}" ${state.connected ? '' : 'hidden disabled'}><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></button></div>
   <div class="sai-inline-preview-status" data-inline-preview-status></div>
-  <div class="sai-inline-preview-body" data-inline-preview-body data-initial-preview ${expanded ? '' : 'hidden'}>${expanded ? mediaHtml(state) : ''}</div>
+  <div class="sai-inline-preview-body" data-inline-preview-body data-initial-preview ${showBody ? '' : 'hidden'}>${showBody ? mediaHtml(state) : ''}</div>
   <div class="sai-inline-preview-message" data-inline-preview-message hidden></div>
   <div class="sai-inline-preview-pagination" data-inline-preview-pagination hidden><button type="button" data-node-action="inline-result-previous" aria-label="${escape(label('Previous result'))}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button><span data-inline-preview-count></span><button type="button" data-node-action="inline-result-next" aria-label="${escape(label('Next result'))}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button></div>
 </section>`;
@@ -223,7 +239,7 @@
                 const iconClass = `fa-solid fa-${state.active ? 'stop' : 'play'}`;
                 if (icon && icon.className !== iconClass) icon.className = iconClass;
                 // A stop action remains available even when the node is locked.
-                const disabled = state.active ? !state.result : (!!node.locked || !!source.isRunDisabled?.(node));
+                const disabled = state.active ? state.preparing || !state.result?.producer?.run_id : (!!node.locked || !!source.isRunDisabled?.(node));
                 if (run.disabled !== disabled) run.disabled = disabled;
             }
             const modelHost = nodeEl.querySelector('[data-preset-model-status]');
@@ -244,7 +260,9 @@
             }
             const preview = nodeEl.querySelector('[data-preset-inline-preview]');
             if (preview) {
-                const expanded = node.ui?.preview_collapsed !== true;
+                const expanded = node.ui?.preview_collapsed !== true && !state.connected;
+                preview.toggleAttribute('data-result-connected', !!state.connected);
+                setHidden(preview.querySelector('[data-node-action="toggle-inline-preview"]'), !!state.connected);
                 const body = preview.querySelector('[data-inline-preview-body]');
                 const mediaSource = /^(video|audio)\//i.test(state.asset?.mime || '') ? source.assetDisplaySrc?.(state.asset, '') : '';
                 const mediaKey = JSON.stringify([state.result?.id, state.selected, state.asset?.mime, thumbnailSrc(state.asset), mediaSource, expanded, !state.asset && state.active]);
@@ -276,7 +294,8 @@
                 setHidden(message, !error);
                 if (errorChanged) source.refreshLayout?.(node.id);
                 const focus = preview.querySelector('[data-node-action="focus-inline-result"]');
-                if (focus && focus.disabled !== !state.result) focus.disabled = !state.result;
+                if (focus && focus.disabled !== !state.connected) focus.disabled = !state.connected;
+                setHidden(focus, !state.connected);
                 const pagination = preview.querySelector('[data-inline-preview-pagination]');
                 setHidden(pagination, !expanded || state.count <= 1);
                 setText(preview.querySelector('[data-inline-preview-count]'), `${state.selected + 1} / ${state.count}`);
@@ -317,8 +336,12 @@
             if (!['focus-inline-result', 'view-inline-result', 'stop-preset-run', 'inline-result-previous', 'inline-result-next'].includes(action)) return false;
             const state = previewState(node);
             if (!state.result) return true;
-            if (action === 'focus-inline-result') source.focusResult?.(state.result);
-            else if (action === 'view-inline-result') source.resultAction?.(state.result, /^(video|audio)\//i.test(state.asset?.mime || '') ? 'view-media' : 'view-image', button, evt);
+            if (action === 'focus-inline-result') {
+                if (state.connected) source.focusResult?.(state.connected);
+            }
+            else if (action === 'view-inline-result') {
+                if (state.asset) source.viewAsset?.(state.asset, state.result.title || node.title);
+            }
             else if (action === 'stop-preset-run') source.resultAction?.(state.result, 'stop-run', button, evt);
             else if (state.count > 1) {
                 const index = (state.selected + (action === 'inline-result-next' ? 1 : -1) + state.count) % state.count;
@@ -339,6 +362,8 @@
             mediaObserver?.disconnect();
             mediaObserver = null;
             latestResults.clear();
+            connectedResults.clear();
+            resultsById.clear();
             paramLayouts.clear();
             indexedProject = null;
         }
