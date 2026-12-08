@@ -201,16 +201,23 @@ def png_source(asset, asset_id, metadata_key="auto"):
 
 
 class WorkflowStore:
-    def _path(self, workflow_id, context, create=False):
+    def _directory(self, context):
         from modules.canvas_workbench_assets import _asset_root
-        match = WORKFLOW_ID.fullmatch(workflow_id)
-        if not match:
-            raise AgentAPIError("workflow_not_found", "Workflow is unavailable to this identity.", 404)
+
         base, _ = _asset_root("agent_api", {**context.state, "user_did": context.user_id})
         base = Path(base).resolve()
         root = (base / "workflow_imports").resolve()
+        if not root.is_relative_to(base):
+            raise AgentAPIError("workflow_storage_unavailable", "Workflow storage is unavailable.", 503)
+        return root
+
+    def _path(self, workflow_id, context, create=False):
+        match = WORKFLOW_ID.fullmatch(workflow_id)
+        if not match:
+            raise AgentAPIError("workflow_not_found", "Workflow is unavailable to this identity.", 404)
+        root = self._directory(context)
         path = (root / (match[1] + ".json")).resolve()
-        if not root.is_relative_to(base) or not path.is_relative_to(root):
+        if not path.is_relative_to(root):
             raise AgentAPIError("workflow_storage_unavailable", "Workflow storage is unavailable.", 503)
         if create:
             root.mkdir(parents=True, exist_ok=True)

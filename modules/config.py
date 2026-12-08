@@ -970,6 +970,9 @@ modelsinfo = init_modelsinfo(path_models_root, _build_modelsinfo_path_map(model_
 
 shared.path_userhome = path_userhome
 shared.token.set_user_base_dir(path_userhome)
+if not forge_neo_read_only_user_config:
+    from modules.workspace_migration import startup_notice
+    startup_notice(path_userhome, shared.token, os.path.dirname(os.path.dirname(__file__)), logger, args_manager.args.language)
 default_workspace_did = shared.token.get_default_workspace_did() if hasattr(shared.token, "get_default_workspace_did") else shared.token.get_guest_did()
 if getattr(shared.token, "skip_default_outputs_init", False):
     path_outputs = os.path.abspath(shared.token.get_path_in_user_dir(default_workspace_did, "outputs"))

@@ -376,6 +376,7 @@ required_handlers = [
     "MiniCPMv45ChatHandler",
     "MiniCPMV46ChatHandler",
     "MTMDChatHandler",
+    "GenericMTMDChatHandler",
     "Qwen3VLChatHandler",
     "Qwen35ChatHandler",
 ]

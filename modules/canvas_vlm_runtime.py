@@ -29,6 +29,7 @@ from enhanced.llamacpp_vlm import llamacpp_vlm
 from modules.access_mode import user_can_download_models
 from modules.gpu_task_lock import GpuTaskCancelled, exclusive_gpu_task
 from modules.custom_llm_api import (
+    ChatToolCalls,
     CustomLLMRequestCancelled,
     apply_prompt_cache_settings,
     apply_sampling_settings,
@@ -36,7 +37,10 @@ from modules.custom_llm_api import (
     api_format_supported,
     custom_llm_url,
     empty_output_limit_error,
+    extract_chat_tool_calls,
+    extract_responses_tool_calls,
     extract_response_metadata,
+    extract_response_reasoning_text,
     extract_reasoning_display_metadata,
     extract_response_text,
     extract_response_message_texts,
@@ -45,6 +49,7 @@ from modules.custom_llm_api import (
     extract_stream_text_delta,
     models_url,
     prepare_completion_request,
+    rejects_chat_tool_schema,
     request_json,
     request_stream,
 )
@@ -951,6 +956,7 @@ def canvas_custom_llm_run(
         prepared = apply_thinking_settings(
             request, enable_thinking, base_url=base_url, api_format=api_format,
             provider=params.get("custom_provider") or "",
+            reasoning_effort=params.get("reasoning_effort"),
         )
         if params.get("describe_tavern_messages") and api_format == "openai_responses":
             prepared["_simpai_preserve_message_order"] = True
@@ -1066,6 +1072,10 @@ def canvas_custom_llm_run(
         messages = tavern_messages
         history_stats["tavern_preset"] = params.get("describe_tavern_preset", {})
 
+    file_workspace = params.get("_harness_file_workspace") is True
+    native_file_tools = params.get("_harness_native_file_tools") if file_workspace else None
+    if native_file_tools:
+        messages.extend(params.get("_harness_native_file_messages") or [])
     max_tokens = int(params.get("max_tokens", 1024))
     stream_enabled = bool(callable(stream_callback) and mode == "chat" and not params.get("disable_streaming"))
     request_payload = prepare_custom_request({
@@ -1075,12 +1085,14 @@ def canvas_custom_llm_run(
         "top_p": float(params.get("top_p", 0.9)),
         "max_tokens": max_tokens,
         "stream": stream_enabled,
+        **({"tools": native_file_tools} if native_file_tools else {}),
     })
     if int(params.get("seed", -1)) >= 0:
         request_payload["seed"] = int(params.get("seed"))
     logger.info(
-        "Custom VLM request: model=%s, provider=%s, api_format=%s, stream=%s, thinking_requested=%s, thinking_parameters=%s, sampling_parameters=%s, request_id=%s, messages_sha256=%s, cache_policy=%s",
-        model, params.get("custom_provider") or "custom", api_format, stream_enabled, enable_thinking,
+        "Custom VLM request: model=%s, provider=%s, api_format=%s, stream=%s, max_tokens=%s, native_tools=%s, thinking_requested=%s, thinking_parameters=%s, sampling_parameters=%s, request_id=%s, messages_sha256=%s, cache_policy=%s",
+        model, params.get("custom_provider") or "custom", api_format, stream_enabled, max_tokens,
+        len(native_file_tools or ()), enable_thinking,
         {
             key: request_payload[key]
             for key in ("reasoning", "reasoning_effort", "enable_thinking", "thinking", "chat_template_kwargs")
@@ -1098,23 +1110,35 @@ def canvas_custom_llm_run(
     )
     main_started = time.monotonic()
     streamed_reasoning = ""
+    streamed_tool_calls = None
     if stream_enabled:
         streamed_parts = []
+        responses_api = api_format == "openai_responses"
+        tool_deltas = ChatToolCalls() if native_file_tools and not responses_api else None
+        responses_tool_items = {}
+        responses_tool_chars = 0
         streamed_meta = {}
         terminal_response = None
         last_stream_event = {}
         stream_done = False
         responses_events = False
+        model_expired = params.get("_harness_model_expired")
+
+        def stream_cancelled():
+            return is_canvas_vlm_cancelled("", "", conversation_id, request_id) or (
+                callable(model_expired) and model_expired()
+            )
+
         try:
             stream_url, stream_request_payload = prepare_completion_request(base_url, api_format, request_payload)
             for event in request_stream(
                 stream_url,
                 stream_request_payload,
                 api_key=api_key,
-                timeout=_canvas_vlm_request_timeout(params, 180),
-                cancel_check=lambda: is_canvas_vlm_cancelled("", "", conversation_id, request_id),
+                timeout=180 if file_workspace else _canvas_vlm_request_timeout(params, 180),
+                cancel_check=stream_cancelled,
             ):
-                if is_canvas_vlm_cancelled("", "", conversation_id, request_id):
+                if stream_cancelled():
                     raise CustomLLMRequestCancelled("Stopped.")
                 if not isinstance(event, dict):
                     continue
@@ -1122,6 +1146,30 @@ def canvas_custom_llm_run(
                     stream_done = True
                     continue
                 last_stream_event = event
+                if tool_deltas is not None:
+                    previous_size = tool_deltas.size
+                    tool_deltas.push(event)
+                    if tool_deltas.size > previous_size:
+                        stream_callback({"type": "model_tool_delta", "chars": tool_deltas.argument_chars,
+                                         "writing_file": tool_deltas.writing_file})
+                elif native_file_tools and responses_api:
+                    event_type = event.get("type")
+                    item = event.get("item")
+                    if (event_type == "response.output_item.added" and isinstance(item, dict)
+                            and item.get("type") == "function_call" and isinstance(item.get("id"), str)):
+                        writing_file = item.get("name") == "workspace_files_write"
+                        responses_tool_items[item["id"]] = writing_file
+                        stream_callback({"type": "model_tool_delta", "chars": responses_tool_chars,
+                                         "writing_file": writing_file})
+                    elif event_type == "response.function_call_arguments.delta":
+                        fragment = event.get("delta")
+                        item_id = event.get("item_id")
+                        if isinstance(item_id, str) and isinstance(fragment, str) and fragment:
+                            writing_file = responses_tool_items.get(item_id, False)
+                            if writing_file:
+                                responses_tool_chars += len(fragment)
+                            stream_callback({"type": "model_tool_delta", "chars": responses_tool_chars,
+                                             "writing_file": writing_file})
                 responses_events = responses_events or str(event.get("type") or "").startswith("response.")
                 completed = extract_stream_completion_response(event)
                 if completed is not None:
@@ -1147,6 +1195,9 @@ def canvas_custom_llm_run(
                     stream_callback(delta)
                 if isinstance(event.get("usage"), dict):
                     streamed_meta["usage"] = event["usage"]
+                for field in ("strata_unread_tool_markup", "strata_rejected_tool_calls"):
+                    if event.get(field):
+                        streamed_meta[field] = event[field]
                 choices = event.get("choices")
                 if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     finish_reason = choices[0].get("finish_reason")
@@ -1157,6 +1208,12 @@ def canvas_custom_llm_run(
             ):
                 raise RuntimeError("The API stream ended before its completion event.")
             text_from_stream = "".join(streamed_parts)
+            if tool_deltas is not None:
+                streamed_tool_calls = tool_deltas.result()
+                if streamed_tool_calls is not None and streamed_meta.get("finish_reason") not in {"tool_calls", "function_call"}:
+                    streamed_tool_calls = []
+            if streamed_meta.get("strata_unread_tool_markup") or streamed_meta.get("strata_rejected_tool_calls"):
+                streamed_tool_calls = []
             if not text_from_stream and last_stream_event:
                 text_from_stream = canvas_extract_openai_text(terminal_response or last_stream_event)
                 if text_from_stream:
@@ -1189,6 +1246,8 @@ def canvas_custom_llm_run(
                 },
             }
         except Exception as exc:
+            if native_file_tools and not last_stream_event and rejects_chat_tool_schema(exc):
+                return {"ok": False, "code": "native_file_tools_unsupported", "error": "API does not accept tools."}
             logger.exception("Custom VLM streaming request failed")
             return {
                 "ok": False,
@@ -1208,13 +1267,18 @@ def canvas_custom_llm_run(
                 "asset_refs": asset_refs,
             }
     else:
-        response = canvas_custom_llm_completion_request(
-            base_url,
-            api_key,
-            api_format,
-            request_payload,
-            timeout=_canvas_vlm_request_timeout(params, 180),
-        )
+        try:
+            response = canvas_custom_llm_completion_request(
+                base_url,
+                api_key,
+                api_format,
+                request_payload,
+                timeout=_canvas_vlm_request_timeout(params, 180),
+            )
+        except Exception as exc:
+            if native_file_tools and rejects_chat_tool_schema(exc):
+                return {"ok": False, "code": "native_file_tools_unsupported", "error": "API does not accept tools."}
+            raise
     main_elapsed = time.monotonic() - main_started
     _canvas_vlm_add_timing(params, "custom_main_api_call", main_elapsed)
     completion = extract_response_metadata(response)
@@ -1225,6 +1289,16 @@ def canvas_custom_llm_run(
     completion.update(extract_reasoning_display_metadata(response, streamed_reasoning))
     completion = _canvas_vlm_enrich_completion(completion, main_elapsed)
     text = canvas_extract_openai_text(response).strip()
+    native_calls = None
+    if native_file_tools:
+        if api_format == "openai_responses":
+            native_calls = extract_responses_tool_calls(response)
+            if native_calls is None and stream_enabled and responses_tool_items:
+                native_calls = []
+        else:
+            native_calls = streamed_tool_calls if streamed_tool_calls is not None else extract_chat_tool_calls(response)
+        if streamed_tool_calls == []:
+            native_calls = []
     if (
         params.get("describe_roleplay_enabled")
         and params.get("roleplay_request_kind", "character") in {"character", "character_reply", "reply", ""}
@@ -1398,13 +1472,20 @@ def canvas_custom_llm_run(
             "local_signal_level": two_stage_intent_meta.get("local_signal_level") or "",
             "locks": two_stage_intent_meta.get("locks") or {},
         }
-    output_error = empty_output_limit_error(text, completion) if not agent_actions else {}
+    output_error = empty_output_limit_error(text, completion) if not agent_actions and native_calls is None else {}
     return {
         "ok": not bool(output_error),
         **output_error,
         "text": display_text,
         "raw_text": text if display_text != text else "",
         **({"harness_output_messages": extract_response_message_texts(response)} if params.get("describe_harness") else {}),
+        **({"harness_tool_calls": native_calls, "harness_tool_reasoning":
+            streamed_reasoning or extract_response_reasoning_text(response),
+            **({"harness_responses_reasoning": [
+                item for item in response.get("output") or []
+                if isinstance(item, dict) and item.get("type") == "reasoning"
+            ]} if api_format == "openai_responses" else {})
+        } if native_calls is not None else {}),
         "agent_actions": agent_actions,
         "version": str(params.get("custom_profile_version") or "Custom"),
         "provider": params.get("custom_provider") or "custom",
@@ -1529,7 +1610,10 @@ def canvas_vlm_run(payload, stream_callback=None):
         return _canvas_vlm_cancelled_response(project_id, node_id, conversation_id, request_id, mode)
 
     def cancel_local_inference():
-        return is_canvas_vlm_cancelled(project_id, node_id, conversation_id, request_id)
+        model_expired = params.get("_harness_model_expired")
+        return is_canvas_vlm_cancelled(project_id, node_id, conversation_id, request_id) or (
+            callable(model_expired) and model_expired()
+        )
     raw_user_system_prompt = str(params.get("user_system_prompt") or params.get("system_prompt") or "").strip()
     params["user_system_prompt"] = raw_user_system_prompt
     two_stage_requested = canvas_vlm_agent.two_stage_intent_enabled(payload, params, prompt)

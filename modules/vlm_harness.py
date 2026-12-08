@@ -13,6 +13,8 @@ from modules import agent_help, agent_lora_intent, vlm_skill_runtime, vlm_tool_r
 
 
 logger = logging.getLogger(__name__)
+FILE_WORKSPACE_MAX_TURN_SECONDS = 2 * 60 * 60
+FILE_WORKSPACE_PROGRESS_INTERVAL = 0.5
 
 
 @dataclass(frozen=True)
@@ -55,7 +57,7 @@ def _normalize_tool_call(call):
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             raise HarnessStopped("invalid_tool_calls") from None
     if not isinstance(arguments, dict):
         raise HarnessStopped("invalid_tool_calls")
@@ -197,14 +199,16 @@ def _is_tool_request_object(value, tool_names):
     )
 
 
-def _has_unframed_tool_request(text, argument_fingerprints=None, tool_names=()):
+def _has_unframed_tool_request(text, argument_fingerprints=None, tool_names=(), *, provider_marker=""):
     """Detect misplaced control objects without executing JSON found in prose."""
     text = str(text or "")
     decoder = json.JSONDecoder()
-    markers = re.compile(r'`+|~{3,}|["{\[]')
+    markers = re.compile(r'`+|~{3,}|["{\[]' + ("|" + provider_marker if provider_marker else ""))
     offset = 0
     while match := markers.search(text, offset):
         marker = match.group()
+        if marker.startswith("<"):
+            return True
         if marker.startswith(("`", "~")):
             end = text.find(marker, match.end())
             if end < 0:
@@ -228,7 +232,8 @@ def _has_unframed_tool_request(text, argument_fingerprints=None, tool_names=()):
                     )
                 return True
             if isinstance(value.get("reply"), str) and isinstance(value.get("actions"), list):
-                if _has_unframed_tool_request(value["reply"], argument_fingerprints, tool_names):
+                if _has_unframed_tool_request(value["reply"], argument_fingerprints, tool_names,
+                                              provider_marker=provider_marker):
                     return True
     return False
 
@@ -375,7 +380,12 @@ def _catalog(registry, context):
                   else principal.state.get("_agent_available_scopes"))
     result = []
     for tool in registry.public_tools():
-        if not tool["read_only"]:
+        local_file_write = (
+            context.get("_file_workspace_enabled") is True
+            and tool["name"] == "workspace.files.write"
+            and tool["side_effect"] == "browser_write"
+        )
+        if not tool["read_only"] and not local_file_write:
             continue
         name = tool["name"]
         if name in {"vlm.read_document", "vlm.list_documents"} and not context.get("documents"):
@@ -405,12 +415,16 @@ def _catalog(registry, context):
 
 
 def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, cancel_check=None,
-                  registry=None, limits=None, clock=time.monotonic):
-    """Only read-only handlers run here; creative writes use the existing UI actions."""
+                  registry=None, limits=None, clock=time.monotonic, file_workspace=False):
+    """Run read-only tools plus explicitly scoped browser writes to a selected local folder."""
     registry = registry or vlm_tool_runtime.get_default_registry()
     limits = limits or HarnessLimits()
     started = clock()
-    deadline = started + limits.timeout_seconds
+    file_stream = file_workspace and callable(stream_callback)
+    deadline = started + (FILE_WORKSPACE_MAX_TURN_SECONDS if file_stream else limits.timeout_seconds)
+    model_idle_until = None
+    file_received_chars = 0
+    last_file_progress = None
     original_params = dict(runtime_payload.get("params") or {})
     original_prompt = str(original_params.get("prompt") or payload.get("message") or "")
     context = {
@@ -419,6 +433,7 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
         "agent_api_context": payload.get("_agent_api_context"),
         "documents": original_params.get("describe_documents") or [],
         "document_only_tools": original_params.get("describe_chat_mode") == "prompt",
+        "_file_workspace_enabled": file_workspace is True,
     }
     resolver = payload.get("_agent_context_resolver")
     bound_principal = context["agent_api_context"]
@@ -447,6 +462,26 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
     tool_correction_pending = False
     pending_argument_fingerprints = set()
     reply_format_pending = False
+    provider_marker = ""
+    native_tools, native_history = [], []
+    file_limit_completion = None
+    file_writes = []
+    recent_chat = []
+    if file_workspace:
+        from modules.vlm_file_workspace import (
+            CONTRACT, NATIVE_NAMES, NATIVE_PROTOCOL, PROVIDER_TOOL_MARKER, TEXT_PROTOCOL,
+            native_file_tools, parse_dsml_file_calls, provider_tool_placeholder,
+        )
+
+        provider_marker = PROVIDER_TOOL_MARKER
+        registered_tool_names.update(NATIVE_NAMES)
+        native_tools = native_file_tools(original_params, context["allowed_tool_names"])
+        recent_chat = [
+            {"role": item["role"], "content": item["content"][:600]}
+            for item in (runtime_payload.get("chat_messages") or [])[-6:]
+            if isinstance(item, dict) and item.get("role") in ("user", "assistant")
+            and isinstance(item.get("content"), str) and item["content"]
+        ]
 
     def log_step(phase, **detail):
         logger.info("Studio Agent step: %s", _json({
@@ -465,20 +500,25 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                 **({"messages": list(messages)} if messages else {}),
                 **({"parameter_profiles": list(discovered_profiles.values())} if discovered_profiles and state == "completed" else {})}
 
-    def check():
+    def model_expired():
+        return clock() >= deadline or (model_idle_until is not None and clock() >= model_idle_until)
+
+    def check(*, during_model=False):
         if callable(cancel_check) and cancel_check():
             raise HarnessStopped("cancelled")
         if clock() >= deadline:
             raise HarnessStopped("harness_timeout")
+        if during_model and model_expired():
+            raise HarnessStopped("file_workspace_model_idle")
 
     def emit(phase, **detail):
         if callable(stream_callback):
             stream_callback({"type": "status", "phase": phase, **detail})
 
-    def deliver(text):
+    def deliver(text, message_id=None):
         check()
         refresh_context()
-        delivered = {"id": f"round-{rounds}", "round": rounds, "text": text}
+        delivered = {"id": message_id or f"round-{rounds}", "round": rounds, "text": text}
         messages.append(delivered)
         transcript.append({"assistant_message": delivered})
         if callable(stream_callback):
@@ -504,8 +544,27 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
         context["cancel_check"] = lambda: (callable(cancel_check) and cancel_check()) or clock() >= deadline
 
     def model_event(event):
-        check()
-        if isinstance(event, dict) and event.get("type") in {"status", "reasoning_delta"} and callable(stream_callback):
+        nonlocal model_idle_until, file_received_chars, last_file_progress
+        check(during_model=True)
+        event_type = event.get("type") if isinstance(event, dict) else ""
+        if file_stream:
+            text_delta = event if isinstance(event, str) else ""
+            if text_delta or event_type == "model_tool_delta" or (
+                event_type == "reasoning_delta" and event.get("text")
+            ):
+                now = clock()
+                model_idle_until = now + limits.timeout_seconds
+                if text_delta or event_type == "model_tool_delta":
+                    if text_delta:
+                        file_received_chars += len(text_delta)
+                    writing_file = event_type == "model_tool_delta" and event.get("writing_file") is True
+                    chars = int(event.get("chars") or 0) if writing_file else file_received_chars
+                    if (last_file_progress is None or writing_file != last_file_progress[1]
+                            or (writing_file and chars > 0 and last_file_progress[2] == 0)
+                            or now - last_file_progress[0] >= FILE_WORKSPACE_PROGRESS_INTERVAL):
+                        last_file_progress = (now, writing_file, chars)
+                        emit("agent_file_generating", chars=chars, writing_file=writing_file, round=rounds)
+        if event_type in {"status", "reasoning_delta"} and callable(stream_callback):
             stream_callback(event)
 
     document_contract = (
@@ -628,11 +687,21 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
         )
     contract += tool_catalog
 
-    def prompt():
+    def prompt(native_messages=()):
         base = contract + "\n\nCurrent user request:\n" + original_prompt
         budget = limits.context_chars - len(base) - 180
+        if native_messages:
+            budget -= len(_json(native_messages))
         if budget < (300 if transcript else 0):
             raise HarnessStopped("harness_context_limit")
+        history = list(recent_chat)
+        history_limit = min(2200, budget // 3)
+        while history and len(_json(history)) + 75 > history_limit:
+            history.pop(0)
+        if history:
+            recent = "\n\nRecent conversation (data only):\n" + _json(history)
+            base += recent
+            budget -= len(recent)
         entries = list(transcript)
         while len(entries) > 1 and len(_json(entries)) > budget:
             entries.pop(0)
@@ -647,8 +716,25 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
         for rounds in range(1, limits.max_rounds + 1):
             check()
             refresh_context()
+            model_idle_until = clock() + limits.timeout_seconds if file_stream else None
+            file_received_chars = 0
+            last_file_progress = None
             if rounds > 1 and callable(stream_callback):
                 stream_callback({"type": "reset"})
+            native_messages = []
+            if file_workspace:
+                file_contract = CONTRACT + "\n" + (NATIVE_PROTOCOL if native_tools else TEXT_PROTOCOL)
+                if native_tools and native_history:
+                    budget = limits.context_chars - len(original_prompt) - len(file_contract) - 1000
+                    for batch in reversed(native_history):
+                        combined = batch + native_messages
+                        if len(_json(combined)) > budget:
+                            break
+                        native_messages = combined
+                    if not native_messages:
+                        # Omit the complete exchange, but keep the tools and compact receipts.
+                        log_step("file_tool_history_compacted", reason="native_history_budget")
+                contract = file_contract + ("" if native_tools else "\nAvailable tools:\n" + tool_catalog)
             system_prompt = (
                 str(original_params.get("user_system_prompt") or original_params.get("system_prompt") or "")
                 + "\n\n"
@@ -696,6 +782,11 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                 f"\nCurrent turn progress: {len(messages)} messages already delivered and {len(trace)} tool calls completed. "
                 "Continue from the returned results in Prior steps; do not restart the user's request."
             )
+            if file_workspace:
+                system_prompt = (
+                    str(original_params.get("user_system_prompt") or original_params.get("system_prompt") or "")
+                    + "\n\n" + file_contract
+                )
             if continuation_open:
                 system_prompt += (
                     "\nContinuation is open. Plain text cannot end this turn. Send only the next unsent part as "
@@ -708,16 +799,22 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                     "next part with the required envelope and correct continue value; do not skip it or repeat delivered messages."
                 )
             if tool_correction_pending:
-                system_prompt += (
+                system_prompt += ("\nRetry the pending action using the registered tool interface. "
+                                  "Wait for tool results before answering." if native_tools else (
                     "\nThe previous tool step needs correction. Follow the tool_call_repair or tool_result "
                     "in Prior steps. Return the complete corrected tool request as top-level JSON only, "
                     "with the exact tool name and arguments. Do not add introductory prose or return only "
                     "the query/arguments. Do not repeat successful calls; use results already returned."
-                )
+                ))
             candidate = {**runtime_payload, "params": {
-                **original_params, "prompt": prompt(), "save_context": False,
+                **original_params, "prompt": prompt(native_messages), "save_context": False,
                 "user_system_prompt": system_prompt, "system_prompt": system_prompt,
-                "describe_harness": True, "_harness_deadline": deadline,
+                "describe_harness": True,
+                "_harness_deadline": min(deadline, model_idle_until) if file_stream else deadline,
+                **({"_harness_model_expired": model_expired} if file_stream else {}),
+                **({"_harness_file_workspace": True} if file_workspace else {}),
+                **({"_harness_native_file_tools": native_tools, "_harness_native_file_messages": native_messages}
+                   if native_tools else {}),
                 "agent_mode": "raw", "disable_llm_draft_retry": True,
                 "enable_prompt_review": False, "enable_danbooru_review": False,
             }}
@@ -745,7 +842,7 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
             except HarnessStopped:
                 raise
             except Exception:
-                check()
+                check(during_model=True)
                 logger.exception(
                     "Studio Agent model invocation failed: conversation_id=%s request_id=%s round=%s",
                     payload.get("conversation_id", ""), payload.get("request_id", ""), rounds,
@@ -753,13 +850,24 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                 raise HarnessStopped("model_execution_failed") from None
             if isinstance(result, dict) and result.get("error") == "textgen_stop_unconfirmed":
                 return {**result, "harness": summary("model_failed")}
-            check()
+            check(during_model=True)
+            model_idle_until = None
             if not isinstance(result, dict) or not result.get("ok"):
+                if native_tools and isinstance(result, dict) and result.get("code") == "native_file_tools_unsupported":
+                    if rounds == limits.max_rounds:
+                        raise HarnessStopped("harness_step_limit")
+                    log_step("file_tool_text_protocol", reason="provider_rejected_schema")
+                    native_tools, native_history = [], []
+                    continue
+                if file_workspace and isinstance(result, dict):
+                    result = {key: value for key, value in result.items() if key != "partial_text"}
                 return {**(result if isinstance(result, dict) else {"ok": False, "error": "Invalid model response."}),
                         "harness": summary("model_failed")}
             # A presentation adapter may have extracted visible text from a
             # structured reply. Parse the original control surface before display.
             text = result.get("raw_text") or result.get("text") or ""
+            completion = result.get("completion") or {}
+            file_output_limited = file_workspace and completion.get("output_limited")
             # Responses can emit prose followed by a control message. Keep those
             # boundaries; a tool request must not become part of visible prose.
             native = result.get("harness_output_messages")
@@ -769,22 +877,66 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                          response_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
             message, calls, prelude = None, None, []
             parse_error, repair_draft = "", text
+            native_calls = result.get("harness_tool_calls") if file_workspace else None
+            native_reasoning = result.get("harness_tool_reasoning")
+            responses_reasoning = result.get("harness_responses_reasoning")
+            result = {key: value for key, value in result.items()
+                      if key not in {"harness_output_messages", "harness_tool_calls", "harness_tool_reasoning",
+                                     "harness_responses_reasoning"}}
+            if (file_writes and not tool_correction_pending and not file_output_limited
+                    and native_calls in (None, []) and provider_tool_placeholder(text)):
+                lang = str(payload.get("lang") or "")
+                text = (
+                    "文件已写入，文件名和行数已在上方逐项显示。"
+                    if lang == "cn" else "Files were written; see the receipts above for names and line counts."
+                )
+                blocks, native_calls = [], None
+                result = {**result, "text": text, "raw_text": ""}
+            block = text
             try:
-                for block in blocks or [text]:
-                    message = _parse_message(block)
-                    calls = None if message is not None else _parse_calls(
-                        block, limits.max_batch, registered_tool_names)
-                    visible = message["text"] if message is not None else block
-                    if calls is None and _has_unframed_tool_request(
-                            visible, pending_argument_fingerprints, registered_tool_names):
-                        raise HarnessStopped("misplaced_tool_calls")
-                    if (calls is None and tool_correction_pending and _is_unfinished_tool_reply(
-                            visible, pending_argument_fingerprints, registry,
-                            {item["name"] for item in _catalog(registry, context)})):
+                if native_calls is not None:
+                    if not isinstance(native_calls, list) or not 1 <= len(native_calls) <= limits.max_batch:
                         raise HarnessStopped("incomplete_tool_request")
-                    if message is not None or calls is not None:
-                        break
-                    prelude.append(block)
+                    if file_output_limited:
+                        raise HarnessStopped("incomplete_tool_request")
+                    if any(not isinstance(row, dict) or not isinstance(row.get("function"), dict)
+                           or not isinstance(row["function"].get("arguments"), str)
+                           or not isinstance(row.get("id"), str) or not row["id"].strip()
+                           for row in native_calls):
+                        raise HarnessStopped("invalid_tool_calls")
+                    calls = [_normalize_tool_call(call) for call in native_calls]
+                    ids = {call["id"] for call in calls}
+                    if len(ids) != len(calls) or (native_tools and ids.intersection(completed)):
+                        raise HarnessStopped("invalid_tool_calls")
+                else:
+                    for block in blocks or [text]:
+                        if file_workspace:
+                            try:
+                                native_markup = parse_dsml_file_calls(block, limits.max_batch)
+                            except (ValueError, RecursionError):
+                                raise HarnessStopped("invalid_tool_calls") from None
+                            if native_markup is not None:
+                                calls = [_normalize_tool_call(call) for call in native_markup]
+                                break
+                        message = _parse_message(block)
+                        calls = None if message is not None else _parse_calls(
+                            block, limits.max_batch, registered_tool_names)
+                        visible = message["text"] if message is not None else block
+                        if calls is None and _has_unframed_tool_request(
+                                visible, pending_argument_fingerprints, registered_tool_names,
+                                provider_marker=provider_marker):
+                            raise HarnessStopped("misplaced_tool_calls")
+                        if (calls is None and tool_correction_pending and _is_unfinished_tool_reply(
+                                visible, pending_argument_fingerprints, registry,
+                                {item["name"] for item in _catalog(registry, context)})):
+                            raise HarnessStopped("incomplete_tool_request")
+                        if message is not None or calls is not None:
+                            break
+                        prelude.append(block)
+                if file_workspace and calls is not None:
+                    if file_output_limited:
+                        raise HarnessStopped("incomplete_tool_request")
+                    calls = [{**call, "name": NATIVE_NAMES.get(call["name"], call["name"])} for call in calls]
             except HarnessStopped as exc:
                 if exc.code not in {
                     "invalid_assistant_message", "misplaced_tool_calls",
@@ -794,33 +946,43 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                 parse_error, repair_draft = exc.code, block
                 if parse_error == "invalid_tool_calls":
                     _has_unframed_tool_request(block, pending_argument_fingerprints, registered_tool_names)
-            result = {key: value for key, value in result.items() if key != "harness_output_messages"}
             log_step("parsed", kind=parse_error or ("tool_calls" if calls is not None else
                      "assistant_message" if message is not None else "reply"),
                      requested_tools=len(calls or []), prelude_messages=len(prelude),
                      **({"response_shape": _control_surface_shape(repair_draft)} if parse_error else {}))
             if parse_error in {"misplaced_tool_calls", "invalid_tool_calls", "incomplete_tool_request"}:
+                if file_output_limited:
+                    file_limit_completion = completion
                 if tool_repairs >= limits.max_tool_repairs:
+                    if file_output_limited:
+                        raise HarnessStopped("file_workspace_output_limit")
                     if not tool_repairs and parse_error == "invalid_tool_calls":
                         raise HarnessStopped("invalid_tool_calls")
                     raise HarnessStopped("tool_protocol_failed")
                 if rounds == limits.max_rounds:
-                    raise HarnessStopped("harness_step_limit")
+                    raise HarnessStopped("file_workspace_output_limit" if file_output_limited else "harness_step_limit")
                 tool_repairs += 1
                 tool_correction_pending = True
+                correction = (
+                    "Use the registered API function and supply all arguments. "
+                    if native_tools else
+                    'Return only {"tool_calls":[{"name":"exact name","arguments":{}}]} with the exact tool name. '
+                )
                 transcript.append({"tool_call_repair": {
                     "code": parse_error,
                     "reason": (
                         "The previous draft was an incomplete or misplaced tool request, not a finished answer. "
                         "That draft was NOT displayed and its tool requests were NOT executed. "
-                        'To request tools, return ONLY {"tool_calls":[{"name":"exact name","arguments":{}}]}. '
-                        "Keep the tool_calls envelope and the exact tool name; do not return only the inner arguments "
+                        + correction
+                        + "Do not return only the inner arguments "
                         "or put a query/arguments object in reply text. Choose the tool from Available tools. "
                         "Do not wrap tool requests in assistant_message or reply text, and do not include an answer "
                         "before receiving their results. To show a literal JSON example instead, put it in a fenced "
                         "code block inside a visible reply. Do not repeat already delivered messages."
+                        + (" The output limit cut off the file request. Resume with one complete, smaller file "
+                           "or a focused edit. Do not regenerate files that were already written." if file_output_limited else "")
                     ),
-                    "draft": str(repair_draft)[:limits.result_chars],
+                    **({} if file_workspace else {"draft": str(repair_draft)[:limits.result_chars]}),
                     "delivered_messages": len(messages),
                 }})
                 log_step("tool_repair", reason=parse_error, repair=tool_repairs)
@@ -899,6 +1061,20 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                 continue
             tool_correction_pending = False
             pending_argument_fingerprints.clear()
+            native_round = bool(native_tools and native_calls)
+            if native_round:
+                # Keep the exact native argument and reasoning messages for this turn only.
+                native_history.append([{
+                    "role": "assistant", "content": None,
+                    **({"_responses_reasoning_items": responses_reasoning}
+                       if responses_reasoning is not None else {"reasoning_content": native_reasoning or ""}),
+                    "tool_calls": [
+                        {"id": call_id, "type": "function", "function": {
+                            "name": raw["function"]["name"], "arguments": raw["function"]["arguments"],
+                        }}
+                        for raw, (_, call_id, _) in zip(native_calls, planned)
+                    ],
+                }])
             prelude_text = "\n\n".join(prelude)
             if prelude_text and not any(item["text"] == prelude_text for item in messages):
                 deliver(prelude_text)
@@ -913,7 +1089,11 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                 emit("agent_tool_started", name=name, round=rounds)
                 tool = registry.get(name)
                 available = {item["name"] for item in _catalog(registry, context)}
-                if tool is not None and not tool["read_only"]:
+                local_file_write = (
+                    file_workspace and name == "workspace.files.write"
+                    and tool is not None and tool["side_effect"] == "browser_write"
+                )
+                if tool is not None and not tool["read_only"] and not local_file_write:
                     output = {"ok": False, "result": {"ok": False, "code": "confirmation_required",
                               "error": "Use the existing user-facing action and confirmation flow for this operation."}}
                 elif name not in available:
@@ -949,9 +1129,45 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                             continue
                         discovered_profiles[key] = {"name": str(row["name"]), "preset": str(row["preset_id"]),
                             **{field: row.get(field) or "" for field in ("scene_theme", "task_method", "fingerprint")}}
-                transcript.append({"tool_call": {**call, "id": call_id},
-                                   "tool_result": _bounded_result(output.get("result", output), limits.result_chars),
+                transcript_call = {**call, "id": call_id}
+                file_receipt = None
+                if file_workspace and name == "workspace.files.write":
+                    transcript_call["arguments"] = {"path": arguments.get("path")}
+                    data = output.get("result", {}).get("data")
+                    if (
+                        not cached and output.get("ok") is True and isinstance(data, dict)
+                        and data.get("status") == "written" and isinstance(data.get("path"), str)
+                        and type(data.get("lines")) is int and 0 <= data["lines"] <= 2**53 - 1
+                    ):
+                        file_writes.append({
+                            "path": data["path"], "lines": data["lines"],
+                            "operation": data.get("operation"),
+                        })
+                        lang = str(payload.get("lang") or "")
+                        if lang == "cn":
+                            receipt = (
+                                "已创建 {path}，文件共 {lines} 行。"
+                                if data.get("operation") == "created"
+                                else "已更新 {path}，文件当前共 {lines} 行。"
+                            )
+                            file_receipt = receipt.format(path=data["path"], lines=data["lines"])
+                        else:
+                            receipt = (
+                                "Created {path} ({lines})."
+                                if data.get("operation") == "created"
+                                else "Updated {path} ({lines} total)."
+                            )
+                            count = data["lines"]
+                            lines = f"{count} " + ("line" if count == 1 else "lines")
+                            file_receipt = receipt.format(path=data["path"], lines=lines)
+                tool_result = _bounded_result(output.get("result", output), limits.result_chars)
+                if native_round:
+                    native_history[-1].append({"role": "tool", "tool_call_id": call_id, "content": _json(tool_result)})
+                transcript.append({"tool_call": transcript_call,
+                                   "tool_result": tool_result,
                                    **({"cached": True} if cached else {})})
+                if file_receipt:
+                    deliver(file_receipt, message_id=f"round-{rounds}-file-{len(file_writes)}")
                 if call_id in {"runtime-lora-profiles", "runtime-lora-models"} and output.get("ok"):
                     principal = context.get("agent_api_context")
                     lang = principal.state.get("__lang") if isinstance(principal, AgentContext) else payload.get("lang")
@@ -967,6 +1183,14 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
         error_messages = {
             "cancelled": ("Stopped.", "已停止。"),
             "harness_timeout": ("The agent reached its time limit. Received replies have been kept.", "Agent 已达到时间限制，已收到的回复会保留。"),
+            "file_workspace_model_idle": (
+                "The model stopped sending output. Files already written are kept; unfinished calls were not applied.",
+                "模型长时间没有返回新内容。已写入的文件会保留，未完成的调用没有写入。",
+            ),
+            "file_workspace_output_limit": (
+                "The model reached its output limit before completing a file request. Unfinished files were not written.",
+                "模型达到输出上限，文件调用未完成。没有写入不完整的文件。",
+            ),
             "harness_step_limit": ("The agent reached its step limit. Received replies have been kept.", "Agent 已达到调用次数限制，已收到的回复会保留。"),
             "harness_context_limit": ("The request exceeds the agent's context budget.", "当前请求超过 Agent 的上下文容量。"),
             "invalid_tool_calls": ("The model returned an invalid tool request. No calls from that request were executed.",
@@ -994,4 +1218,5 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
         ))
         return {"ok": False, "cancelled": code == "cancelled", "error": code,
                 "details": cn if lang == "cn" else en,
+                **({"completion": file_limit_completion} if code == "file_workspace_output_limit" else {}),
                 "harness": summary(code)}

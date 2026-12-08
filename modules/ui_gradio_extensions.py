@@ -195,6 +195,7 @@ def javascript_html():
     tag_cart_css_path = webpath('css/tag_cart.css')
     canvas_workbench_utils_path = webpath('javascript/canvas_workbench/utils.js')
     canvas_workbench_api_path = webpath('javascript/canvas_workbench/api.js')
+    vlm_file_workspace_path = webpath('javascript/vlm_file_workspace.js')
     describe_vlm_chat_path = webpath('javascript/describe_vlm_chat.js')
     vlm_story_packs_path = webpath('javascript/vlm_story_packs.js')
     vlm_story_packs_css_path = webpath('css/vlm_story_packs.css')
@@ -258,6 +259,7 @@ def javascript_html():
                     chat_rich_text_path,
                     chat_documents_path,
                     vlm_story_packs_path,
+                    vlm_file_workspace_path,
                     describe_vlm_chat_path,
                 ],
             },

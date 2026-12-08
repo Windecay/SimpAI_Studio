@@ -371,15 +371,22 @@ def _restore_media_value(spec: WorkspaceComponentSpec, value: Any) -> Any:
         subtitle_path = _safe_existing_media_path(value.get("subtitles"))
         return (video_path, subtitle_path) if subtitle_path else video_path
 
+    multiple_files = (
+        spec.kind == "file"
+        and getattr(spec.component, "file_count", "single") != "single"
+    )
     if isinstance(value, list):
         paths = [path for item in value if (path := _safe_existing_media_path(item))]
         if not paths:
             return None
-        if spec.kind == "file" and getattr(spec.component, "file_count", "single") != "single":
+        if multiple_files:
             return paths
         return paths[0]
 
-    return _safe_existing_media_path(value)
+    path = _safe_existing_media_path(value)
+    if multiple_files:
+        return [path] if path else None
+    return path
 
 
 def _restore_component_value(spec: WorkspaceComponentSpec, entry: Any) -> Any:

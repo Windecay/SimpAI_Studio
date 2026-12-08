@@ -8,6 +8,7 @@ import time
 
 from modules.llama_cpp_runtime import LLAMA_CPP_N_CTX_MAX, normalize_llama_cpp_n_ctx
 from modules.pe_models import prompt_expander_template, prompt_expander_vlm_task
+from modules.vlm_reasoning_settings import local_efforts
 
 
 CATALOG_SCHEMA = "simpai.vlm-model-catalog.v1"
@@ -24,6 +25,7 @@ GGUF_VISION_HANDLERS = frozenset({
     "Qwen3.5",
     "Qwen3.6",
     "Qwen3.8",
+    "Qwen4",
     "Qwen3-VL",
     "Gemma3",
     "Gemma4",
@@ -332,6 +334,12 @@ def _metadata_text(metadata, filename):
 
 def infer_gguf_handler(metadata, filename):
     text = _metadata_text(metadata, filename)
+    identity = _metadata_text(
+        {key: value for key, value in (metadata or {}).items() if key != "general.architecture"},
+        filename,
+    )
+    if re.search(r"(?<![a-z0-9])qwen-?4(?![a-z0-9])", identity):
+        return {"handler": "Qwen4", "family": "Qwen 4"}
     mappings = (
         (("qwen3.8", "qwen38", "qwen-3.8"), "Qwen3.8", "Qwen 3.8"),
         (("qwen3.6", "qwen36", "qwen-3.6"), "Qwen3.6", "Qwen 3.6"),
@@ -352,7 +360,7 @@ def infer_gguf_handler(metadata, filename):
     return None
 
 
-TEXT_ONLY_QWEN_CHAT_HANDLERS = frozenset({"Qwen3.5", "Qwen3.6", "Qwen3.8"})
+TEXT_ONLY_QWEN_CHAT_HANDLERS = frozenset({"Qwen3.5", "Qwen3.6", "Qwen3.8", "Qwen4"})
 
 
 def runtime_chat_handler_name(handler, has_mmproj):
@@ -417,6 +425,11 @@ def is_mtp_component_filename(filename):
     )
 
 
+def is_ple_component_filename(filename):
+    stem = os.path.splitext(os.path.basename(str(filename or "")))[0].lower()
+    return bool(re.search(r"(?:^|[-_.])ple(?:$|[-_.])", stem))
+
+
 def gguf_split_paths(path):
     path = os.fspath(path)
     match = _GGUF_SPLIT_RE.fullmatch(os.path.basename(path))
@@ -461,6 +474,7 @@ def select_mtp_for_model(model_path, candidates):
         path for path in paths
         if not is_visual_component_filename(path)
         and not is_mtp_component_filename(path)
+        and not is_ple_component_filename(path)
         and os.path.normcase(gguf_split_paths(path)[0]) == os.path.normcase(path)
     ]
     if os.path.normcase(model_path) not in {os.path.normcase(path) for path in main_paths}:
@@ -475,7 +489,45 @@ def select_mtp_for_model(model_path, candidates):
         path for path in sidecars
         if _mtp_component_base(path) == _gguf_model_stem(os.path.basename(directory))
     ]
-    return directory_matches[0] if len(directory_matches) == 1 else None
+    if len(directory_matches) == 1:
+        return directory_matches[0]
+    detected = infer_gguf_handler({}, os.path.basename(model_path))
+    if detected and detected["handler"] == "Qwen4" and len(sidecars) == 1:
+        stem = os.path.splitext(os.path.basename(sidecars[0]))[0]
+        if re.fullmatch(r"mtp[-_.](?:q\d+(?:_[a-z0-9]+)*|(?:b?f|fp)(?:8|16|32))", stem, re.I):
+            return sidecars[0]
+    return None
+
+
+def select_qwen4_ple_for_model(model_path, candidates):
+    model_path = os.path.abspath(os.fspath(model_path))
+    directory = os.path.dirname(model_path)
+    paths = sorted({
+        os.path.abspath(os.fspath(path)) for path in candidates
+        if os.path.dirname(os.path.abspath(os.fspath(path))) == directory
+        and str(path).lower().endswith(".gguf")
+    }, key=str.lower)
+    mains = [
+        path for path in paths
+        if not is_visual_component_filename(path)
+        and not is_mtp_component_filename(path)
+        and not is_ple_component_filename(path)
+        and os.path.normcase(gguf_split_paths(path)[0]) == os.path.normcase(path)
+    ]
+    if os.path.normcase(model_path) not in {os.path.normcase(path) for path in mains}:
+        return None
+    sidecars = [path for path in paths if is_ple_component_filename(path)]
+    exact = []
+    for path in sidecars:
+        stem = _gguf_model_stem(path)
+        stem = re.sub(r"^ple[-_.]|[-_.]ple$", "", stem, flags=re.I)
+        if stem == _gguf_model_stem(model_path):
+            exact.append(path)
+    if len(exact) == 1:
+        return exact[0]
+    if exact or len(mains) != 1 or len(sidecars) != 1:
+        return None
+    return sidecars[0]
 
 
 def _mmproj_precision_rank(path):
@@ -755,11 +807,30 @@ def _scan_gguf_items(llm_roots, claimed_paths):
             projectors_by_root.setdefault(root_key, []).append(absolute_path)
     for directory, entries in grouped.items():
         entry_paths = [absolute for _, _, absolute in entries]
+        qwen4_models = []
+        for path in entry_paths:
+            if (
+                is_visual_component_filename(path)
+                or is_mtp_component_filename(path)
+                or is_ple_component_filename(path)
+                or os.path.normcase(gguf_split_paths(path)[0]) != os.path.normcase(path)
+            ):
+                continue
+            detected = infer_gguf_handler({}, os.path.basename(path))
+            if not detected:
+                detected = infer_gguf_handler(_cached_gguf_metadata(path), os.path.basename(path))
+            if detected and detected["handler"] == "Qwen4":
+                qwen4_models.append(path)
+        ple_by_model = {
+            os.path.normcase(path): select_qwen4_ple_for_model(path, entry_paths)
+            for path in qwen4_models
+        }
         mtp_by_model = {
             os.path.normcase(path): select_mtp_for_model(path, entry_paths)
             for path in entry_paths
             if not is_visual_component_filename(path)
             and not is_mtp_component_filename(path)
+            and not (qwen4_models and is_ple_component_filename(path))
             and os.path.normcase(gguf_split_paths(path)[0]) == os.path.normcase(path)
         }
         paired_mtp_paths = {
@@ -769,6 +840,7 @@ def _scan_gguf_items(llm_roots, claimed_paths):
             shard_paths = gguf_split_paths(absolute_path)
             if (
                 is_visual_component_filename(absolute_path)
+                or (qwen4_models and is_ple_component_filename(absolute_path))
                 or os.path.normcase(absolute_path) in paired_mtp_paths
                 or os.path.normcase(absolute_path) in claimed_paths
                 or os.path.normcase(shard_paths[0]) != os.path.normcase(absolute_path)
@@ -802,6 +874,8 @@ def _scan_gguf_items(llm_roots, claimed_paths):
             mmproj_relative = os.path.relpath(mmproj_path, root).replace("\\", "/") if mmproj_path else ""
             mtp_path = mtp_by_model.get(os.path.normcase(absolute_path))
             mtp_relative = os.path.relpath(mtp_path, root).replace("\\", "/") if mtp_path else ""
+            ple_path = ple_by_model.get(os.path.normcase(absolute_path))
+            ple_relative = os.path.relpath(ple_path, root).replace("\\", "/") if ple_path else ""
             context_window = _gguf_context_window(metadata)
             model_dir = os.path.dirname(relative_path).replace("\\", "/")
             if model_dir == ".":
@@ -841,6 +915,8 @@ def _scan_gguf_items(llm_roots, claimed_paths):
                 "vision_status": vision_status,
                 "recommended": False,
             }
+            if ple_relative:
+                config["ple_file"] = ple_relative
             label = f"{detected['family']} · {os.path.basename(relative_path)}"
             rows.append({
                 "id": version_id,
@@ -858,12 +934,14 @@ def _scan_gguf_items(llm_roots, claimed_paths):
                 "vision_expected": vision_expected,
                 "vision_available": vision_available,
                 "vision_status": vision_status,
-                "expected_files": shard_relative_paths + ([mmproj_relative] if mmproj_relative else []),
+                "expected_files": shard_relative_paths + ([mmproj_relative] if mmproj_relative else [])
+                + ([ple_relative] if ple_relative else []),
                 "runtime_config": config,
                 "aliases": [f"llamacpp:LLM:{path}" for path in shard_relative_paths[1:]],
                 "resolved_files": [
                     os.path.normcase(path) for path in shard_paths if os.path.isfile(path)
-                ] + ([os.path.normcase(mmproj_path)] if mmproj_path else []),
+                ] + ([os.path.normcase(mmproj_path)] if mmproj_path else [])
+                + ([os.path.normcase(ple_path)] if ple_path else []),
             })
     return rows
 
@@ -1015,6 +1093,8 @@ def build_model_catalog(
         for item in items:
             public_item = copy.deepcopy(item)
             public_item.pop("resolved_files", None)
+            if item["backend"] == "llamacpp" and item.get("vision_available"):
+                public_item["reasoning_efforts"] = list(local_efforts(item["runtime_config"].get("chat_handler")))
             public_items.append(public_item)
         payload = {
             "ok": True,

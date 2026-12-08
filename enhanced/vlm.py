@@ -1234,9 +1234,11 @@ class VLM:
                     missing.append(
                         os.path.join(os.path.dirname(rel_path), os.path.basename(shard)).replace("\\", "/")
                     )
-        mmproj_file = str(config_data.get("mmproj_file") or "").strip()
-        if backend == "llamacpp" and mmproj_file and not find_model_in_dirs(search_dirs, mmproj_file):
-            missing.append(mmproj_file.replace("\\", "/"))
+        if backend == "llamacpp":
+            for field in ("mmproj_file", "ple_file"):
+                component = str(config_data.get(field) or "").strip()
+                if component and not find_model_in_dirs(search_dirs, component):
+                    missing.append(component.replace("\\", "/"))
         return missing
 
     @classmethod

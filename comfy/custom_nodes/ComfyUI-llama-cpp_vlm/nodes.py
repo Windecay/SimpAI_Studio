@@ -14,6 +14,12 @@ from scipy.ndimage import gaussian_filter
 from .support.cqdm import cqdm
 from .support.gguf_layers import get_layer_count
 from .support.prompt_enhancer_preset import *
+from .support.qwen4_ple import (
+    gguf_file_bytes,
+    is_gguf_secondary_shard,
+    is_ple_component_filename,
+    resolve_qwen4_ple_path,
+)
 
 import folder_paths
 import comfy.model_management as mm
@@ -36,9 +42,70 @@ from llama_cpp.llama_chat_format import (
     Llava15ChatHandler, Llava16ChatHandler, MoondreamChatHandler,
     NanoLlavaChatHandler, Llama3VisionAlphaChatHandler, MiniCPMv26ChatHandler
 )
+try:
+    from llama_cpp.llama_chat_format import (
+        Jinja2ChatFormatter,
+        chat_formatter_to_chat_completion_handler,
+    )
+except Exception:
+    Jinja2ChatFormatter = None
+    chat_formatter_to_chat_completion_handler = None
 
 # 基础 Chat Handlers 定义
 chat_handlers = ["None", "LLaVA-1.5", "LLaVA-1.6", "Moondream2", "nanoLLaVA", "llama3-Vision-Alpha", "MiniCPM-v2.6"]
+chat_handlers += ["Qwen4", "Qwen4-Thinking"]
+
+try:
+    from llama_cpp.llama_chat_format import GenericMTMDChatHandler
+except Exception:
+    GenericMTMDChatHandler = None
+
+
+def _create_qwen4_text_formatter(llm):
+    if Jinja2ChatFormatter is None or chat_formatter_to_chat_completion_handler is None:
+        raise RuntimeError("Qwen4 text loading requires llama-cpp-python's Jinja chat formatter.")
+
+    template = (getattr(llm, "metadata", None) or {}).get("tokenizer.chat_template")
+    if not template:
+        raise RuntimeError("The Qwen4 GGUF does not provide a tokenizer chat template.")
+
+    def token_text(token_id):
+        return llm._model.token_get_text(token_id) if token_id != -1 else ""
+
+    token_ids = {
+        "eot_token": llm.token_eot(),
+        "sep_token": llm.token_sep(),
+        "nl_token": llm.token_nl(),
+        "pad_token": llm.token_pad(),
+        "mask_token": llm.token_mask(),
+    }
+    special_tokens_map = {
+        name: token_text(token_id)
+        for name, token_id in token_ids.items()
+        if token_id != -1
+    }
+    stop_token_ids = [
+        token_id for token_id in (llm.token_eos(), llm.token_eot())
+        if token_id != -1
+    ]
+
+    formatter = Jinja2ChatFormatter(
+        template=template,
+        eos_token=token_text(llm.token_eos()),
+        bos_token=token_text(llm.token_bos()),
+        stop_token_ids=stop_token_ids or None,
+        special_tokens_map=special_tokens_map,
+    )
+
+    return formatter
+
+
+def _create_qwen4_text_chat_handler(formatter, template_arguments):
+    def render_with_template_arguments(**kwargs):
+        kwargs.update(template_arguments)
+        return formatter(**kwargs)
+
+    return chat_formatter_to_chat_completion_handler(render_with_template_arguments)
 
 
 def _is_visual_component_filename(filename):
@@ -162,6 +229,7 @@ class AnyType(str):
 class LLAMA_CPP_STORAGE:
     llm = None
     chat_handler = None
+    qwen4_text_formatter = None
     current_config = None
     current_embedding_mode = False
     messages = {}
@@ -248,6 +316,7 @@ class LLAMA_CPP_STORAGE:
         
         cls.llm = None
         cls.chat_handler = None
+        cls.qwen4_text_formatter = None
         cls.current_config = None
         cls.current_embedding_mode = False
         if all:
@@ -260,6 +329,8 @@ class LLAMA_CPP_STORAGE:
     def load_model(cls, config):
         def get_chat_handler(chat_handler):
             match chat_handler:
+                case "Qwen4"|"Qwen4-Thinking":
+                    return None
                 case "Qwen3.5"|"Qwen3.5-Thinking"|"Qwen3.6"|"Qwen3.6-Thinking"|"Qwen3.8"|"Qwen3.8-Thinking":
                     return Qwen35ChatHandler
                 case "Qwen3-VL"|"Qwen3-VL-Thinking":
@@ -310,7 +381,6 @@ class LLAMA_CPP_STORAGE:
                     raise ValueError(f'Unknown model type: "{chat_handler}"')
         
         cls.clean(all=True)
-        cls.current_config = config.copy()
         model = config["model"]
         mmproj = config["mmproj"]
         chat_handler = config["chat_handler"]
@@ -320,25 +390,67 @@ class LLAMA_CPP_STORAGE:
         image_min_tokens = config["image_min_tokens"]
         load_mtp = bool(config["load_mtp"])
         has_mmproj = bool(mmproj and mmproj != "None")
+        is_qwen4 = chat_handler in ["Qwen4", "Qwen4-Thinking"]
         n_gpu_layers = -1
         
         model_catalog = config.get("model_catalog", "LLM")
         model_root = config.get("model_root")
         model_path = _resolve_model_file(model_catalog, model, model_root)
+        model_shards = []
+        ple_path = None
+        if is_qwen4:
+            resolved_ple_path = resolve_qwen4_ple_path(model_path)
+            configured_ple_path = config.get("ple_path")
+            if configured_ple_path and (
+                os.path.normcase(os.path.realpath(configured_ple_path))
+                != os.path.normcase(os.path.realpath(resolved_ple_path or ""))
+            ):
+                raise ValueError("The selected Qwen4 PLE changed; reload the model node.")
+            if resolved_ple_path:
+                ple_path = os.path.abspath(resolved_ple_path)
+                if not os.path.isfile(ple_path) or not any(
+                    folder_paths.is_within_directory(root, ple_path)
+                    for root in folder_paths.get_folder_paths(model_catalog)
+                ):
+                    raise FileNotFoundError(
+                        f"Qwen4 PLE is not in a registered {model_catalog} path: "
+                        f"{os.path.basename(ple_path)}"
+                    )
+                model_shards = [ple_path]
+
+        if model_path.lower().endswith(".gguf"):
+            model_bytes, ple_bytes = gguf_file_bytes(model_path, model_shards)
+        else:
+            model_bytes, ple_bytes = os.path.getsize(model_path), 0
+
+        cls.current_config = config.copy()
+        if is_qwen4:
+            cls.current_config["ple_path"] = ple_path
         handler = get_chat_handler(chat_handler)
         
         if vram_limit != -1:
             gguf_layers = get_layer_count(model_path) or 32
-            gguf_size = os.path.getsize(model_path) * 1.55 / (1024 ** 3)
+            gguf_size = model_bytes * 1.55 / (1024 ** 3)
             gguf_layer_size = gguf_size / gguf_layers
+
+        if ple_bytes:
+            print(
+                f"[llama-cpp_vlm] External Qwen4 PLE: "
+                f"{ple_bytes / (1024 ** 3):.2f} GiB"
+            )
         
         if has_mmproj:
             mmproj_path = _resolve_model_file(model_catalog, mmproj, model_root)
             if chat_handler == "None":
                 raise ValueError('"chat_handler" cannot be None when mmproj is used!')
             
-            if handler is None:
+            if handler is None and not is_qwen4:
                 raise RuntimeError(f"Chat handler '{chat_handler}' is not available or failed to import.")
+            if is_qwen4 and GenericMTMDChatHandler is None:
+                raise RuntimeError(
+                    "Qwen4 multimodal loading requires GenericMTMDChatHandler from "
+                    "llama-cpp-python 0.4.10."
+                )
 
             if vram_limit != -1:
                 mmproj_size = os.path.getsize(mmproj_path) * 1.55 / (1024 ** 3)
@@ -347,39 +459,42 @@ class LLAMA_CPP_STORAGE:
             print(f"[llama-cpp_vlm] Loading clip: {mmproj}")
             
             think_mode = "Thinking" in chat_handler
-            try:
-                handler_parameters = inspect.signature(handler.__init__).parameters
-            except (TypeError, ValueError):
-                handler_parameters = {}
-            accepts_kwargs = any(
-                parameter.kind == inspect.Parameter.VAR_KEYWORD
-                for parameter in handler_parameters.values()
-            )
-            path_parameter = "mmproj_path" if "mmproj_path" in handler_parameters or accepts_kwargs else "clip_model_path"
-            kwargs = {path_parameter: mmproj_path, "verbose": False}
-            if chat_handler in ["Qwen3-VL", "Qwen3-VL-Thinking"]:
-                kwargs["force_reasoning"] = think_mode
-                kwargs["image_max_tokens"] = image_max_tokens
-                kwargs["image_min_tokens"] = image_min_tokens
-            elif chat_handler in [
-                "MiniCPM-v4.5", "MiniCPM-v4.5-Thinking",
-                "MiniCPM-v4.6", "MiniCPM-v4.6-Thinking",
-                "GLM-4.6V", "GLM-4.6V-Thinking",
-                "Qwen3.5", "Qwen3.5-Thinking",
-                "Qwen3.6", "Qwen3.6-Thinking",
-                "Qwen3.8", "Qwen3.8-Thinking",
-                "Gemma4",
-            ]:
-                kwargs["enable_thinking"] = think_mode
+            if is_qwen4:
+                cls.chat_handler = None
+            else:
+                try:
+                    handler_parameters = inspect.signature(handler.__init__).parameters
+                except (TypeError, ValueError):
+                    handler_parameters = {}
+                accepts_kwargs = any(
+                    parameter.kind == inspect.Parameter.VAR_KEYWORD
+                    for parameter in handler_parameters.values()
+                )
+                path_parameter = "mmproj_path" if "mmproj_path" in handler_parameters or accepts_kwargs else "clip_model_path"
+                kwargs = {path_parameter: mmproj_path, "verbose": False}
+                if chat_handler in ["Qwen3-VL", "Qwen3-VL-Thinking"]:
+                    kwargs["force_reasoning"] = think_mode
+                    kwargs["image_max_tokens"] = image_max_tokens
+                    kwargs["image_min_tokens"] = image_min_tokens
+                elif chat_handler in [
+                    "MiniCPM-v4.5", "MiniCPM-v4.5-Thinking",
+                    "MiniCPM-v4.6", "MiniCPM-v4.6-Thinking",
+                    "GLM-4.6V", "GLM-4.6V-Thinking",
+                    "Qwen3.5", "Qwen3.5-Thinking",
+                    "Qwen3.6", "Qwen3.6-Thinking",
+                    "Qwen3.8", "Qwen3.8-Thinking",
+                    "Gemma4",
+                ]:
+                    kwargs["enable_thinking"] = think_mode
 
-            if handler is MTMDChatHandler:
-                kwargs["image_max_tokens"] = image_max_tokens
-                kwargs["image_min_tokens"] = image_min_tokens
+                if handler is MTMDChatHandler:
+                    kwargs["image_max_tokens"] = image_max_tokens
+                    kwargs["image_min_tokens"] = image_min_tokens
 
-            try:
-                cls.chat_handler = handler(**kwargs)
-            except Exception as e:
-                raise RuntimeError(f"{e}\nPlease update llama-cpp-python from 'https://github.com/JamePeng/llama-cpp-python/releases'")
+                try:
+                    cls.chat_handler = handler(**kwargs)
+                except Exception as e:
+                    raise RuntimeError(f"{e}\nPlease update llama-cpp-python from 'https://github.com/JamePeng/llama-cpp-python/releases'")
 
         else:
             if vram_limit != -1:
@@ -412,6 +527,18 @@ class LLAMA_CPP_STORAGE:
             "n_ctx": n_ctx,
             "verbose": False,
         }
+        if is_qwen4 and has_mmproj:
+            kwargs["mmproj_path"] = mmproj_path
+            kwargs["chat_handler_kwargs"] = {
+                "verbose": False,
+                "image_min_tokens": image_min_tokens,
+                "image_max_tokens": image_max_tokens,
+                "extra_template_arguments": {
+                    "enable_thinking": "Thinking" in chat_handler,
+                },
+            }
+        if model_shards:
+            kwargs["model_shards"] = model_shards
         if load_mtp:
             llama_parameters = inspect.signature(Llama.__init__).parameters
             if (
@@ -443,6 +570,19 @@ class LLAMA_CPP_STORAGE:
                     f"所选模型可能不含兼容的 NextN/MTP 张量。\n{e}"
                 ) from e
             raise
+        if is_qwen4 and has_mmproj:
+            cls.chat_handler = cls.llm.chat_handler
+            if cls.chat_handler is None:
+                cls.clean()
+                raise RuntimeError(
+                    "llama-cpp-python did not initialize the Qwen4 multimodal handler."
+                )
+        elif is_qwen4:
+            try:
+                cls.qwen4_text_formatter = _create_qwen4_text_formatter(cls.llm)
+            except Exception:
+                cls.clean()
+                raise
         cls.current_embedding_mode = False
 
 any_type = AnyType("*")
@@ -599,8 +739,21 @@ class llama_cpp_model_loader:
     @classmethod
     def INPUT_TYPES(s):
         all_llms = folder_paths.get_filename_list("LLM")
-        model_list = [f for f in all_llms if not _is_visual_component_filename(f)]
-        mmproj_list = ["None"] + [f for f in all_llms if _is_visual_component_filename(f)]
+        model_list = [
+            f for f in all_llms
+            if not _is_visual_component_filename(f)
+            and not is_ple_component_filename(f)
+            and not is_gguf_secondary_shard(f)
+        ]
+        mmproj_list = [
+            "None",
+            *[
+                f for f in all_llms
+                if _is_visual_component_filename(f)
+                and not is_ple_component_filename(f)
+                and not is_gguf_secondary_shard(f)
+            ],
+        ]
             
         return {"required": {
             "model": (model_list,),
@@ -641,6 +794,10 @@ class llama_cpp_model_loader:
             "image_max_tokens": image_max_tokens,
             "load_mtp": load_mtp
         }
+        if chat_handler in ["Qwen4", "Qwen4-Thinking"]:
+            model_path = _resolve_model_file("LLM", model)
+            ple_path = resolve_qwen4_ple_path(model_path)
+            custom_config["ple_path"] = ple_path
         if not LLAMA_CPP_STORAGE.llm or LLAMA_CPP_STORAGE.current_config != custom_config:
             print("[llama-cpp_vlm] Loading model...")
             LLAMA_CPP_STORAGE.load_model(custom_config)
@@ -739,6 +896,30 @@ class llama_cpp_instruct_adv:
         _uid = parameters.get("state_uid", None)
         _parameters = parameters.copy()
         _parameters.pop("state_uid", None)
+        qwen4_text_handler = None
+        if LLAMA_CPP_STORAGE.current_config and LLAMA_CPP_STORAGE.current_config.get("chat_handler") in [
+            "Qwen4", "Qwen4-Thinking"
+        ]:
+            qwen4_template_arguments = _parameters.pop("chat_template_kwargs", {})
+            if not isinstance(qwen4_template_arguments, dict):
+                raise TypeError("Qwen4 chat_template_kwargs must be a dictionary.")
+            qwen4_template_arguments = dict(qwen4_template_arguments)
+            explicit_thinking = _parameters.pop("enable_thinking", None)
+            qwen4_template_arguments.setdefault(
+                "enable_thinking",
+                LLAMA_CPP_STORAGE.current_config["chat_handler"] == "Qwen4-Thinking",
+            )
+            if explicit_thinking is not None:
+                qwen4_template_arguments["enable_thinking"] = explicit_thinking
+
+            qwen4_handler = LLAMA_CPP_STORAGE.llm.chat_handler
+            if qwen4_handler is not None:
+                qwen4_handler.extra_template_arguments.update(qwen4_template_arguments)
+            else:
+                qwen4_text_handler = _create_qwen4_text_chat_handler(
+                    LLAMA_CPP_STORAGE.qwen4_text_formatter,
+                    qwen4_template_arguments,
+                )
         uid = str(unique_id).rpartition('.')[-1] if _uid in (None, -1) else str(_uid)
         
         last_sys_prompt = LLAMA_CPP_STORAGE.sys_prompts.get(f"{uid}", None)
@@ -823,6 +1004,7 @@ class llama_cpp_instruct_adv:
                     output = create_text_only_chat_completion(
                         LLAMA_CPP_STORAGE.llm,
                         messages=curr_messages,
+                        text_handler=qwen4_text_handler,
                         seed=seed,
                         **_parameters,
                     )
@@ -855,6 +1037,7 @@ class llama_cpp_instruct_adv:
                 output = create_text_only_chat_completion(
                     LLAMA_CPP_STORAGE.llm,
                     messages=messages,
+                    text_handler=qwen4_text_handler,
                     seed=seed,
                     **_parameters,
                 )
@@ -886,6 +1069,7 @@ class llama_cpp_instruct_adv:
                     output = create_text_only_chat_completion(
                         LLAMA_CPP_STORAGE.llm,
                         messages=curr_messages,
+                        text_handler=qwen4_text_handler,
                         seed=seed,
                         **_parameters,
                     )
@@ -905,6 +1089,7 @@ class llama_cpp_instruct_adv:
             output = create_text_only_chat_completion(
                 LLAMA_CPP_STORAGE.llm,
                 messages=messages,
+                text_handler=qwen4_text_handler,
                 seed=seed,
                 **_parameters,
             )

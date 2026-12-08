@@ -8,6 +8,7 @@ from pathlib import Path
 import shared
 from modules.access_mode import is_local_mode
 from modules.custom_llm_api import api_format_supported
+from modules.vlm_reasoning_settings import api_reasoning_efforts
 
 
 CONFIG_FILENAME = ".vlm_api_profiles.json"
@@ -264,6 +265,9 @@ def public_catalog_item(profile):
         "source_catalog": "admin_api",
         "architecture": item["api_format"],
         "capabilities": ["text", "image"] if item["supports_images"] else ["text"],
+        "reasoning_efforts": list(api_reasoning_efforts(
+            item["base_url"], item["model"], item["provider"], item["api_format"],
+        )),
         "context_window": 32768,
         "installed": profile_ready(item),
         "downloadable": False,

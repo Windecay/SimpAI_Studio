@@ -118,6 +118,7 @@ VIDEO_GENERATION_TASKS = {
     "audio_to_video",
     "image_audio_to_video",
     "video_audio_to_video",
+    "video_extend",
 }
 AUDIO_GENERATION_TASKS = {
     "text_to_music",
@@ -132,7 +133,7 @@ IMAGE_INPUT_GENERATION_TASKS = (IMAGE_GENERATION_TASKS - {"text_to_image"}) | {
     "image_audio_to_video",
 }
 AUDIO_INPUT_GENERATION_TASKS = {"audio_to_music", "audio_to_video", "image_audio_to_video", "video_audio_to_video", "video_edit"}
-VIDEO_INPUT_GENERATION_TASKS = {"video_audio_to_video", "video_edit", "video_upscale"}
+VIDEO_INPUT_GENERATION_TASKS = {"video_audio_to_video", "video_edit", "video_upscale", "video_extend"}
 MULTI_IMAGE_GENERATION_TASKS = {
     "multi_image_edit",
     "image_style_transfer",
@@ -1673,7 +1674,10 @@ def _prompt_options_from_payload(payload, lang):
     output_chinese = _truthy(options.get("output_chinese", payload.get("output_chinese")), _normalize_lang(lang) != "en")
     output_artist = _truthy(options.get("output_artist", payload.get("output_artist")), False)
     message = str(payload.get("message") or payload.get("prompt") or "")
-    prompt_intent = _truthy(payload.get("prompt_intent"), False) or bool(PROMPT_INTENT_RE.search(message))
+    file_workspace = chat_mode == "chat" and payload.get("local_file_workspace") is True
+    prompt_intent = not file_workspace and (
+        _truthy(payload.get("prompt_intent"), False) or bool(PROMPT_INTENT_RE.search(message))
+    )
     include_current_prompt = chat_mode == "prompt"
     normalized_options = dict(options)
     normalized_options.update({"output_tags": output_tags, "output_chinese": output_chinese, "output_artist": output_artist})
@@ -2542,11 +2546,15 @@ def _roleplay_fit_actor_context(session, context, params, history, latest_user_t
 
 
 def _thinking_runtime_params(payload, *, force_disabled=False):
+    from modules.vlm_reasoning_settings import normalize_effort
+
     payload = payload if isinstance(payload, dict) else {}
-    enabled = False if force_disabled else _truthy(payload.get("enable_thinking"), False)
+    effort = "off" if force_disabled else normalize_effort(payload.get("reasoning_effort"))
+    enabled = effort != "off" if effort else _truthy(payload.get("enable_thinking"), False)
     return {
         "enable_thinking": enabled,
         "disable_thinking": not enabled,
+        "reasoning_effort": effort,
     }
 
 
@@ -7417,9 +7425,12 @@ def _run_standalone_vlm_runtime(runtime_payload, payload, stream_callback=None, 
                 return {"ok": False, "cancelled": exc.code == "cancelled", "error": exc.code,
                         "details": en if _payload_lang(payload) == "en" else cn,
                         "conversation_id": conversation_id, "request_id": request_id}
-        if callable(stream_callback):
-            return canvas_vlm_runtime.canvas_vlm_run(runtime_payload, stream_callback=stream_callback)
-        return canvas_vlm_runtime.canvas_vlm_run(runtime_payload)
+        from modules.vlm_reasoning_settings import request_effort
+
+        with request_effort(params.get("reasoning_effort")):
+            if callable(stream_callback):
+                return canvas_vlm_runtime.canvas_vlm_run(runtime_payload, stream_callback=stream_callback)
+            return canvas_vlm_runtime.canvas_vlm_run(runtime_payload)
 
     if version == "Custom" or vlm_api_profiles.resolve_profile_version(version):
         return run()
@@ -8495,6 +8506,14 @@ def _run_describe_vlm_chat_unserialized(payload, stream_callback=None):
     conversation_id = str(payload.get("conversation_id") or "").strip()
     request_id = str(payload.get("request_id") or "").strip()
     request_kind = str(payload.get("request_kind") or "").strip().lower()
+    file_workspace = payload.get("local_file_workspace") is True
+    file_relay = payload.get("_file_workspace_relay")
+    if file_workspace and not (
+        callable(file_relay) and payload.get("chat_mode") == "chat"
+        and request_kind in {"", "chat"} and isinstance(payload.get("_agent_api_context"), AgentContext)
+    ):
+        return {"ok": False, "error": "file_workspace_unavailable",
+                "details": "Use the built-in chat stream with the selected local folder."}
     if request_kind == "roleplay_memory_repair":
         try:
             return _run_memory_repair(payload, stream_callback=stream_callback)
@@ -8656,8 +8675,16 @@ def _run_describe_vlm_chat_unserialized(payload, stream_callback=None):
                 and isinstance(payload.get("_agent_api_context"), AgentContext)
                 and not params.get("describe_pe_task")
             )
+            if file_workspace and not use_harness:
+                return {"ok": False, "error": "file_workspace_unavailable",
+                        "details": "The selected model or mode cannot use the file workspace."}
             if use_harness:
                 text_budget = _describe_context_text_budget_chars(params.get("n_ctx"))
+                workspace_options = {}
+                if file_workspace:
+                    from modules.vlm_file_workspace import create_registry
+
+                    workspace_options = {"registry": create_registry(file_relay), "file_workspace": True}
                 result = vlm_harness.run_tool_loop(
                     runtime_payload, payload,
                     lambda candidate, callback: _run_standalone_vlm_runtime(
@@ -8666,6 +8693,7 @@ def _run_describe_vlm_chat_unserialized(payload, stream_callback=None):
                     stream_callback=effective_stream_callback,
                     cancel_check=lambda: is_describe_vlm_chat_cancelled(conversation_id, request_id),
                     limits=vlm_harness.HarnessLimits(context_chars=max(6000, min(12000, text_budget))),
+                    **workspace_options,
                 )
             else:
                 result = _run_standalone_vlm_runtime(

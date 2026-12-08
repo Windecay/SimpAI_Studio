@@ -217,6 +217,28 @@ def _tool_select_image_context(arguments, context):
     return {"image_refs": refs, "rejected_count": rejected}
 
 
+def register_tool_schema(registry):
+    def tool_schema(arguments, context):
+        name = arguments["name"]
+        allowed = context.get("allowed_tool_names")
+        tool = registry.get(name)
+        if tool is None or (allowed is not None and name not in allowed):
+            available = allowed if allowed is not None else {
+                item["name"] for item in registry.public_tools()
+            }
+            return unavailable_tool_result(name, available)
+        return {key: value for key, value in tool.items() if key != "handler"}
+
+    registry.register(
+        "vlm.tool_schema",
+        "Read one available tool's argument schema before calling it.",
+        {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}},
+         "additionalProperties": False},
+        tool_schema,
+        read_only=True,
+    )
+
+
 def create_default_registry():
     registry = ToolRegistry()
     from modules import vlm_web_runtime
@@ -253,25 +275,7 @@ def create_default_registry():
         read_only=True, side_effect="external_network", timeout_ms=25_000,
     )
 
-    def tool_schema(arguments, context):
-        name = arguments["name"]
-        allowed = context.get("allowed_tool_names")
-        tool = registry.get(name)
-        if tool is None or (allowed is not None and name not in allowed):
-            available = allowed if allowed is not None else {
-                item["name"] for item in registry.public_tools()
-            }
-            return unavailable_tool_result(name, available)
-        return {key: value for key, value in tool.items() if key != "handler"}
-
-    registry.register(
-        "vlm.tool_schema",
-        "Read one available tool's argument schema before calling it.",
-        {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}},
-         "additionalProperties": False},
-        tool_schema,
-        read_only=True,
-    )
+    register_tool_schema(registry)
     registry.register(
         vlm_skill_authoring.DRAFT_TOOL_NAME,
         "Validate and prepare an instruction-only SKILL.md draft for user review. Never saves or enables it.",

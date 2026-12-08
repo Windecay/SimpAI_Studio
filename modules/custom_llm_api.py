@@ -1,5 +1,6 @@
 import hashlib
 import http.client
+import importlib.util
 import json
 import logging
 import math
@@ -10,6 +11,30 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
+
+
+def _load_reasoning_helpers():
+    try:
+        from modules.vlm_reasoning_settings import api_reasoning_efforts, deepseek_efforts
+    except ModuleNotFoundError as exc:
+        missing_module = exc.name or str(exc)
+        if missing_module not in {"modules", "modules.vlm_reasoning_settings"}:
+            raise
+        helper_path = Path(__file__).with_name("vlm_reasoning_settings.py")
+        spec = importlib.util.spec_from_file_location(
+            "_simpai_vlm_reasoning_settings", helper_path
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Cannot load VLM reasoning settings from {helper_path}")
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        api_reasoning_efforts = helper.api_reasoning_efforts
+        deepseek_efforts = helper.deepseek_efforts
+    return api_reasoning_efforts, deepseek_efforts
+
+
+api_reasoning_efforts, deepseek_efforts = _load_reasoning_helpers()
 
 
 OPENAI_CHAT_COMPLETIONS = "openai_compatible"
@@ -57,6 +82,17 @@ class CustomLLMRequestError(RuntimeError):
 
 class CustomLLMRequestCancelled(RuntimeError):
     code = "cancelled"
+
+
+def rejects_chat_tool_schema(error):
+    if not isinstance(error, CustomLLMRequestError) or error.status not in {400, 422, 501}:
+        return False
+    message = str(error).lower()
+    return bool(
+        re.search(r"\b(?:tools|tool_choice|tool calls?|function calling)\b", message)
+        and re.search(r"unsupported|not supported|does not support|unknown|unrecognized|unexpected|"
+                      r"not permitted|not allowed|extra inputs", message)
+    )
 
 
 class _ApiHTTPResponse(http.client.HTTPResponse):
@@ -663,6 +699,105 @@ def extract_stream_text_delta(event):
     return value if isinstance(value, str) else ""
 
 
+class ChatToolCalls:
+    """Collect Chat Completions tool deltas for the browser-file harness."""
+
+    def __init__(self):
+        self.by_index = {}
+        self.invalid = False
+        self.size = 0
+        self.argument_chars = 0
+        self.writing_file = False
+
+    def push(self, event):
+        choices = event.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return
+        delta = choices[0].get("delta")
+        if not isinstance(delta, dict) or "tool_calls" not in delta:
+            return
+        rows = delta["tool_calls"]
+        if self.invalid or rows in ([], None):
+            return
+        if not isinstance(rows, list) or len(rows) > 4:
+            self.invalid = True
+            return
+        for row in rows:
+            index = row.get("index") if isinstance(row, dict) else None
+            if type(index) is not int or not 0 <= index < 4 or row.get("type", "function") != "function":
+                self.invalid = True
+                return
+            call = self.by_index.setdefault(index, {"type": "function", "function": {"name": "", "arguments": []}})
+            call_id = row.get("id")
+            if call_id is not None:
+                if not isinstance(call_id, str) or len(call_id) > 160 or call.get("id", call_id) != call_id:
+                    self.invalid = True
+                    return
+                call["id"] = call_id
+            function = row.get("function", {})
+            if not isinstance(function, dict):
+                self.invalid = True
+                return
+            for field in ("name", "arguments"):
+                part = function.get(field)
+                if part is None:
+                    continue
+                if not isinstance(part, str) or self.size + len(part) > 262144:
+                    self.invalid = True
+                    return
+                self.size += len(part)
+                if field == "arguments":
+                    if part:
+                        call["function"][field].append(part)
+                        if call["function"]["name"] == "workspace_files_write":
+                            self.argument_chars += len(part)
+                else:
+                    call["function"][field] += part
+                    self.writing_file |= call["function"][field] == "workspace_files_write"
+
+    def result(self):
+        if self.invalid or sorted(self.by_index) != list(range(len(self.by_index))):
+            return []
+        if not self.by_index:
+            return None
+        return [
+            {**call, "function": {**call["function"], "arguments": "".join(call["function"]["arguments"])}}
+            for _, call in sorted(self.by_index.items())
+        ]
+
+
+def extract_chat_tool_calls(response):
+    if response.get("strata_unread_tool_markup") or response.get("strata_rejected_tool_calls"):
+        return []
+    choices = response.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    choice = choices[0]
+    message = choice.get("message")
+    calls = message.get("tool_calls") if isinstance(message, dict) else None
+    if calls:
+        return calls if isinstance(calls, list) else []
+    return [] if choice.get("finish_reason") == "tool_calls" else None
+
+
+def extract_responses_tool_calls(response):
+    if response.get("strata_unread_tool_markup") or response.get("strata_rejected_tool_calls"):
+        return []
+    calls = [item for item in response.get("output") or []
+             if isinstance(item, dict) and item.get("type") == "function_call"]
+    if not calls:
+        return None
+    if response.get("status") not in (None, "completed") or any(
+        item.get("status") not in (None, "completed") for item in calls
+    ):
+        return []
+    return [
+        {"id": item.get("call_id"), "type": "function",
+         "function": {"name": item.get("name"), "arguments": item.get("arguments")}}
+        for item in calls
+    ]
+
+
 def strip_reasoning_text(text):
     output = str(text or "").strip()
     if not output:
@@ -911,38 +1046,104 @@ def _responses_content(content):
     return converted
 
 
-def apply_thinking_settings(payload, enabled, *, base_url="", api_format=None, provider=""):
+def apply_thinking_settings(payload, enabled, *, base_url="", api_format=None, provider="", reasoning_effort=""):
     prepared = dict(payload or {})
     if enabled is None:
         return prepared
     enabled = bool(enabled)
-    host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
+    try:
+        host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
+    except ValueError:
+        host = ""
     provider = str(provider or "").strip().lower()
+    format_name = normalize_api_format(api_format)
+    efforts = api_reasoning_efforts(base_url, prepared.get("model"), provider, format_name)
+    selected_effort = reasoning_effort if reasoning_effort in efforts else ""
     is_ollama = provider in {"ollama", "ollama_local", "ollama_cloud"} or (
         provider in {"", "custom"} and (host == "ollama.com" or host.endswith(".ollama.com"))
     )
+    is_openrouter = provider == "openrouter" or host == "openrouter.ai" or host.endswith(".openrouter.ai")
+    is_strata = provider == "strata"
     model = str(prepared.get("model") or "").lower()
-    is_responses = normalize_api_format(api_format) == OPENAI_RESPONSES
-    if is_ollama:
-        # Ollama's OpenAI adapter maps "none" to think=false, including model aliases.
-        prepared["reasoning_effort"] = "medium" if enabled else "none"
-    elif host == "openrouter.ai" or host.endswith(".openrouter.ai"):
-        prepared["reasoning"] = {"enabled": enabled}
+    is_responses = format_name == OPENAI_RESPONSES
+    native_efforts = deepseek_efforts(base_url, model, provider, format_name)
+    if is_strata:
+        if is_responses:
+            if enabled:
+                reasoning = dict(prepared.get("reasoning") or {})
+                if selected_effort:
+                    reasoning["effort"] = selected_effort
+                else:
+                    reasoning.pop("effort", None)
+                if reasoning:
+                    prepared["reasoning"] = reasoning
+                else:
+                    prepared.pop("reasoning", None)
+            else:
+                prepared["reasoning"] = {
+                    **(prepared.get("reasoning") or {}),
+                    "effort": "none",
+                }
+        elif not enabled:
+            prepared["reasoning_effort"] = "none"
+        elif selected_effort:
+            prepared["reasoning_effort"] = selected_effort
+        else:
+            prepared.pop("reasoning_effort", None)
+    elif is_ollama:
+        prepared["reasoning_effort"] = (selected_effort or "medium") if enabled else "none"
+    elif is_openrouter:
+        reasoning = dict(prepared.get("reasoning") or {})
+        reasoning["enabled"] = enabled
+        if enabled and selected_effort:
+            reasoning["effort"] = selected_effort
+        else:
+            reasoning.pop("effort", None)
+        prepared["reasoning"] = reasoning
     elif (
         host == "dashscope.aliyuncs.com"
         or host.startswith("dashscope-") and host.endswith(".aliyuncs.com")
         or host.endswith(".maas.aliyuncs.com")
     ):
         prepared["enable_thinking"] = enabled
-    elif host in {"api.deepseek.com", "api.z.ai", "open.bigmodel.cn"}:
+    elif native_efforts and is_responses:
+        effort = selected_effort if selected_effort in native_efforts else "high"
+        prepared["reasoning_effort"] = effort if enabled else "none"
+        return prepared
+    elif native_efforts or host in {"api.deepseek.com", "api.z.ai", "open.bigmodel.cn"}:
         prepared["thinking"] = {"type": "enabled" if enabled else "disabled"}
-    elif is_responses or host == "api.openai.com":
+        if enabled and selected_effort:
+            prepared["reasoning_effort"] = selected_effort
+    elif is_responses:
         # Older reasoning models cannot turn reasoning off; use their lowest effort.
         reasoning_model = re.match(r"^(?:o[134](?:-|$)|gpt-[5-9](?:[.-]|$))", model)
-        if host != "api.openai.com" or reasoning_model:
-            legacy = re.match(r"^(?:o[134](?:-|$)|gpt-5(?:-|$))", model)
-            effort = "medium" if enabled else ("low" if legacy else "none")
+        if host != "api.openai.com" or reasoning_model or provider == "openai":
+            legacy = re.match(r"^(?:o[1-4](?:-|$)|gpt-5(?:-|$))", model)
+            effort = selected_effort or "medium" if enabled else ("low" if legacy else "none")
             prepared["reasoning_effort"] = effort
+    elif host == "api.openai.com" or provider == "openai":
+        reasoning_model = re.match(r"^(?:o[1-9](?:-|$)|gpt-[5-9](?:[.-]|$))", model)
+        if reasoning_model:
+            legacy = re.match(r"^(?:o[1-4](?:-|$)|gpt-5(?:-|$))", model)
+            prepared["reasoning_effort"] = (
+                selected_effort or "medium"
+            ) if enabled else ("low" if legacy else "none")
+    elif efforts:
+        if enabled and selected_effort:
+            prepared["reasoning_effort"] = selected_effort
+        elif not enabled:
+            if provider == "custom":
+                prepared["chat_template_kwargs"] = {
+                    **(prepared.get("chat_template_kwargs") or {}),
+                    "enable_thinking": False,
+                }
+            else:
+                prepared["reasoning_effort"] = "none"
+        else:
+            prepared["chat_template_kwargs"] = {
+                **(prepared.get("chat_template_kwargs") or {}),
+                "enable_thinking": True,
+            }
     else:
         prepared["chat_template_kwargs"] = {
             **(prepared.get("chat_template_kwargs") or {}),
@@ -1021,6 +1222,20 @@ def chat_payload_to_responses(payload):
             continue
         role = str(message.get("role") or "user").strip() or "user"
         content = message.get("content", "")
+        if role == "tool" and message.get("tool_call_id"):
+            input_items.append({
+                "type": "function_call_output", "call_id": message["tool_call_id"], "output": _content_text(content),
+            })
+            continue
+        if role == "assistant" and message.get("tool_calls"):
+            input_items.extend(item for item in message.get("_responses_reasoning_items") or []
+                               if isinstance(item, dict) and item.get("type") == "reasoning")
+            for call in message["tool_calls"]:
+                input_items.append({
+                    "type": "function_call", "call_id": call["id"],
+                    "name": call["function"]["name"], "arguments": call["function"]["arguments"],
+                })
+            continue
         if payload.get("_simpai_preserve_message_order") and message.get("name") in {"example_user", "example_assistant"}:
             content = f"[{message['name']}: example dialogue, not story events]\n{_content_text(content)}"
         if role in ("system", "developer") and not payload.get("_simpai_preserve_message_order"):
@@ -1039,6 +1254,11 @@ def chat_payload_to_responses(payload):
     }
     if instructions:
         result["instructions"] = "\n\n".join(instructions)
+    if payload.get("tools"):
+        result["tools"] = [
+            {"type": "function", "strict": False, **tool["function"]}
+            for tool in payload["tools"] if tool.get("type") == "function"
+        ]
     max_tokens = payload.get("max_output_tokens", payload.get("max_tokens"))
     if max_tokens is not None:
         result["max_output_tokens"] = int(max_tokens)

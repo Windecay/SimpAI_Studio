@@ -6,6 +6,10 @@ root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(root)
 os.chdir(root)
 
+if __name__ == '__main__' and '--workspace-recovery' in sys.argv[1:]:
+    from modules.workspace_migration import run_cli
+    run_cli(root)
+
 for legacy_arg in ('--dev', '--main'):
     while legacy_arg in sys.argv:
         sys.argv.remove(legacy_arg)

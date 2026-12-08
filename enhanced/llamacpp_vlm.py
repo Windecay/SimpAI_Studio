@@ -127,6 +127,7 @@ Qwen3VLChatHandler = None
 Qwen35ChatHandler = None
 Qwen3ASRChatHandler = None
 MTMDChatHandler = None
+GenericMTMDChatHandler = None
 Gemma3ChatHandler = None
 Gemma4ChatHandler = None
 GLM46VChatHandler = None
@@ -190,6 +191,11 @@ if LLAMA_CPP_AVAILABLE:
         MTMDChatHandler = None
 
     try:
+        from llama_cpp.llama_multimodal import GenericMTMDChatHandler
+    except Exception:
+        GenericMTMDChatHandler = None
+
+    try:
         from llama_cpp.llama_chat_format import Gemma3ChatHandler
     except Exception:
         Gemma3ChatHandler = None
@@ -240,6 +246,7 @@ if LLAMA_CPP_AVAILABLE:
 
 import modules.config as config
 from modules.custom_llm_api import strip_reasoning_text
+from modules.vlm_reasoning_settings import local_reasoning_kwargs
 from modules.llama_cpp_runtime import (
     FixedTemplateArgsChatFormatter,
     LLAMA_CPP_GEMMA4_N_UBATCH,
@@ -265,7 +272,10 @@ from modules.llama_cpp_multimodal import (
     should_merge_qwen_hybrid_images,
 )
 from modules.model_path_utils import find_model_in_dirs, first_model_dir
-from modules.llama_cpp_moe import read_qwen_moe_layout, qwen_moe_cache_plan, available_host_memory_gb
+from modules.llama_cpp_moe import (
+    read_qwen_moe_layout, qwen_moe_cache_plan, available_host_memory_gb,
+    resolve_qwen4_ple_path,
+)
 from modules.llama_cpp_mtp import embedded_mtp_availability
 from modules.vlm_model_catalog import (
     gguf_int_values,
@@ -289,6 +299,7 @@ class LlamaCppVLM:
         self.lock = threading.RLock()
         self.current_model_path = None
         self.current_mmproj_path = None
+        self.current_ple_path = None
         self.current_chat_handler_name = None
         self.current_n_ctx = None
         self.current_image_min_tokens = None
@@ -445,6 +456,8 @@ class LlamaCppVLM:
             "Qwen3.6-Thinking": Qwen35ChatHandler,
             "Qwen3.8": Qwen35ChatHandler,
             "Qwen3.8-Thinking": Qwen35ChatHandler,
+            "Qwen4": GenericMTMDChatHandler,
+            "Qwen4-Thinking": GenericMTMDChatHandler,
             "Qwen3-ASR": Qwen3ASRChatHandler,
             "LLaVA-1.5": Llava15ChatHandler,
             "LLaVA-1.6": Llava16ChatHandler,
@@ -491,7 +504,10 @@ class LlamaCppVLM:
             else:
                 kwargs["clip_model_path"] = mmproj_path
 
-        if chat_handler_name in ("Qwen3-VL", "Qwen3-VL-Thinking"):
+        if chat_handler_name in ("Qwen4", "Qwen4-Thinking"):
+            kwargs["chat_format"] = None
+            kwargs["extra_template_arguments"] = {"enable_thinking": think_mode}
+        elif chat_handler_name in ("Qwen3-VL", "Qwen3-VL-Thinking"):
             kwargs["force_reasoning"] = think_mode
             kwargs["image_max_tokens"] = int(image_max_tokens or 0)
             kwargs["image_min_tokens"] = int(image_min_tokens or 0)
@@ -801,9 +817,10 @@ class LlamaCppVLM:
                 logger.error(f"GGUFReader also failed: {e2}")
         return 32
 
-    def _get_gguf_hparams(self, path):
+    def _get_gguf_hparams(self, path, model_shards=()):
         try:
-            moe_layout = read_qwen_moe_layout(path)
+            moe_layout = (read_qwen_moe_layout(path, model_shards) if model_shards
+                          else read_qwen_moe_layout(path))
             if moe_layout:
                 return moe_layout
         except (OSError, ValueError, EOFError) as exc:
@@ -855,7 +872,8 @@ class LlamaCppVLM:
             if counts and counts[0] > 0:
                 try:
                     blocks, ple, other = self._get_gguf_block_weight_bytes(
-                        path, int(counts[0]), first_reader=reader, require_ple=gguf_architecture == "qwen4exp")
+                        path, int(counts[0]), first_reader=reader,
+                        require_ple=gguf_architecture == "qwen4exp", model_shards=model_shards)
                     result.update(block_weight_bytes=blocks, ple_bytes=ple, other_gpu_bytes=other)
                 except Exception as exc:
                     result["block_weight_bytes"] = []
@@ -867,7 +885,7 @@ class LlamaCppVLM:
     def _get_qwen4exp_block_weight_bytes(self, model_path, total_layers):
         return self._get_gguf_block_weight_bytes(model_path, total_layers, require_ple=True)
 
-    def _get_gguf_block_weight_bytes(self, model_path, total_layers, first_reader=None, require_ple=False):
+    def _get_gguf_block_weight_bytes(self, model_path, total_layers, first_reader=None, require_ple=False, model_shards=()):
         from gguf import GGUFReader
 
         if not 1 <= total_layers <= 4096:
@@ -876,7 +894,7 @@ class LlamaCppVLM:
         ple_bytes = 0
         other_gpu_bytes = 0
         seen = set()
-        for path in gguf_split_paths(model_path):
+        for path in [*gguf_split_paths(model_path), *model_shards]:
             # Metadata and tensor sizes are obtained from the same reader on
             # the first load, avoiding a second tokenizer/tensor-index parse.
             reader = first_reader if first_reader is not None and str(path) == str(model_path) else GGUFReader(path)
@@ -1088,6 +1106,7 @@ class LlamaCppVLM:
         kv_cache_type="f16",
         mtp_path=None,
         mtp_requested=False,
+        model_shards=(),
     ):
         memory_management = ldm_patched.modules.model_management
         kv_cache_type = normalize_llama_cpp_kv_cache_type(kv_cache_type)
@@ -1102,6 +1121,7 @@ class LlamaCppVLM:
         if (
             self.llm is not None
             and self.current_model_path == model_path
+            and self.current_ple_path == (model_shards[0] if model_shards else None)
             and self.current_n_ctx == n_ctx
             and self.current_kv_cache_type == kv_cache_type
             and self.current_total_layers
@@ -1117,7 +1137,8 @@ class LlamaCppVLM:
             hparams = dict(self.current_vram_estimate)
         else:
             total_layers = self._get_layer_count(model_path)
-            hparams = self._get_gguf_hparams(model_path)
+            hparams = (self._get_gguf_hparams(model_path, model_shards=model_shards)
+                       if model_shards else self._get_gguf_hparams(model_path))
             gguf_architecture = hparams.get("gguf_architecture")
             block_weight_bytes = hparams.get("block_weight_bytes")
             ple_bytes = hparams.get("ple_bytes", 0)
@@ -1245,11 +1266,12 @@ class LlamaCppVLM:
             logger.warning("No VRAM remains for model layers after the llama.cpp reserve. Using CPU layers.")
             return 0, estimate
 
-        gguf_size_gb = sum(os.path.getsize(path) for path in gguf_split_paths(model_path)) / (1024 ** 3)
+        gguf_size_gb = sum(os.path.getsize(path) for path in [*gguf_split_paths(model_path), *model_shards]) / (1024 ** 3)
         if gguf_architecture and block_weight_bytes is None:
             try:
+                extra_kwargs = {"model_shards": model_shards} if model_shards else {}
                 block_weight_bytes, ple_bytes, other_gpu_bytes = self._get_gguf_block_weight_bytes(
-                    model_path, total_layers, require_ple=gguf_architecture == "qwen4exp")
+                    model_path, total_layers, require_ple=gguf_architecture == "qwen4exp", **extra_kwargs)
             except Exception as e:
                 logger.warning("GGUF tensor estimate unavailable; using file sizes: %s", e)
                 block_weight_bytes = []
@@ -1387,6 +1409,9 @@ class LlamaCppVLM:
                     requested_kv_cache_type,
                 )
             model_path = find_model_in_dirs(config.paths_LLM, model_name) or os.path.join(first_model_dir(config.paths_LLM), model_name)
+            ple_path = (resolve_qwen4_ple_path(model_path)
+                        if chat_handler_name in ("Qwen4", "Qwen4-Thinking") else None)
+            model_shard_kwargs = {"model_shards": (ple_path,)} if ple_path else {}
             handler_class = self.get_chat_handler_class(chat_handler_name)
             mmproj_path = self._resolve_mmproj_path(model_path, mmproj_name=mmproj_name) if handler_class else None
             mtp_path = self._resolve_mtp_path(model_path) if requested_mtp else None
@@ -1413,6 +1438,7 @@ class LlamaCppVLM:
                 self.llm is not None
                 and self.current_model_path == model_path
                 and self.current_mmproj_path == mmproj_path
+                and self.current_ple_path == ple_path
                 and self.current_chat_handler_name == chat_handler_name
                 and self.current_n_ctx == int(n_ctx)
                 and self.current_image_min_tokens == int(image_min_tokens or 0)
@@ -1498,6 +1524,7 @@ class LlamaCppVLM:
                             kv_cache_type=effective_kv_cache_type,
                             mtp_path=mtp_path,
                             mtp_requested=mtp_attempt_allowed,
+                            **model_shard_kwargs,
                         )
                     except Exception as e:
                         logger.warning(
@@ -1624,6 +1651,7 @@ class LlamaCppVLM:
                         kv_cache_type=effective_kv_cache_type,
                         mtp_path=mtp_path,
                         mtp_requested=mtp_attempt_allowed,
+                        **model_shard_kwargs,
                     )
                 except Exception as e:
                     total_layers = self._get_layer_count(model_path)
@@ -1750,6 +1778,8 @@ class LlamaCppVLM:
                             "n_batch": attempt_batch, "n_ubatch": attempt_ubatch,
                             "verbose": False,
                         }
+                        if ple_path:
+                            llama_kwargs["model_shards"] = [ple_path]
                         if not attempt_uses_gpu:
                             llama_kwargs["op_offload"] = False
                         attempt_resident = bool(auto_estimate.get("moe_resident") and attempt_layers == total_layers and not attempt_moe_cache)
@@ -1954,6 +1984,7 @@ class LlamaCppVLM:
 
             self.current_model_path = model_path
             self.current_mmproj_path = mmproj_path
+            self.current_ple_path = ple_path
             self.current_chat_handler_name = chat_handler_name
             self.current_n_ctx = int(n_ctx)
             self.current_image_min_tokens = int(image_min_tokens or 0)
@@ -2100,6 +2131,7 @@ class LlamaCppVLM:
             self.thinking_text_chat_handler = None
             self.current_model_path = None
             self.current_mmproj_path = None
+            self.current_ple_path = None
             self.current_chat_handler_name = None
             self.current_n_ctx = None
             self.current_image_min_tokens = None
@@ -2574,6 +2606,11 @@ class LlamaCppVLM:
             callable(self.thinking_text_chat_handler),
         )
         request_kwargs = dict(kwargs)
+        request_kwargs.update(local_reasoning_kwargs(
+            self.current_chat_handler_name, kwargs.get("max_tokens"),
+            thinking_enabled=thinking_enabled,
+            template_opens_thinking=template_controlled,
+        ))
         for key, value in self._qwen38_non_thinking_kwargs(
             thinking_enabled,
             template_controlled=template_controlled,

@@ -5,12 +5,27 @@ import ipaddress
 import logging
 import socket
 import threading
+from urllib.parse import urlsplit
 
 from gradio import http_server
 
 
 _launch_lock = threading.RLock()
 logger = logging.getLogger(__name__)
+
+
+def studio_browser_url(app, local_url, share_url, root_path=""):
+    """Keep this computer on the same browser host in both Studio modes."""
+    endpoint = getattr(app.state, "simpai_local_endpoint", None)
+    if share_url:
+        return share_url
+    if not endpoint:
+        return local_url
+    path = urlsplit(root_path or "")
+    if path.scheme in {"http", "https"} and path.netloc:
+        return root_path
+    prefix = path.path.strip("/")
+    return endpoint["origin"] + (f"/{prefix}/" if prefix else "/")
 
 
 def _bind(host, port):

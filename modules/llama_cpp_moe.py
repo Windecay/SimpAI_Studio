@@ -12,7 +12,8 @@ from modules.llama_cpp_runtime import llama_cpp_batch_plan
 from modules.vlm_model_catalog import (
     GGUF_ARRAY_TYPE, GGUF_SCALAR_FORMATS, GGUF_SUPPORTED_VERSIONS,
     _gguf_read_exact, _gguf_read_string, _gguf_read_uint, _gguf_read_value,
-    _gguf_skip_value, gguf_split_paths, read_gguf_metadata,
+    _gguf_skip_value, gguf_split_paths, is_ple_component_filename,
+    read_gguf_metadata, select_qwen4_ple_for_model,
 )
 
 GIB = 1024 ** 3
@@ -133,12 +134,56 @@ def _layout_from_signatures(signatures):
     }
 
 
-def read_qwen_moe_layout(path):
+def read_qwen_moe_layout(path, extra_paths=()):
     if read_gguf_metadata(path).get("general.architecture") != "qwen4exp":
         return None
-    paths = gguf_split_paths(path)
+    paths = [*gguf_split_paths(path), *extra_paths]
     signatures = tuple((os.path.abspath(p), os.stat(p).st_size, os.stat(p).st_mtime_ns) for p in paths)
     return copy.deepcopy(_layout_from_signatures(signatures))
+
+
+@functools.lru_cache(maxsize=16)
+def _qwen4_main_tensor_names(signatures):
+    architecture = None
+    names = set()
+    for path, _, _ in signatures:
+        metadata, tensors = _read_index(path)
+        current = metadata.get("general.architecture")
+        if architecture is None:
+            architecture = current
+        elif current and architecture and current != architecture:
+            raise ValueError("GGUF shard architectures differ")
+        names.update(tensor["name"] for tensor in tensors)
+    return architecture, frozenset(names)
+
+
+def resolve_qwen4_ple_path(model_path):
+    directory = os.path.dirname(os.path.abspath(model_path))
+    if not os.path.isdir(directory):
+        return None
+    candidates = [
+        os.path.join(directory, name) for name in os.listdir(directory)
+        if name.lower().endswith(".gguf")
+    ]
+    if not any(is_ple_component_filename(path) for path in candidates):
+        return None
+    paths = gguf_split_paths(model_path)
+    signatures = tuple((os.path.abspath(path), os.stat(path).st_size, os.stat(path).st_mtime_ns)
+                       for path in paths)
+    architecture, names = _qwen4_main_tensor_names(signatures)
+    if "per_layer_token_embd.weight" in names:
+        return None
+    ple_path = select_qwen4_ple_for_model(model_path, candidates)
+    if not ple_path:
+        raise ValueError("Qwen4 PLE file is ambiguous; keep matching model files in a separate directory")
+    metadata, tensors = _read_index(ple_path)
+    ple_architecture = metadata.get("general.architecture")
+    if architecture and ple_architecture and architecture != ple_architecture:
+        raise ValueError("Qwen4 model and PLE architectures differ")
+    ple_names = {tensor["name"] for tensor in tensors}
+    if "per_layer_token_embd.weight" not in ple_names or names.intersection(ple_names):
+        raise ValueError("Qwen4 PLE file is missing its table or duplicates model tensors")
+    return ple_path
 
 
 def available_host_memory_gb():

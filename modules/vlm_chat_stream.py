@@ -38,6 +38,9 @@ class ChatStreamSession:
         self.assistant_messages = {}
         self.status = None
         self.result_event = None
+        self.file_owner_binding = ""
+        self.file_pending = None
+        self.file_receipts = set()
 
     def emit(self, event):
         try:
@@ -79,6 +82,7 @@ class ChatStreamSession:
             elif event_type == "result":
                 self.result_event = entry
                 self.completed_at = self.clock()
+                self.file_pending = None
             self.events.append(entry)
             self.event_bytes += size
             while len(self.events) > self.event_limit or (
@@ -119,6 +123,8 @@ class ChatStreamSession:
                     snapshot["messages"] = list(self.assistant_messages.values())
                 if self.reasoning_parts:
                     snapshot["reasoning_text"] = "".join(self.reasoning_parts)
+                if self.file_pending is not None and self.file_pending["result"] is None:
+                    snapshot["file_workspace_request"] = self.file_pending["event"]
                 replay.append((
                     snapshot_sequence,
                     json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")),
@@ -126,6 +132,53 @@ class ChatStreamSession:
             if self.result_event is not None and self.result_event[0] > after:
                 replay.append((self.result_event[0], self.result_event[2]))
             return replay
+
+    def relay_file_tool(self, name, arguments, context):
+        from modules.vlm_file_workspace import TOOL_WAIT_SECONDS
+
+        wait_seconds = min(TOOL_WAIT_SECONDS, context.get("tool_timeout_seconds", TOOL_WAIT_SECONDS))
+        deadline = self.clock() + wait_seconds
+        event = {"type": "file_workspace_request", "call_id": uuid.uuid4().hex, "name": name,
+                 "arguments": arguments, "timeout_ms": max(1, int(wait_seconds * 1000))}
+        principal = context.get("agent_api_context")
+        if (not self.file_owner_binding
+                or getattr(principal, "state", {}).get("_agent_identity_binding") != self.file_owner_binding):
+            return {"ok": False, "code": "file_workspace_unavailable", "error": "The selected folder is unavailable."}
+        with self.condition:
+            if self.result_event is not None or self.file_pending is not None:
+                return {"ok": False, "code": "file_workspace_unavailable", "error": "The browser file request is unavailable."}
+            pending = {"event": event, "sequence": self.sequence + 1, "result": None}
+            self.file_pending = pending
+            self.emit(event)
+            try:
+                while pending["result"] is None:
+                    cancelled = context.get("cancel_check")
+                    remaining = deadline - self.clock()
+                    if remaining <= 0 or (callable(cancelled) and cancelled()):
+                        return {"ok": False, "code": "file_workspace_timeout", "error": "The browser did not complete the file request in time."}
+                    self.condition.wait(timeout=min(0.25, remaining))
+                return pending["result"]
+            finally:
+                if self.file_pending is pending:
+                    self.file_pending = None
+
+    def submit_file_result(self, reply):
+        with self.condition:
+            if reply.call_id in self.file_receipts:
+                return
+            pending = self.file_pending
+            if pending is None or pending["event"]["call_id"] != reply.call_id:
+                raise StreamRequestError("file_request_unavailable", 410)
+            pending["result"] = reply.result
+            self.file_receipts.add(reply.call_id)
+            self.condition.notify_all()
+
+    def replay_pending_file_request(self, after):
+        with self.condition:
+            pending = self.file_pending
+            if pending is not None and pending["result"] is None and after >= pending["sequence"]:
+                return pending["event"]
+        return None
 
     def run(self, payload, runner):
         try:
@@ -158,7 +211,7 @@ class ChatStreamRegistry:
         self.lock = threading.Lock()
         self.sessions = {}
 
-    def open(self, payload, owner, runner):
+    def open(self, payload, owner, runner, *, file_owner_binding=""):
         resume = payload.get("_stream_resume") is True
         conversation_id = str(payload.get("conversation_id") or "").strip()
         request_id = str(payload.get("request_id") or "").strip()
@@ -167,6 +220,10 @@ class ChatStreamRegistry:
             payload.get("request_kind") or payload.get("roleplay_request_kind") or payload.get("chat_mode")
         )
         stage = str(stage_value or "").strip()
+        if not resume and file_owner_binding and (
+            stage != "chat" or payload.get("local_file_workspace") is not True or not token
+        ):
+            raise StreamRequestError("file_workspace_mode_required", 422)
         try:
             after = int(payload.get("_stream_after") or 0)
         except (TypeError, ValueError, OverflowError):
@@ -185,7 +242,7 @@ class ChatStreamRegistry:
             original = {
                 name: value for name, value in payload.items()
                 if name not in {"_skill_access", "_agent_api_context", "_agent_context_resolver",
-                                "_stream_token", "_stream_after", "_stream_resume", "_stream_stage"}
+                                "_file_workspace_relay", "_stream_token", "_stream_after", "_stream_resume", "_stream_stage"}
             }
             fingerprint = hashlib.sha256(
                 json.dumps(original, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -201,6 +258,8 @@ class ChatStreamRegistry:
             session = self.sessions.get(key)
             if session is not None:
                 if not token or not secrets.compare_digest(session.token, token):
+                    raise StreamRequestError("stream_access_denied", 403)
+                if session.file_owner_binding and session.file_owner_binding != file_owner_binding:
                     raise StreamRequestError("stream_access_denied", 403)
                 if not resume and fingerprint != session.fingerprint:
                     raise StreamRequestError("stream_request_conflict", 409)
@@ -223,12 +282,27 @@ class ChatStreamRegistry:
             session = ChatStreamSession(
                 key, token, fingerprint, self.clock, self.event_limit, self.byte_limit,
             )
+            session.file_owner_binding = file_owner_binding
             self.sessions[key] = session
+            worker_payload = dict(payload)
+            if file_owner_binding:
+                worker_payload["_file_workspace_relay"] = session.relay_file_tool
             threading.Thread(
-                target=session.run, args=(dict(payload), runner),
+                target=session.run, args=(worker_payload, runner),
                 name="describe-vlm-chat-stream", daemon=True,
             ).start()
             return session, after
+
+    def submit_file_result(self, owner, binding, reply):
+        key = (str(owner or ""), reply.conversation_id, reply.request_id, "chat")
+        with self.lock:
+            session = self.sessions.get(key)
+        if (
+            session is None or not session.file_owner_binding or session.file_owner_binding != binding
+            or not secrets.compare_digest(session.token, reply.stream_token)
+        ):
+            raise StreamRequestError("stream_access_denied", 403)
+        session.submit_file_result(reply)
 
 
 STREAMS = ChatStreamRegistry()

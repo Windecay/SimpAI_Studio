@@ -42,6 +42,7 @@ import modules.canvas_danbooru_service as canvas_danbooru_service
 import modules.canvas_vlm_agent as canvas_vlm_agent
 import modules.canvas_vlm_runtime as canvas_vlm_runtime
 import modules.describe_vlm_chat as describe_vlm_chat
+from modules import vlm_file_workspace
 import modules.vlm_roleplay as vlm_roleplay
 import modules.describe_media as describe_media
 from modules import describe_media_control
@@ -14701,7 +14702,7 @@ else:
 configure_frontend_http_guard(args_manager.args.listen, args_manager.args.port)
 
 app, local_url, share_url = _launch_root_app_with_frontend_port_retry(
-    inbrowser=args_manager.args.in_browser,
+    inbrowser=False,
     server_name=args_manager.args.listen,
     server_port=args_manager.args.port,
     share=args_manager.args.share,
@@ -14993,6 +14994,7 @@ def _canvas_workbench_standalone_html(request: Request):
         webpath("javascript/vendor/markdown-it/markdown-it-15.0.2.min.js"),
         webpath("javascript/chat_rich_text.js"),
         webpath("javascript/chat_documents.js"),
+        webpath("javascript/vlm_file_workspace.js"),
         webpath("javascript/describe_vlm_chat.js"),
         webpath("javascript/webui_danbooru_autocomplete.js"),
         webpath("javascript/papaparse.min_5.4.1.js"),
@@ -15528,11 +15530,13 @@ def _agent_api_context_for_request(request):
 
 _agent_authorization = AgentAuthorization(_agent_api_context_for_request)
 app.include_router(agent_api.create_router(_agent_api_context_for_request, authorization=_agent_authorization))
+app.include_router(vlm_file_workspace.create_router(_agent_authorization))
 
 
 def _describe_vlm_chat_payload_for_request(request, payload):
     from modules import vlm_skill_runtime
 
+    payload = {key: value for key, value in payload.items() if key != "_file_workspace_relay"}
     lang = payload.get("lang") or ""
     principal = _agent_authorization.chat_context(request, lang)
     def resolver():
@@ -18619,11 +18623,20 @@ async def describe_image_vlm_chat_stream_endpoint(request: Request, payload: dic
 
     payload = payload if isinstance(payload, dict) else {}
     try:
+        binding = ""
+        if payload.get("local_file_workspace") is True:
+            if not (vlm_file_workspace.requested(payload) or (
+                payload.get("_stream_resume") is True and payload.get("_stream_stage") == "chat"
+            )):
+                raise StreamRequestError("file_workspace_mode_required", 422)
+            _, identity = vlm_file_workspace.authorize_browser(request, _agent_authorization)
+            binding = identity["binding_id"]
         payload = _describe_vlm_chat_payload_for_request(request, payload)
         session, after = await run_in_threadpool(
             STREAMS.open,
             payload, payload["_agent_api_context"].user_id,
             describe_vlm_chat.run_describe_vlm_chat,
+            file_owner_binding=binding,
         )
     except agent_api.AgentAPIError as exc:
         return JSONResponse(exc.payload(), status_code=exc.status)
@@ -18655,6 +18668,10 @@ async def describe_image_vlm_chat_stream_endpoint(request: Request, payload: dic
             "stream_stage": session.key[3],
         }
         yield f"data: {json.dumps(metadata, separators=(',', ':'))}\n\n"
+        if session.file_owner_binding:
+            pending = session.replay_pending_file_request(after)
+            if pending:
+                yield f"data: {json.dumps(pending, ensure_ascii=True, separators=(',', ':'))}\n\n"
         while True:
             events = await run_in_threadpool(session.read, cursor, heartbeat_seconds)
             if not events:
@@ -19659,5 +19676,16 @@ async def wildcards_readme_raw():
         return PlainTextResponse(content=content)
     except Exception as e:
         return PlainTextResponse(content=str(e), status_code=500)
+
+if args_manager.args.in_browser:
+    import webbrowser
+    from ui.frontend_loopback import studio_browser_url
+
+    browser_url = studio_browser_url(app, local_url, share_url, args_manager.args.webroot)
+    logger.info("Opening Studio in the browser: %s", browser_url)
+    try:
+        webbrowser.open(browser_url)
+    except OSError:
+        logger.warning("Could not open the browser. Open Studio at %s", browser_url)
 
 threading.Event().wait()
