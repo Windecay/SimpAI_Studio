@@ -171,6 +171,12 @@ def guidance(entry, spec, lang, context=None):
             )
     if key == "moss_image":
         result.update(preferred_prompt_language="user_language", format="caption_or_layout_json", requires_final_prompt=False)
+    if key == "ideogram46":
+        result.update(
+            preferred_prompt_language="user_language",
+            format="instruction_caption_or_natural_language" if mode == "image_edit" else "json_caption_or_natural_language",
+            requires_final_prompt=False,
+        )
     if key == "moss_reference":
         result["workflow"] = (
             "Bind one anime character image. Write comma-separated English scene, pose and framing tags in prompt "

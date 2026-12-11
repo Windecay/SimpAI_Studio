@@ -281,6 +281,8 @@ PRESET_STORE_ORDER = [
     "Krea2-Turbo",
     "Krea2-ImageEdit",
     "Krea2-A2R",
+    "Ideogram4.6",
+    "Ideogram4.6 Edit",
     "Z-TTP",
     "Flux2-Klein",
     "Flux2-KleinEdit",
@@ -1130,6 +1132,7 @@ def init_nav_bars(state_params, comfyd_active_checkbox, fast_comfyd_checkbox, dy
     workspace_reconnect_pending = bool(state_params.pop("__workspace_reconnect_pending", False))
     workspace_reconnect_owner = state_params.pop("__workspace_reconnect_owner", "")
     workspace_reconnect_requested_at = state_params.pop("__workspace_reconnect_requested_at", 0)
+    workspace_reconnect_fingerprint = state_params.pop("__workspace_reconnect_fingerprint", "")
     if workspace_reconnect_pending:
         logger.info(
             "[UI-TRACE] workspace_recovery.bootstrap | owner=%s, preset=%r, scene_theme=%r, requested_at=%s",
@@ -1162,6 +1165,10 @@ def init_nav_bars(state_params, comfyd_active_checkbox, fast_comfyd_checkbox, dy
     initial_user_did = _state_user_did(state_params)
     resolved_initial_preset = _resolve_preset_storage_name(state_params.get("__preset", initial_preset), initial_user_did)
     initial_config_preset = config.try_get_preset_content(resolved_initial_preset, initial_user_did)
+    state_params["__workspace_preset_fingerprint"] = _workspace_preset_fingerprint(initial_config_preset)
+    if workspace_reconnect_fingerprint and workspace_reconnect_fingerprint != state_params["__workspace_preset_fingerprint"]:
+        for key in ("scene_theme", "__scene_theme", "__scene_theme_preset"):
+            state_params.pop(key, None)
     state_params["__prompt_agent_required"] = config.resolve_preset_prompt_agent_required(initial_config_preset)
     initial_preset_prepared = meta_parser.parse_meta_from_preset(initial_config_preset)
     initial_engine = initial_preset_prepared.get('engine', {}).get('backend_engine', 'Z-image')
@@ -1763,12 +1770,16 @@ def _build_canvas_scene_schema(scene_frontend, _include_theme_params=True):
         for control in ("overwrite_step", "guidance_scale", "sharpness", "sampler_name", "scheduler_name"):
             if control in disabled:
                 per_theme[theme]["generation_config_props"].setdefault(control, {})["interactive"] = False
+        theme_hidden = _scene_disvisible_with_optional_inputs(scene_frontend, theme) if scene_frontend.get("theme_disvisible") else disvisible
+        for control in ("guidance_scale", "sharpness", "scheduler_name"):
+            if control in theme_hidden:
+                per_theme[theme]["generation_config_props"].setdefault(control, {}).update(visible=False, interactive=False)
         if sampling_sigmas:
             per_theme[theme]["generation_config_props"]["scheduler_name"].update(
                 visible=False, label="Fixed 8-step sigmas",
             )
         if scene_frontend.get("theme_disvisible"):
-            per_theme[theme]["disvisible"] = _scene_disvisible_with_optional_inputs(scene_frontend, theme)
+            per_theme[theme]["disvisible"] = theme_hidden
         if _include_theme_params:
             # Resolve labels, ranges and visibility for the chosen theme as well
             # as defaults. API consumers must not inherit another theme's fields.
@@ -2211,6 +2222,8 @@ def _build_preset_store_meta(state, copy_cached=True):
                     "default_resolution_multiplier": preset_content.get("default_resolution_multiplier", modules.flags.default_resolution_multiplier),
                     "default_resolution_edit_mode": preset_content.get("default_resolution_edit_mode", modules.flags.default_resolution_edit_mode),
                 }
+                if task_method == "ideogram46_edit_cn":
+                    resolution_config["aspect_ratio"] = "origin|Original"
         except Exception:
             pass
 
@@ -2716,6 +2729,8 @@ def _generation_model_state_with_payload(current_state=None, payload=None):
 
 
 def process_before_generation(state_params, seed_random, image_seed, backend_params, scene_theme, scene_canvas_image, scene_input_image1, scene_input_image2, scene_input_image3, scene_input_image4, scene_additional_prompt, scene_additional_prompt_2, scene_var_number, scene_var_number2, scene_var_number3, scene_var_number4, scene_var_number5, scene_var_number6, scene_var_number7, scene_var_number8, scene_var_number9, scene_var_number10, scene_steps, scene_switch_option1, scene_switch_option2, scene_switch_option3, scene_switch_option4, scene_aspect_ratio, scene_image_number, scene_video, scene_audio, scene_original_video_path, active_video_source, sam3_input_video, sam3_original_video_path, sam3_mask_video, overwrite_width=None, overwrite_height=None, resolution_multiplier=1.0, resolution_quantize_step=None, resolution_edit_mode=None, resolution_original_input=False, sam3_trim_payload=None, overwrite_step=None, scene_director_enabled=False, scene_director_state=None, scene_video_duration=None, scene_reference_video=None, scene_reference_video_original_path=None, scene_video_trim_payload=None, scene_reference_video_trim_payload=None, scene_input_image5=None, scene_input_image6=None, scene_input_image7=None, scene_input_image8=None, scene_reference_video2=None, scene_reference_video2_original_path=None, scene_reference_video2_trim_payload=None, scene_audio2=None, scene_audio3=None, current_model_params_state=None, models_js_payload=None, no_model_modal_checkbox=None):
+    from modules import ideogram46
+
     from modules import scene_director_h3
 
     h3_director_active = bool(scene_director_enabled and scene_director_h3.is_family(state_params))
@@ -2870,11 +2885,13 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
         scene_input_image7 = util.normalize_gradio_image_value(scene_input_image7, image_mode="RGBA")
         scene_input_image8 = util.normalize_gradio_image_value(scene_input_image8, image_mode="RGBA")
         scene_canvas_mask_disabled = _resolve_scene_canvas_mask_disabled(scene_frontend, scene_theme)
+        scene_method = meta_parser.get_scene_task_method(scene_frontend, scene_theme)
         if scene_canvas_image is None:
             message = {
                 "idol": "Upload a source image to generate a 3D model.",
                 "moss_reference": "Upload a character reference image.",
-            }.get(meta_parser.get_scene_task_method(scene_frontend, scene_theme))
+                ideogram46.EDIT: ideogram46.MAIN_IMAGE_REQUIRED,
+            }.get(scene_method)
             if message:
                 raise gr.Error(meta_parser.localized_ui_text(state_params, message))
 
@@ -2912,6 +2929,13 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
             scene_input_image7=scene_input_image7,
             scene_input_image8=scene_input_image8,
         )
+        if scene_method == ideogram46.EDIT:
+            image_height, image_width = scene_canvas_image["image"].shape[:2]
+            backend_params["ideogram46_original_size"] = resolution_preprocess.is_original_resolution_selection(
+                scene_aspect_ratio,
+            ) and (
+                resolution_target_size is None or resolution_target_size == (image_width, image_height)
+            )
         resize_image_flag = not resolution_original_input
         mask_color_flag = False
         preprocessor_methods = modules.flags.get_value_by_scene_theme(state_params, scene_theme, 'image_preprocessor_method', [])
@@ -3637,7 +3661,12 @@ SCENE_PRESET_SWITCH_CLEAR_VALUES = {
     57: "",
 }
 
-def reset_layout_ui(prompt, negative_prompt, state_params, is_generating, inpaint_mode, comfyd_active_checkbox, bar_button = None, include_scene_outputs=True):
+def _workspace_preset_fingerprint(preset_content):
+    data = json.dumps(preset_content, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(data.encode("ascii")).hexdigest()
+
+
+def reset_layout_ui(prompt, negative_prompt, state_params, is_generating, inpaint_mode, comfyd_active_checkbox, bar_button = None, include_scene_outputs=True, *, reset_defaults=False, workspace_theme=None):
     global system_message, preset_down_note_info, reset_layout_num, reset_layout_ui_outputs_len
 
     if bar_button is not None:
@@ -3668,7 +3697,7 @@ def reset_layout_ui(prompt, negative_prompt, state_params, is_generating, inpain
         and 'bar_button' in state_params.keys()
         and state_params["__preset"] == state_params['bar_button']
     )
-    if '__preset' not in state_params.keys() or 'bar_button' not in state_params.keys() or (same_preset and layout_initialized and not regen_params_loaded):
+    if '__preset' not in state_params.keys() or 'bar_button' not in state_params.keys() or (same_preset and layout_initialized and not regen_params_loaded and not reset_defaults):
         state_params["__preset_switched"] = False
         comparison_default = [skip_update() for _ in range(5)]
         nav_updates = refresh_nav_bars(state_params)
@@ -3686,14 +3715,16 @@ def reset_layout_ui(prompt, negative_prompt, state_params, is_generating, inpain
 
     state_params.update({"__preset": preset})
     state_params["__preset_switched"] = True
-    state_params["gallery_state"] = "preview"
-    state_params["gallery_preview_open"] = False
-    state_params["__skip_gallery_browser_refresh_once"] = True
-    gallery_util.invalidate_main_gallery_browser_requests(state_params, "preset_switch")
-    gallery_util.clear_main_gallery_browser_state(state_params)
-    gallery_util.clear_post_generation_compare_state(state_params)
+    if not reset_defaults:
+        state_params["gallery_state"] = "preview"
+        state_params["gallery_preview_open"] = False
+        state_params["__skip_gallery_browser_refresh_once"] = True
+        gallery_util.invalidate_main_gallery_browser_requests(state_params, "preset_switch")
+        gallery_util.clear_main_gallery_browser_state(state_params)
+        gallery_util.clear_post_generation_compare_state(state_params)
 
     config_preset = config.try_get_preset_content(resolved_preset, current_user_did)
+    state_params["__workspace_preset_fingerprint"] = _workspace_preset_fingerprint(config_preset)
     state_params["__prompt_agent_required"] = config.resolve_preset_prompt_agent_required(config_preset)
     preset_prepared = meta_parser.parse_meta_from_preset(config_preset)
 
@@ -3705,7 +3736,11 @@ def reset_layout_ui(prompt, negative_prompt, state_params, is_generating, inpain
     scene_frontend = preset_prepared.get('engine', {}).get('scene_frontend', None)
     if scene_frontend:
         state_params.update({"scene_frontend": scene_frontend})
-        scene_theme_preference = _preferred_scene_theme_for_preset(state_params, preset)
+        scene_theme_preference = None if reset_defaults else _preferred_scene_theme_for_preset(state_params, preset)
+        if workspace_theme and not reset_defaults:
+            saved_theme, fingerprint, user_did = workspace_theme
+            if fingerprint == state_params["__workspace_preset_fingerprint"] and user_did == current_user_did:
+                scene_theme_preference = saved_theme
         scene_theme = _resolve_scene_theme(scene_frontend, scene_theme_preference)
         if scene_theme:
             state_params["scene_theme"] = scene_theme
@@ -3792,7 +3827,10 @@ def reset_layout_ui(prompt, negative_prompt, state_params, is_generating, inpain
         results = results[:reset_layout_ui_outputs_len]
 
     # comparison_state, comparison_box, progress_gallery, compare_btn, progress_window
-    comparison_outputs = [False, gr.update(visible=False), gr.update(visible=False), gr.update(value="🔍", visible=True, variant="secondary"), gr.update(visible=True, value=get_welcome_image(preset, state_params["__is_mobile"], no_welcome=ads.get_admin_default("no_welcome_checkbox"), state_params=state_params))]
+    if reset_defaults:
+        comparison_outputs = [skip_update() for _ in range(5)]
+    else:
+        comparison_outputs = [False, gr.update(visible=False), gr.update(visible=False), gr.update(value="🔍", visible=True, variant="secondary"), gr.update(visible=True, value=get_welcome_image(preset, state_params["__is_mobile"], no_welcome=ads.get_admin_default("no_welcome_checkbox"), state_params=state_params))]
     
     return results + [state_params] + comparison_outputs
 
@@ -3877,15 +3915,22 @@ def reset_layout_values(state_params, is_generating, inpaint_mode, use_resolutio
             'is_mobile': state_params.get("__is_mobile", False) })
 
     defer_preview_reset = bool(fast_nav and state_params.get("__preset_switched", False))
+    reset_workspace_defaults = bool(state_params.get("__workspace_reset_defaults"))
     results = meta_parser.load_parameter_button_click(
         preset_prepared,
         is_generating,
         inpaint_mode,
-        use_resolution_override,
+        False if reset_workspace_defaults else use_resolution_override,
         no_welcome=ads.get_admin_default("no_welcome_checkbox"),
         defer_preview_reset=defer_preview_reset,
         state_params=state_params,
     )
+    if reset_workspace_defaults:
+        # Parameter loaders leave absent optional fields unchanged. Reset uses
+        # the same effective defaults as opening this preset with a clean form.
+        for index, value in ((6, ""), (7, ""), (38, modules.flags.inpaint_option_default)):
+            if isinstance(results[index], dict) and "value" not in results[index]:
+                results[index] = gr.update(value=value)
     engine_data = preset_prepared.get("engine", {}) if isinstance(preset_prepared, dict) else {}
     if not isinstance(engine_data, dict):
         engine_data = {}
@@ -4914,6 +4959,7 @@ def update_topbar_js_params(state, include_canvas_catalogs=True):
 
     system_params= dict(
         __preset=state.get("__preset"),
+        __workspace_preset_fingerprint=state.get("__workspace_preset_fingerprint", ""),
         __preset_missing=current_preset_missing,
         __prompt_agent_required=prompt_agent_required,
         __preset_switched=bool(state.get("__preset_switched", False)),

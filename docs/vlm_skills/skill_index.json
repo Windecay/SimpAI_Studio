@@ -497,6 +497,28 @@
       "reason": "Flux3 文生图、参考图编辑、可选扩写与画面文字保留规则。"
     },
     {
+      "key": "ideogram46_prompting_en",
+      "title": "Ideogram 4.6 Prompting",
+      "doc": "ideogram46_prompting_en.md",
+      "language": "en",
+      "ownership": "hybrid",
+      "manual_required": true,
+      "auto_generated": true,
+      "edit_target": "docs/vlm_skills/ideogram46_prompting_en.md",
+      "reason": "Ideogram 4.6 captions, literal lettering, reference order, Magic Prompt and Snapback."
+    },
+    {
+      "key": "ideogram46_prompting_cn",
+      "title": "Ideogram 4.6 提示词",
+      "doc": "ideogram46_prompting_cn.md",
+      "language": "cn",
+      "ownership": "hybrid",
+      "manual_required": true,
+      "auto_generated": true,
+      "edit_target": "docs/vlm_skills/ideogram46_prompting_cn.md",
+      "reason": "Ideogram 4.6 的画面文字、参考图顺序、结构化 caption、提示词扩写和编辑区域恢复。"
+    },
+    {
       "key": "runtime_canvas_snapshot",
       "title": "Runtime Canvas Snapshot",
       "doc": "",

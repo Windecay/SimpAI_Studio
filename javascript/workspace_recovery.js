@@ -24,6 +24,7 @@
     const RESTORE_SKETCH_READ_TIMEOUT_MS = 4000;
     const RESTORE_CUSTOM_UI_TIMEOUT_MS = 5000;
     const WORKSPACE_STATE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+    const WORKSPACE_PRESET_LIMIT = 12;
     const AUTO_RESTORE_MAX_AGE_MS = 2 * 60 * 60 * 1000;
     const RESTORE_PROGRESS_ID = 'workspace_restore_progress';
     const RESTORE_PROGRESS_MIN_VISIBLE_MS = 260;
@@ -37,7 +38,7 @@
     const SKETCH_OWNER_UPDATED_INDEX = 'owner_updated_at';
     const SKETCH_CAPTURE_WAIT_MS = 1500;
     const SKETCH_RECORD_MAX_AGE_MS = WORKSPACE_STATE_MAX_AGE_MS;
-    const SKETCH_RECORDS_PER_OWNER = 12;
+    const SKETCH_RECORDS_PER_OWNER = WORKSPACE_PRESET_LIMIT * 8;
     const SKETCH_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
 
     let restoreCompleted = false;
@@ -61,6 +62,69 @@
     let sketchDbPromise = null;
     let lastSketchPruneAt = 0;
     const pendingSketchWrites = new Set();
+    let presetTransition = null;
+    let presetRestoreSequence = 0;
+
+    function workspaceContextKey(context) {
+        const normalized = normalizedWorkspaceContext(context);
+        return JSON.stringify([normalized.preset, normalized.scene_theme]);
+    }
+
+    function workspaceContextRecord(workspace, context, fingerprint) {
+        const record = normalizedWorkspaceContexts(workspace, Date.now())[workspaceContextKey(context)];
+        if (!record || (record.fingerprint && fingerprint && record.fingerprint !== fingerprint)) return null;
+        return record;
+    }
+
+    function recentWorkspaceContexts(contexts) {
+        return Object.entries(contexts).sort(([, left], [, right]) => (
+            Number(right.last_used_at || right.updated_at || 0) - Number(left.last_used_at || left.updated_at || 0)
+            || Number(right.use_order || 0) - Number(left.use_order || 0)
+        ));
+    }
+
+    function normalizedWorkspaceContexts(workspace, now) {
+        const normalized = {};
+        const source = workspace?.presets;
+        if (source && typeof source === 'object' && !Array.isArray(source)) {
+            for (const record of Object.values(source)) {
+                const context = normalizedWorkspaceContext(record?.context);
+                const updatedAt = Number(record?.updated_at || 0);
+                const lastUsedAt = Number(record?.last_used_at || updatedAt);
+                if (!context.preset || !updatedAt || now - Math.max(updatedAt, lastUsedAt) > WORKSPACE_STATE_MAX_AGE_MS) continue;
+                normalized[workspaceContextKey(context)] = { ...record, context };
+            }
+            return normalized;
+        }
+        const legacyContext = normalizedWorkspaceContext(workspace?.context);
+        if (legacyContext.preset && workspace?.values && typeof workspace.values === 'object'
+                && !Array.isArray(workspace.values)) {
+            const key = workspaceContextKey(legacyContext);
+            if (!snapshotExpired(workspace)) {
+                normalized[key] = {
+                    context: legacyContext,
+                    values: workspace.values,
+                    updated_at: Number(workspace.updated_at || now),
+                    last_used_at: Number(workspace.updated_at || now),
+                    models: workspace.models || null,
+                };
+            }
+        }
+        return normalized;
+    }
+
+    function pruneWorkspaceContexts(contexts) {
+        const entries = recentWorkspaceContexts(contexts);
+        const retainedPresets = new Set();
+        for (const [, record] of entries) {
+            const preset = normalizedWorkspaceContext(record?.context).preset;
+            if (preset) retainedPresets.add(preset);
+            if (retainedPresets.size >= WORKSPACE_PRESET_LIMIT) break;
+        }
+        return Object.fromEntries(entries.filter(([, record]) => (
+            retainedPresets.has(normalizedWorkspaceContext(record?.context).preset)
+        )));
+    }
 
     function restoreProgressLanguage() {
         const candidates = [];
@@ -570,7 +634,7 @@
             Number(uiSnapshot?.updated_at || 0),
             Number(dataSnapshot?.updated_at || 0),
         );
-        if (!updatedAt || Date.now() - updatedAt > AUTO_RESTORE_MAX_AGE_MS) return null;
+        if (!updatedAt || Date.now() - updatedAt > WORKSPACE_STATE_MAX_AGE_MS) return null;
         if (!uiSnapshot && !dataSnapshot) return null;
 
         const uiContext = normalizedWorkspaceContext(uiSnapshot?.context);
@@ -656,40 +720,159 @@
 
     function saveWorkspaceValue(key, signature, value, fallbackState, kind, options) {
         const settings = options && typeof options === 'object' ? options : {};
-        if (!settings.force && captureWritesBlocked()) {
-            const fallback = fallbackState && typeof fallbackState === 'object' && !Array.isArray(fallbackState)
-                ? fallbackState
-                : null;
-            return fallback || workspaceSnapshot() || emptyWorkspaceSnapshot();
-        }
         const owner = String(settings.owner || ownerKey());
-        const context = normalizedWorkspaceContext(settings.context || currentWorkspaceContext());
-        const source = workspaceSnapshot(owner)
-            || (fallbackState && typeof fallbackState === 'object' && !Array.isArray(fallbackState) ? fallbackState : null)
-            || emptyWorkspaceSnapshot();
-        if (!context.preset) return source;
-        const workspaces = source.workspaces && typeof source.workspaces === 'object' && !Array.isArray(source.workspaces)
-            ? { ...source.workspaces }
-            : {};
-        const current = workspaces[owner] && typeof workspaces[owner] === 'object' ? workspaces[owner] : {};
-        const values = workspaceContextsMatch(current.context, context)
-            && current.values && typeof current.values === 'object' && !Array.isArray(current.values)
-            ? { ...current.values }
-            : {};
-        const now = Date.now();
-        values[String(key || '')] = {
+        if (!settings.force && captureWritesBlocked()) return workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
+        const params = liveTopbarParams();
+        if (kind && ['file', 'image', 'video', 'audio'].includes(kind)) {
+            const field = rootNode().querySelector?.(`.simpai-workspace-key-${key}`);
+            if (field && !presetFieldEnabled(field, params)) return workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
+        }
+        const entry = {
             signature: String(signature || ''),
             value: storedWorkspaceValue(value, kind),
-            updated_at: now,
+            updated_at: Date.now(),
         };
-        workspaces[owner] = { ...current, context, values, updated_at: now };
-        const next = { ...source, schema: 1, workspaces, updated_at: now };
-        saveWorkspaceSnapshot(next, owner);
-        return next;
+        if (settings.entries) {
+            settings.entries[key] = entry;
+            return;
+        }
+        return updateWorkspaceContext(owner, settings, { [key]: entry });
+    }
+
+    function updateWorkspaceContext(owner, settings, entries) {
+        const snapshot = workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
+        const context = normalizedWorkspaceContext(settings.context || currentWorkspaceContext());
+        if (!context.preset) return snapshot;
+        const now = Date.now();
+        const contexts = normalizedWorkspaceContexts(snapshot.workspaces[owner], now);
+        const contextKey = workspaceContextKey(context);
+        const fingerprint = settings.fingerprint ?? liveTopbarParams().__workspace_preset_fingerprint ?? '';
+        const previous = contexts[contextKey];
+        const current = previous?.fingerprint && fingerprint && previous.fingerprint !== fingerprint ? null : previous;
+        const useOrder = Math.max(0, ...Object.values(contexts).map((record) => Number(record.use_order) || 0)) + 1;
+        contexts[contextKey] = {
+            context,
+            fingerprint,
+            values: { ...current?.values, ...entries },
+            models: settings.models ?? current?.models ?? null,
+            updated_at: now,
+            last_used_at: now,
+            use_order: useOrder,
+        };
+        return storeWorkspaceContexts(snapshot, owner, contexts, contextKey, now);
     }
 
     function saveValue(key, signature, value, fallbackState, kind) {
         return saveWorkspaceValue(key, signature, value, fallbackState, kind);
+    }
+
+    function storeWorkspaceContexts(snapshot, owner, contexts, activeKey, now) {
+        const presets = pruneWorkspaceContexts(contexts);
+        const workspaces = { ...snapshot.workspaces };
+        const active = presets[activeKey];
+        // Keep the current-context view for existing reconnect consumers.
+        workspaces[owner] = { ...active, presets };
+        const next = { schema: 1, workspaces, updated_at: now };
+        saveWorkspaceSnapshot(next, owner);
+        return next;
+    }
+
+    async function deleteSketchRecords(keys) {
+        if (!keys.size) return true;
+        const adapter = sketchStoreAdapter();
+        if (typeof adapter?.delete === 'function') {
+            await Promise.all([...keys].map((key) => adapter.delete(key)));
+            return true;
+        }
+        if (adapter) return false;
+        const db = await openSketchDatabase();
+        if (!db) return false;
+        return new Promise((resolve) => {
+            let transaction;
+            try {
+                transaction = db.transaction(SKETCH_STORE_NAME, 'readwrite');
+                const store = transaction.objectStore(SKETCH_STORE_NAME);
+                for (const key of keys) store.delete(key);
+            } catch (error) {
+                try { transaction?.abort(); } catch (abortError) {}
+                resolve(false);
+                return;
+            }
+            transaction.oncomplete = () => resolve(true);
+            transaction.onerror = () => resolve(false);
+            transaction.onabort = () => resolve(false);
+        });
+    }
+
+    function clearPresetWorkspaces(owner, preset) {
+        const snapshot = workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
+        const now = Date.now();
+        const contexts = normalizedWorkspaceContexts(snapshot.workspaces[owner], now);
+        const sketchKeys = new Set();
+        for (const [key, record] of Object.entries(contexts)) {
+            if (record.context.preset !== preset) continue;
+            for (const entry of Object.values(record.values || {})) {
+                const descriptor = entry?.value;
+                if (descriptor?.__simpai_workspace_sketch === true) sketchKeys.add(descriptor.storage_key);
+            }
+            delete contexts[key];
+        }
+        storeWorkspaceContexts(snapshot, owner, contexts, '', now);
+        const pending = [...pendingSketchWrites];
+        trackSketchWrite(Promise.allSettled(pending).then(() => deleteSketchRecords(sketchKeys)));
+    }
+
+    function beginPresetTransition(targetPreset, reset = false, targetTheme = null) {
+        if (presetTransition) return false;
+        // The reconnect flow can navigate internally while it owns capture.
+        if (captureWritesBlocked()) return !reset && targetTheme === null;
+        const owner = ownerKey();
+        const params = liveTopbarParams();
+        const context = normalizedWorkspaceContext(params);
+        const target = normalizedPresetName(targetPreset || context.preset);
+        if (!context.preset || !target) return true;
+        if (!reset) captureAllWorkspaceFields({ owner, context, presetOnly: true });
+        if (reset || target !== context.preset || (targetTheme !== null && targetTheme !== context.scene_theme)) {
+            for (const sketch of window.SimpAISketch?.instances || []) {
+                if (sketch.root?.classList.contains('simpai-preset-workspace-field')) {
+                    sketch.cancelPendingSource?.();
+                }
+            }
+        }
+        presetTransition = { owner, preset: target, theme: targetTheme, reset };
+        return true;
+    }
+
+    function beginThemeTransition(theme) {
+        const params = liveTopbarParams();
+        const context = normalizedWorkspaceContext(params);
+        if (!theme || theme === context.scene_theme || !context.preset) return;
+        beginPresetTransition(context.preset, false, theme);
+    }
+
+    async function restoreInitialPresetDraft(params) {
+        if (captureWritesBlocked()) return false;
+        const context = normalizedWorkspaceContext(params);
+        const owner = ownerKey();
+        const workspace = workspaceSnapshot(owner)?.workspaces?.[owner];
+        if (!workspaceContextRecord(workspace, context, params?.__workspace_preset_fingerprint)) return false;
+        presetTransition = { owner, preset: context.preset, theme: context.scene_theme, reset: false };
+        return completePresetTransition(params);
+    }
+
+    function navigationHint() {
+        const transition = presetTransition;
+        if (!transition) return {};
+        const { owner, preset, reset } = transition;
+        const workspace = workspaceSnapshot(owner)?.workspaces?.[owner];
+        const recent = recentWorkspaceContexts(normalizedWorkspaceContexts(workspace, Date.now()))
+            .find(([, record]) => record.context.preset === preset)?.[1];
+        return {
+            preset,
+            theme: reset ? '' : recent?.context.scene_theme || '',
+            fingerprint: recent?.fingerprint || '',
+            user_did: liveTopbarParams().user_did || '',
+        };
     }
 
     function normalizedSketchPayload(value) {
@@ -704,12 +887,16 @@
         if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
         const image = typeof source.image === 'string' && source.image.startsWith('data:image/') ? source.image : '';
         const mask = typeof source.mask === 'string' && source.mask.startsWith('data:image/') ? source.mask : '';
-        if (!image && !mask) return null;
+        const imageRef = typeof source.image_ref === 'string' ? source.image_ref : '';
+        const maskRef = typeof source.mask_ref === 'string' ? source.mask_ref : '';
+        if (!image && !mask && !imageRef && !maskRef) return null;
         const width = Number(source.width || 0);
         const height = Number(source.height || 0);
         return {
             image,
             mask,
+            ...(imageRef ? { image_ref: imageRef } : {}),
+            ...(maskRef ? { mask_ref: maskRef } : {}),
             width: Number.isFinite(width) && width > 0 ? width : 0,
             height: Number.isFinite(height) && height > 0 ? height : 0,
         };
@@ -932,12 +1119,16 @@
         return result;
     }
 
-    function currentSketchPayload(elemId, fallbackValue) {
+    function currentSketchPayload(elemId, fallbackValue, preferEditor) {
         try {
             const sketch = window.SimpAISketch?.get?.(elemId);
-            if (sketch) {
-                return { known: true, payload: normalizedSketchPayload(sketch.getValue?.()) };
+            if (sketch?.getWorkspacePayload) {
+                const current = preferEditor ? sketch.getWorkspacePayload() : undefined;
+                const payload = normalizedSketchPayload(current === undefined ? fallbackValue : current);
+                return { known: true, payload };
             }
+            const payload = normalizedSketchPayload(fallbackValue) || normalizedSketchPayload(sketch?.getValue?.());
+            if (payload || sketch) return { known: true, payload };
         } catch (error) {}
         const parsed = normalizedSketchPayload(fallbackValue);
         if (parsed) return { known: true, payload: parsed };
@@ -950,9 +1141,10 @@
     function saveSketchValue(key, signature, elemId, fallbackValue, fallbackState, options) {
         const settings = options && typeof options === 'object' ? options : {};
         const owner = String(settings.owner || ownerKey());
+        if (!settings.force && captureWritesBlocked()) return workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
         const context = normalizedWorkspaceContext(settings.context || currentWorkspaceContext());
         const recordKey = sketchRecordKey(owner, context, key, signature);
-        const current = currentSketchPayload(elemId, fallbackValue);
+        const current = currentSketchPayload(elemId, fallbackValue, !!settings.entries || !!settings.force);
         if (context.preset && current.known) {
             trackSketchWrite(writeSketchRecord({
                 id: recordKey,
@@ -981,8 +1173,9 @@
 
     async function hydrateSketchSnapshot(snapshot, owner, context) {
         const workspace = snapshot?.workspaces?.[owner];
-        const values = workspace?.values;
-        if (!values || typeof values !== 'object' || !workspaceContextsMatch(workspace.context, context)) return snapshot;
+        const selected = workspaceContextRecord(workspace, context, liveTopbarParams().__workspace_preset_fingerprint);
+        const values = selected?.values;
+        if (!values || typeof values !== 'object') return snapshot;
         const targets = Object.entries(values).filter(([, entry]) => (
             entry?.value?.__simpai_workspace_sketch === true
             && typeof entry.value.storage_key === 'string'
@@ -998,7 +1191,8 @@
             } catch (error) {
                 record = null;
             }
-            if (!record || record.signature !== entry.signature) return;
+            if (!record || record.owner !== owner || !workspaceContextsMatch(record.context, context)
+                    || record.signature !== entry.signature) return;
             if (record.payload === null) {
                 restoredValues[key] = { ...entry, value: '' };
                 restoredCount += 1;
@@ -1018,7 +1212,15 @@
             ...snapshot,
             workspaces: {
                 ...snapshot.workspaces,
-                [owner]: { ...workspace, values: restoredValues },
+                [owner]: {
+                    ...workspace,
+                    context: normalizedWorkspaceContext(context),
+                    values: restoredValues,
+                    presets: {
+                        ...normalizedWorkspaceContexts(workspace, Date.now()),
+                        [workspaceContextKey(context)]: { ...selected, values: restoredValues },
+                    },
+                },
             },
         };
     }
@@ -1047,7 +1249,7 @@
         const source = value && typeof value === 'object' ? value : {};
         return {
             preset: normalizedPresetName(source.preset || source.__preset || ''),
-            scene_theme: String(source.scene_theme || source.__scene_theme || '').trim(),
+            scene_theme: source.__is_scene_frontend === false ? '' : String(source.__scene_theme || source.scene_theme || '').trim(),
         };
     }
 
@@ -1067,11 +1269,8 @@
         } catch (error) {}
         const completedPreset = window.__simpleai_preset_nav_completed?.preset || '';
         const preset = String(params.__preset || params.preset || lastPreset || completedPreset || domPresetName() || '').trim();
-        const sceneTheme = String(
-            controlValueById('scene_theme')
-            || params.__scene_theme
-            || params.scene_theme
-            || ''
+        const sceneTheme = params.__is_scene_frontend === false ? '' : String(
+            controlValueById('scene_theme') || params.__scene_theme || params.scene_theme || '',
         ).trim();
         return {
             preset,
@@ -1135,15 +1334,14 @@
     }
 
     function captureWritesBlocked() {
-        if (captureSuspended || preserveUiSnapshotUntilUnload) return true;
+        if (presetTransition || captureSuspended || preserveUiSnapshotUntilUnload) return true;
         return !restoreCompleted && !!pendingManualReconnectRequest();
     }
 
     function storedWorkspaceValueCount(owner, context) {
         const snapshot = workspaceSnapshot(owner);
         const workspace = snapshot?.workspaces?.[owner];
-        if (context && !workspaceContextsMatch(workspace?.context, context)) return 0;
-        const values = workspace?.values;
+        const values = context ? workspaceContextRecord(workspace, context)?.values : workspace?.values;
         return values && typeof values === 'object' ? Object.keys(values).length : 0;
     }
 
@@ -1245,19 +1443,27 @@
             ? snapshot
             : emptyRestoreSnapshot();
         const workspace = source.workspaces?.[owner];
-        const storedContext = normalizedWorkspaceContext(workspace?.context);
+        const fingerprint = liveTopbarParams().__workspace_preset_fingerprint || '';
+        const selected = workspaceContextRecord(workspace, context, fingerprint);
         let values = {};
         let sourceType = 'empty';
-        if (workspaceContextsMatch(storedContext, context)) {
-            values = workspace?.values && typeof workspace.values === 'object' && !Array.isArray(workspace.values)
-                ? workspace.values
+        if (selected) {
+            values = selected.values && typeof selected.values === 'object' && !Array.isArray(selected.values)
+                ? selected.values
                 : {};
             sourceType = 'context';
-        } else if (!storedContext.preset) {
+        } else if (request && !workspace?.presets && !normalizedWorkspaceContext(workspace?.context).preset) {
             values = legacyWorkspaceValuesForRequest(workspace, request);
             sourceType = Object.keys(values).length ? 'legacy_recent' : 'legacy_skipped';
         } else {
             sourceType = 'context_mismatch';
+        }
+        if (!request) {
+            const live = rootNode();
+            values = Object.fromEntries(Object.entries(values).filter(([key]) => {
+                const field = live.querySelector?.(`.simpai-workspace-key-${key}`);
+                return !field || presetFieldEnabled(field, liveTopbarParams());
+            }));
         }
         const validated = validatedWorkspaceValues(values);
         return {
@@ -1267,7 +1473,9 @@
                     [owner]: {
                         context: normalizedWorkspaceContext(context),
                         values: validated.values,
-                        updated_at: Number(workspace?.updated_at || source.updated_at || Date.now()),
+                        fingerprint: selected?.fingerprint || '',
+                        models: selected?.models || null,
+                        updated_at: Number(selected?.updated_at || workspace?.updated_at || source.updated_at || Date.now()),
                     },
                 },
                 updated_at: Number(source.updated_at || Date.now()),
@@ -1297,7 +1505,9 @@
         restoreStartedAt = 0;
         const uiSnapshot = readUiSnapshot(owner);
         const storedUiContext = normalizedWorkspaceContext(uiSnapshot?.context);
-        const context = liveContext.preset ? liveContext : storedUiContext;
+        const context = presetTransition && storedUiContext.preset
+            ? storedUiContext
+            : (liveContext.preset ? liveContext : storedUiContext);
         const dataSnapshot = workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
         const requestedAt = Date.now();
         const request = {
@@ -1355,6 +1565,8 @@
             params.scene_theme = sceneTheme;
             params.__scene_theme = sceneTheme;
             params.__scene_theme_preset = preset;
+            const selected = workspaceContextRecord(request.snapshot?.workspaces?.[request.owner], context);
+            params.__workspace_reconnect_fingerprint = selected?.fingerprint || '';
         }
         params.__workspace_reconnect_pending = true;
         params.__workspace_reconnect_owner = request.owner;
@@ -1695,6 +1907,11 @@
             if (request.source !== 'browser_history') clearManualReconnectRequest(request);
             const uiReady = await waitForStudioUiReady(request);
             if (!restoreRequestIsActive(request)) return ignoreLateRestoreRequest(request, fallbackOwner, 'ui_ready');
+            if (liveTopbarParams().user_did && request.owner !== ownerKey()) {
+                abortRestoreAfterFailure('workspace_owner_changed');
+                finishRestoreProgress(false, 'Workspace restore failed');
+                return [emptyRestoreSnapshot(), ownerKey()];
+            }
             const presetReady = await ensureReconnectPreset(request);
             if (!restoreRequestIsActive(request)) return ignoreLateRestoreRequest(request, fallbackOwner, 'preset_ready');
             if (!presetReady) {
@@ -1715,6 +1932,9 @@
             const stored = workspaceSnapshot(request.owner);
             const fallback = fallbackState && typeof fallbackState === 'object' ? fallbackState : null;
             const candidate = requestSnapshot || stored || fallback || emptyRestoreSnapshot();
+            const saved = workspaceContextRecord(candidate?.workspaces?.[request.owner], request.context);
+            request.canRestoreModels = !saved?.fingerprint || !liveTopbarParams().__workspace_preset_fingerprint
+                || saved.fingerprint === liveTopbarParams().__workspace_preset_fingerprint;
             const hydratedCandidate = await awaitRestoreTask(
                 hydrateSketchSnapshot(candidate, request.owner, request.context),
                 RESTORE_SKETCH_READ_TIMEOUT_MS,
@@ -1798,11 +2018,11 @@
             const number = Number(rawValue);
             return Number.isFinite(number) ? number : rawValue;
         }
-        if (kind === 'image') {
+        if (['image', 'video', 'audio'].includes(kind)) {
             // Reconnect can start before the image change callback has saved.
             // Read a completed Gradio preview, leaving pending uploads alone.
-            const image = field.querySelector?.('.image-frame img[src]');
-            const src = image?.currentSrc || image?.getAttribute?.('src');
+            const media = field.querySelector?.(kind === 'image' ? '.image-frame img[src]' : `${kind}[src], ${kind} source[src]`);
+            const src = media?.currentSrc || media?.getAttribute?.('src');
             if (!src) return undefined;
             try {
                 const url = new URL(src, window.location.href);
@@ -1871,7 +2091,10 @@
         const key = workspaceKey(field);
         const signature = workspaceSignature(field);
         if (!field || !key || !signature) return false;
+        if (settings.presetOnly && !field.classList?.contains('simpai-preset-workspace-field')) return false;
+        if (settings.presetOnly && (!presetFieldEnabled(field, liveTopbarParams()) || field.id === 'scene_theme')) return false;
         if (workspaceKind(field) === 'sketch') {
+            if (!settings.entries && !settings.force) return false;
             const input = field.querySelector?.('textarea, input[type="text"]');
             saveSketchValue(key, signature, field.id || '', input?.value ?? '', null, settings);
             return true;
@@ -1882,13 +2105,26 @@
         return true;
     }
 
+    function presetFieldEnabled(field, params) {
+        const id = field?.id || '';
+        const slot = id === 'scene_canvas' ? 'scene_canvas_image' : id;
+        if (id.startsWith('scene_') && params.__is_scene_frontend === false) return false;
+        return !params.__scene_disvisible?.includes?.(slot) && !params.__engine_disvisible?.includes?.(slot);
+    }
+
     function captureAllWorkspaceFields(options) {
         const settings = options && typeof options === 'object' ? options : {};
         if (!settings.force && captureWritesBlocked()) return 0;
         const root = rootNode();
+        const entries = {};
+        const scopedSettings = { ...settings, entries };
         let captured = 0;
         for (const field of Array.from(root.querySelectorAll?.('.simpai-workspace-field') || [])) {
-            if (captureWorkspaceField(field, settings)) captured += 1;
+            if (captureWorkspaceField(field, scopedSettings)) captured += 1;
+        }
+        const models = window.simpleaiReadVisibleModelsJsPanelState?.();
+        if (captured || models) {
+            updateWorkspaceContext(settings.owner || ownerKey(), { ...scopedSettings, models }, entries);
         }
         return captured;
     }
@@ -1989,12 +2225,14 @@
         const snapshot = readUiSnapshot(owner);
         if (!snapshot || !workspaceContextsMatch(snapshot.context, request?.context)) return false;
         const custom = snapshot.custom && typeof snapshot.custom === 'object' ? snapshot.custom : {};
+        const models = request.canRestoreModels === false ? null
+            : request.restore_snapshot?.workspaces?.[owner]?.models || custom.models;
         let restoredModels = false;
         let restoredCanvas = false;
 
-        if (custom.models && typeof window.simpleaiRestoreModelsJsPanelWorkspaceState === 'function') {
+        if (models && typeof window.simpleaiRestoreModelsJsPanelWorkspaceState === 'function') {
             try {
-                restoredModels = !!(await window.simpleaiRestoreModelsJsPanelWorkspaceState(custom.models));
+                restoredModels = !!(await window.simpleaiRestoreModelsJsPanelWorkspaceState(models));
             } catch (error) {}
         }
 
@@ -2311,12 +2549,104 @@
         return true;
     }
 
+    function presetRestoreBridgeButton() {
+        const root = rootNode();
+        const host = root.querySelector?.('#workspace_preset_restore_button')
+            || document.getElementById?.('workspace_preset_restore_button');
+        return host?.matches?.('button') ? host : host?.querySelector?.('button') || null;
+    }
+
+    async function preparePresetSwitchRestore() {
+        const request = presetTransition?.restore;
+        if (!request) return [emptyRestoreSnapshot(), '', ''];
+        const { owner, context, id } = request;
+        const candidate = workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
+        const hydrated = await awaitRestoreTask(
+            hydrateSketchSnapshot(candidate, owner, context),
+            RESTORE_SKETCH_READ_TIMEOUT_MS, candidate, 'workspace.preset_sketch_read_timeout',
+        );
+        if (presetTransition?.restore !== request || ownerKey() !== owner
+                || !workspaceContextsMatch(context, liveTopbarParams())) return [emptyRestoreSnapshot(), '', id];
+        const materialized = materializeWorkspaceSnapshot(hydrated, owner, context, null);
+        request.restore_snapshot = materialized.snapshot;
+        markRestoredSceneParameterEdit(request);
+        markPerformance('workspace.preset_switch_restore_ready', {
+            owner,
+            preset: context.preset,
+            scene_theme: context.scene_theme,
+            value_count: materialized.valueCount,
+            rejected_values: materialized.rejectedCount,
+        }, true);
+        return [materialized.snapshot, owner, id];
+    }
+
+    function finishPresetSwitchRestore(id, success) {
+        const request = presetTransition?.restore;
+        if (!request || request.id !== id) return;
+        window.clearTimeout(request.timer);
+        markPerformance(success
+            ? 'workspace.preset_switch_restore_finished'
+            : 'workspace.preset_switch_restore_failed', {}, true);
+        request.resolve(!!success);
+    }
+
+    async function completePresetTransition(params) {
+        const transition = presetTransition;
+        if (!transition) return false;
+        const { owner, preset, theme, reset } = transition;
+        const context = normalizedWorkspaceContext(params);
+        let restoredSceneSize = false;
+        const belongsToTransition = () => ownerKey() === owner && preset === context.preset
+            && (theme === null || theme === context.scene_theme) && workspaceContextsMatch(context, liveTopbarParams());
+        try {
+            if (!belongsToTransition()) return false;
+            if (reset) {
+                clearPresetWorkspaces(owner, preset);
+                return true;
+            }
+            if (theme === null && !params.__preset_switched) return false;
+            const fingerprint = params.__workspace_preset_fingerprint || '';
+            const workspace = workspaceSnapshot(owner)?.workspaces?.[owner];
+            const selected = workspaceContextRecord(workspace, context, fingerprint);
+            if (!selected) return false;
+            const button = presetRestoreBridgeButton();
+            if (!button) return false;
+            const id = String(++presetRestoreSequence);
+            const restored = await new Promise((resolve) => {
+                transition.restore = { owner, context, id, resolve };
+                transition.restore.timer = window.setTimeout(() => finishPresetSwitchRestore(id, false), RESTORE_READY_TIMEOUT_MS);
+                try { button.click(); } catch (error) { finishPresetSwitchRestore(id, false); }
+            });
+            if (!restored || presetTransition !== transition || !belongsToTransition()) return false;
+            const snapshot = transition.restore.restore_snapshot;
+            restoredSceneSize = ['scene_aspect_ratio', 'overwrite_width', 'overwrite_height'].every(
+                (id) => workspaceEntryForElemId(snapshot, owner, id),
+            );
+            updateWorkspaceContext(owner, { context, fingerprint }, {});
+            return true;
+        } finally {
+            if (presetTransition === transition) {
+                presetTransition = null;
+                if (belongsToTransition()) {
+                    captureNow({ context });
+                    window.syncResolutionControlWidgets?.({ force: true, restoreWorkspaceSize: restoredSceneSize });
+                }
+            }
+        }
+    }
+
+    function cancelPresetTransition() {
+        const request = presetTransition?.restore;
+        if (request) finishPresetSwitchRestore(request.id, false);
+        presetTransition = null;
+    }
+
     function prepareForReload(options) {
         const settings = options && typeof options === 'object' ? options : {};
         const owner = String(settings.owner || ownerKey());
         const context = normalizedWorkspaceContext(settings.context || currentWorkspaceContext());
         const captureOptions = { ...settings, owner, context };
-        if (!settings.force && captureWritesBlocked()) {
+        if (presetTransition || (!settings.force && captureWritesBlocked())) {
             markPerformance('workspace.pagehide_capture', {
                 owner,
                 preset: context.preset,
@@ -2374,20 +2704,41 @@
         automaticRestoreRequest,
         prepareInitialSystemParams,
         prepareRestoreRequest,
-        isApplyingValues: () => restoreRequested && !restoreCompleted && !!restoreRequest?.restore_snapshot,
+        isApplyingValues: () => !!presetTransition?.restore?.restore_snapshot
+            || (restoreRequested && !restoreCompleted && !!restoreRequest?.restore_snapshot),
         finishRestoreAsync,
         finishRestore,
         restoreUiState,
         prepareForPageHide,
+        savePresetModels(models) {
+            if (captureWritesBlocked() || !models || typeof models !== 'object') return;
+            const { pe_applied_prompt, ...settings } = models;
+            updateWorkspaceContext(ownerKey(), { models: settings }, {});
+        },
+        beginPresetTransition,
+        beginThemeTransition,
+        restoreInitialPresetDraft,
+        navigationHint,
+        completePresetTransition,
+        cancelPresetTransition,
+        preparePresetSwitchRestore,
+        finishPresetSwitchRestore,
+        isPresetTransitionActive: () => !!presetTransition,
+        isReconnectActive: () => captureSuspended,
     };
 
     captureSuspended = !!pendingManualReconnectRequest();
 
     document.addEventListener('input', (event) => {
+        if (event.target?.closest?.('#scene_theme')) {
+            beginThemeTransition(event.target.value);
+            return;
+        }
         captureWorkspaceField(event.target);
         scheduleCapture(180);
     }, true);
     document.addEventListener('change', (event) => {
+        if (event.target?.closest?.('#scene_theme')) return;
         captureWorkspaceField(event.target);
         scheduleCapture(100);
     }, true);
@@ -2405,7 +2756,7 @@
     window.addEventListener('pageshow', (event) => {
         if (event?.persisted) window.__simpai_page_was_restored = true;
     });
-
+    window.addEventListener('simpai:workspace-restored', () => window.dispatchQueuedSimpleAIPresetNavigation?.());
     if (typeof window.onUiLoaded === 'function') {
         window.onUiLoaded(scheduleUiRestore);
     } else if (document.readyState === 'loading') {

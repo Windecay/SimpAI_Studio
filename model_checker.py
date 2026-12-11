@@ -4448,6 +4448,23 @@ packages = {'base_package': {'id': 1,
      'info_links': ['https://modelscope.cn/models/baidu/Unlimited-SVG', 'https://huggingface.co/jtydhr88/Unlimited-SVG-ComfyUI'],
      'preset_sample': [],
  },
+ 'ideogram46_package': {
+     'id': 62,
+     'name': '[62]Ideogram 4.6 图像预置包',
+     'note': 'Ideogram 4.6 文生图与多图编辑共用。下载前请确认来源方的模型许可与使用条件。',
+     'files': [
+         'diffusion_models,ideogram_4.6_int8_convrot.safetensors,9588217306,065b12b2ccd96cf7a79a89d8bb8bd932e7fd756b24ed249c980d1a712042d5af,https://modelscope.cn/models/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/master/diffusion_models/ideogram_4.6_int8_convrot.safetensors,https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/main/diffusion_models/ideogram_4.6_int8_convrot.safetensors',
+         'text_encoders,qwen3vl_8b_int8_convrot.safetensors,9350798360,8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f,https://modelscope.cn/models/Comfy-Org/Qwen-Image-2.1/resolve/master/text_encoders/qwen3vl_8b_int8_convrot.safetensors,https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3vl_8b_int8_convrot.safetensors',
+         'loras,qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors,840052936,6619532aa6cd3ee869a5efeb7f808b35fbdf48c0e96e52bcba24fdcedf2670c0,https://modelscope.cn/models/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/master/loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors,https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/main/loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors',
+         'vae,flux2-vae.safetensors,336211292,868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3,https://modelscope.cn/models/Comfy-Org/flux2-klein-4B/resolve/master/split_files/vae/flux2-vae.safetensors,https://huggingface.co/Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors',
+     ],
+     'info_links': [
+         'https://modelscope.cn/models/ideogram-ai/Ideogram-4.6-dev-Comfy',
+         'https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy',
+         'https://github.com/ideogram-oss/ideogram4.6/blob/8d4685de27e2ba222dee8c757842c923f4cbb67d/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL',
+     ],
+     'preset_sample': [],
+ },
 }
 MANUAL_DOWNLOAD_MAP = {
 }

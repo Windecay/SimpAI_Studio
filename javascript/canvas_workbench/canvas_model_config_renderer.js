@@ -20,12 +20,20 @@
             return `<button type="button" class="sai-model-config-browser-btn" ${attr}="${escapeHtml(value)}" title="${escapeHtml(buttonTitle)}" aria-label="${escapeHtml(buttonTitle)}"><i class="fa-solid fa-magnifying-glass"></i></button>`;
         }
 
-        function renderModelConfigField(label, key, choices, value, preview = true, extraClass = '') {
+        function renderModelConfigField(label, key, choices, value, preview = true, extraClass = '', fixedPe = false) {
             const attrs = preview ? ` data-hover-preview-kind="model" data-model-preview-param="${escapeHtml(key)}"` : '';
             const className = `sai-node-field${extraClass ? ` ${extraClass}` : ''}`;
             const browser = key === 'pe_model' ? '' : renderModelBrowserButton('data-model-browser-param', key);
-            const field = `<label class="${className}"><span>${escapeHtml(label)}</span><div class="sai-model-config-select-row"><select data-config-param="${escapeHtml(key)}"${attrs}${modelSelectTitleAttr(value)}>${optionHtml(choices, value)}</select>${browser}</div></label>`;
-            if (key !== 'pe_model') return field;
+            const options = fixedPe
+                ? choices.map(choice => {
+                    const key = choice === 'None' ? 'Disabled' : 'Enabled';
+                    const text = call('localizeCanvasLabel', key, key);
+                    return `<option value="${escapeHtml(choice)}"${choice === value ? ' selected' : ''}>${escapeHtml(text)}</option>`;
+                }).join('')
+                : optionHtml(choices, value);
+            const title = fixedPe ? '' : modelSelectTitleAttr(value);
+            const field = `<label class="${className}"><span>${escapeHtml(label)}</span><div class="sai-model-config-select-row"><select data-config-param="${escapeHtml(key)}"${attrs}${title}>${options}</select>${browser}</div></label>`;
+            if (key !== 'pe_model' || fixedPe) return field;
             const helpLabel = translate('PE model guide', 'PE 模型指引');
             return `<div class="sai-help-canvas-model-field">${field}<span class="sai-help-inline"><button type="button" class="sai-help-button" data-studio-help="pe" data-studio-help-source="canvas" title="${escapeHtml(helpLabel)}" aria-label="${escapeHtml(helpLabel)}" aria-haspopup="dialog"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></button></span></div>`;
         }
@@ -33,6 +41,10 @@
         function renderModelsConfigNodeHtml(node) {
             const values = node.config?.values || {};
             const choices = call('getModelChoices', {}, node);
+            const fixedPe = choices.pe_fixed_label;
+            const peLabel = fixedPe
+                ? call('localizeCanvasLabel', fixedPe, fixedPe)
+                : translate('PE Model', 'PE 模型');
             const loras = call('normalizeInitialConfigLoras', [], node.config?.defaults || {}, values);
             const useModelFilter = call('modelConfigUsesFilter', false, node);
             const nodeBadges = call('renderNodeStateBadges', '', node);
@@ -51,7 +63,7 @@
   ${renderModelConfigField(translate('Base Model', '基础模型'), 'base_model', choices.base_model, values.base_model, true, 'sai-collapsed-keep')}
   ${renderModelConfigField(translate('Refiner', '精修模型'), 'refiner_model', choices.refiner_model, values.refiner_model)}
   ${renderModelConfigField('CLIP', 'clip_model', choices.clip_model, values.clip_model, false)}
-  ${choices.pe_enabled ? renderModelConfigField(translate('PE Model', 'PE 模型'), 'pe_model', choices.pe_model, values.pe_model || 'None', false) : ''}
+  ${choices.pe_enabled ? renderModelConfigField(peLabel, 'pe_model', choices.pe_model || [], values.pe_model || 'None', false, '', !!fixedPe) : ''}
   ${renderModelConfigField('VAE', 'vae', choices.vae, values.vae, false)}
   ${renderModelConfigField(translate('Upscale Model', '放大模型'), 'upscale_model', choices.upscale_model, values.upscale_model || 'default')}
   <div class="sai-lora-config-list">

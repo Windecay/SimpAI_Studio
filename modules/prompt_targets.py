@@ -4,6 +4,8 @@ import re
 
 def prompt_target_key(backend_engine, task_method, target_text):
     haystack = f"{backend_engine} {task_method} {target_text}".lower()
+    if re.search(r"\bideogram[ ._-]?4[._-]?6", haystack):
+        return "ideogram46"
     if re.search(r"p[ ._-]?h3[ ._-]?image", haystack):
         return "ph3_image"
     if re.search(r"minimax[ ._-]*music|music3_song", haystack):
@@ -40,6 +42,8 @@ def prompt_target_key(backend_engine, task_method, target_text):
 
 
 def prompt_skill_docs_for_target(key):
+    if key == "ideogram46":
+        return {"default": {"en": ["ideogram46_prompting_en.md"], "cn": ["ideogram46_prompting_cn.md"]}}
     if key == "moss_reference":
         return {"default": {"en": ["moss_reference_prompting_en.md"], "cn": ["moss_reference_prompting_cn.md"]}}
     if key == "moss_edit":

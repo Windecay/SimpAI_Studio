@@ -72,6 +72,25 @@ SimpAI UI guide skill:
   Prompt Assistant mode in Describe Image chat or the Prompt Helper Starter
   canvas.
 
+## Ideogram 4.6
+
+- `Ideogram4.6` uses the regular text-to-image controls and starts with an
+  empty prompt and a 1440 × 1440 canvas. Describe the layout and quote visible
+  wording exactly as it should appear. Magic Prompt is under Models.
+- `Ideogram4.6 Edit` uses the main image first, then up to three non-empty
+  reference slots in order. Describe what to change and what to preserve.
+  The default output follows the main image dimensions. Snapback restores
+  unchanged regions at the original size, and defaults to on in Local Edit
+  and off in Global Edit. A custom output size bypasses Snapback.
+- Both presets accept natural language and task-specific JSON captions. Magic
+  Prompt is local and enabled by default. It skips a user-supplied structured
+  caption. Turning it off or receiving an invalid expansion uses the supplied
+  text. The expansion and image sampling have separate seeds.
+- The presets share one INT8 model package with the Qwen3-VL encoder, Flux2
+  VAE and Magic Prompt adapter. Use live model status for availability.
+  Follow the publisher's access and license terms. Hugging Face requires
+  account approval for the gated weights.
+
 ## Prompt Language / Model Routing
 
 - Krea2-Turbo uses a multilingual Qwen3-VL 4B text encoder and accepts fluent

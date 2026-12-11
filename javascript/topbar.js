@@ -2961,17 +2961,42 @@ let presetNavigationRequestButtonId = "";
 let presetNavigationQueuedButtonId = "";
 
 function guardSimpleAIPresetNavigationClick(event) {
-    const button = event.target?.closest?.("#topbar_row button.bar_button");
-    if (!button || button.disabled || !/^bar\d+$/.test(button.id)) return;
+    const button = event.target?.closest?.("#topbar_row button.bar_button, button#workspace_reset_defaults, #workspace_reset_defaults button");
+    if (!button || button.disabled) return;
+    const reset = !!button.closest("#workspace_reset_defaults");
+    const recovery = window.SimpAIWorkspaceRecovery;
     window.__simpleaiPresetNavigationManaged = true;
+    if (reset && (!window.__simpleai_main_load_complete || presetNavigationRequestButtonId
+            || recovery?.isPresetTransitionActive?.() || recovery?.isReconnectActive?.()
+            || window.simpleaiTopbarSystemParams?.__is_generating)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+    }
     if (!window.__simpleai_main_load_complete) {
         event.preventDefault();
         event.stopImmediatePropagation();
         presetNavigationQueuedButtonId = button.id;
         return;
     }
-    if (!presetNavigationRequestButtonId) {
-        presetNavigationRequestButtonId = button.id;
+    if (!presetNavigationRequestButtonId && !recovery?.isPresetTransitionActive?.()) {
+        const nextPreset = reset ? topbarLastPreset : getPresetNameForBarButton(button);
+        const resetMessage = "Restore defaults and clear the input media and drafts for all themes in this preset?";
+        if (reset && !window.confirm(window.SimpAII18n?.localize?.(resetMessage, resetMessage, window.simpleaiTopbarSystemParams) || resetMessage)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+        }
+        if (recovery?.beginPresetTransition?.(nextPreset, reset) === false) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+        }
+        presetNavigationRequestButtonId = reset ? "workspace_reset_defaults" : button.id;
+        if (reset) {
+            scenePresetDefaultSyncToken += 1;
+            scenePresetDefaultUserState = null;
+        }
         return;
     }
     // Gradio's always_last only guards one dependency, and replays its original
@@ -2979,7 +3004,14 @@ function guardSimpleAIPresetNavigationClick(event) {
     event.preventDefault();
     event.stopImmediatePropagation();
     presetNavigationQueuedButtonId = button.id === presetNavigationRequestButtonId ? "" : button.id;
-    applyOptimisticBarHighlight(button);
+}
+
+function guardWorkspacePresetTransition(event) {
+    const recovery = window.SimpAIWorkspaceRecovery;
+    if (!recovery?.isPresetTransitionActive?.()) return;
+    if (!event.target?.closest?.("#generate_button, #load_parameter_button, #scene_theme, #parameter_profile_select")) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
 }
 
 function finishSimpleAIPresetNavigationRequest() {
@@ -2988,7 +3020,8 @@ function finishSimpleAIPresetNavigationRequest() {
 }
 
 function dispatchQueuedSimpleAIPresetNavigation() {
-    if (!window.__simpleai_main_load_complete || presetNavigationRequestButtonId) return;
+    if (!window.__simpleai_main_load_complete || presetNavigationRequestButtonId
+            || window.SimpAIWorkspaceRecovery?.isPresetTransitionActive?.()) return;
     const nextButtonId = presetNavigationQueuedButtonId;
     presetNavigationQueuedButtonId = "";
     const button = nextButtonId ? document.getElementById(nextButtonId) : null;
@@ -3028,6 +3061,11 @@ async function completeSimpleAIPresetNavigation(params) {
         // Gradio can finish applying component props on the next frame. Restore
         // the current control and row visibility before declaring navigation done.
         reconcileSceneVisibilityForPreset(params);
+        await window.SimpAIWorkspaceRecovery?.completePresetTransition?.(params);
+        if (navigationToken !== presetNavNetworkToken || isStaleSystemParamsForPreset(params)
+                || isStaleSystemParamsForSceneTheme(params)) {
+            return [];
+        }
         const preset = String(params.__preset || params.preset || "").trim();
         const seq = (Number(window.__simpleai_preset_nav_completion_seq) || 0) + 1;
         const detail = { preset, seq, completed_at: Date.now() };
@@ -3043,6 +3081,7 @@ async function completeSimpleAIPresetNavigation(params) {
         failSimpleAIPresetNavigation(false);
         console.error("[UI-TRACE] preset_nav_complete_failed", error);
     } finally {
+        window.SimpAIWorkspaceRecovery?.cancelPresetTransition?.();
         finishSimpleAIPresetNavigationRequest();
     }
     return [];
@@ -3060,7 +3099,24 @@ function failSimpleAIPresetNavigation(finishRequest = true) {
     const host = document.getElementById("preset_nav_progress");
     if (host) host.style.opacity = "0";
     window.SimpAIStudioPerformance?.mark?.("preset.navigation_failed", {});
+    window.SimpAIWorkspaceRecovery?.cancelPresetTransition?.();
     if (finishRequest) finishSimpleAIPresetNavigationRequest();
+}
+
+async function completeSimpleAIWorkspaceThemeNavigation(params) {
+    try {
+        if (!params?.__scene_theme_event_rejected) {
+            await window.SimpAIWorkspaceRecovery?.completePresetTransition?.(params);
+        }
+    } finally {
+        window.SimpAIWorkspaceRecovery?.cancelPresetTransition?.();
+        dispatchQueuedSimpleAIPresetNavigation();
+    }
+}
+
+function failSimpleAIWorkspaceThemeNavigation() {
+    window.SimpAIWorkspaceRecovery?.cancelPresetTransition?.();
+    dispatchQueuedSimpleAIPresetNavigation();
 }
 
 async function completeSimpleAIStudioLoad(params, aspect) {
@@ -3076,6 +3132,7 @@ async function completeSimpleAIStudioLoad(params, aspect) {
     if (typeof bindPluginBtn === "function") bindPluginBtn();
     window.SimpAIWelcomeMedia?.sync();
     await waitForSimpleAIUiPaint();
+    await window.SimpAIWorkspaceRecovery?.restoreInitialPresetDraft?.(params);
     window.__simpleai_main_load_complete = true;
     window.dispatchEvent(new CustomEvent("simpai:studio-load-completed"));
     window.SimpAIStudioPerformance?.mark?.("studio.load_ready", { preset: String(params?.__preset || "") });
@@ -7162,7 +7219,7 @@ function refresh_topbar_status_js_for_preset_nav(system_params, options = {}) {
         scheduleCurrentSceneThemeDefaultRecovery("preset_nav.stale_theme");
         return;
     }
-    if (presetSwitched) {
+    if (presetSwitched && !system_params.__workspace_reset_defaults) {
         scheduleCloseSimpleAIOpenGalleriesForPresetSwitch("preset_nav_status");
     }
 
@@ -15331,6 +15388,8 @@ document.addEventListener("DOMContentLoaded", function() {
         app.addEventListener("keydown", cachedStoreKeyboardHandler, true);
         // Single-channel binding only; avoid duplicate optimistic applies.
         app.addEventListener("click", guardSimpleAIPresetNavigationClick, true);
+        app.addEventListener("click", guardWorkspacePresetTransition, true);
+        app.addEventListener("keydown", guardWorkspacePresetTransition, true);
         app.addEventListener("click", optimisticHandler, false);
     };
     tryBindTopbarOptimistic();

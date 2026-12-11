@@ -2017,6 +2017,70 @@ html.simpai-scene-parameter-normalized #general_setting_tabs button[data-tab-id=
   color: #fff5f5 !important;
 }
 
+#workspace_preset_tools {
+  --preset-reset-width: 128px;
+  --preset-header-height: 44px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--preset-reset-width);
+  align-items: start;
+  gap: 0;
+  min-width: 0;
+}
+
+/* The introduction body spans both columns. The reset action shares its header. */
+#workspace_preset_tools > #preset_instruction_accordion {
+  grid-area: 1 / 1 / 2 / -1;
+  min-width: 0;
+  min-height: var(--preset-header-height);
+}
+
+#workspace_preset_tools > #preset_instruction_accordion > button.label-wrap {
+  max-width: calc(100% - var(--preset-reset-width));
+}
+
+#workspace_reset_defaults {
+  grid-area: 1 / 2;
+  position: relative;
+  display: flex;
+  flex-flow: row nowrap;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  height: var(--preset-header-height);
+  padding: 0 6px;
+  column-gap: 6px;
+  border: 1px solid transparent;
+  border-radius: 0 var(--block-radius) var(--block-radius) 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--body-text-color-subdued);
+  white-space: nowrap;
+}
+
+#workspace_reset_defaults::before {
+  content: "\f2ea" / "";
+  font: 900 12px "Font Awesome 6 Free";
+}
+
+#workspace_reset_defaults::after {
+  content: "";
+  position: absolute;
+  inset-block: 10px;
+  inset-inline-start: 0;
+  border-inline-start: 1px solid var(--border-color-primary);
+}
+
+#workspace_reset_defaults:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--background-fill-secondary);
+  color: var(--body-text-color);
+}
+
+#workspace_reset_defaults:focus-visible {
+  outline: 2px solid var(--button-primary-background-fill);
+  outline-offset: -3px;
+}
+
 #aspect_ratios_selection,
 #random_aspect_ratio_checkbox,
 #use_resolution_override_checkbox,

@@ -30,7 +30,10 @@ def pe_result_from_history(history, model):
                     and isinstance(record.get("prompt"), str)
                     and isinstance(record.get("status"), str)
                     and record.get("status") in PE_STATUSES):
-                return {key: record[key] for key in ("model", "prompt", "status")}
+                result = {key: record[key] for key in ("model", "prompt", "status")}
+                if type(record.get("seed")) is int:
+                    result["seed"] = record["seed"]
+                return result
     return None
 
 
@@ -40,6 +43,7 @@ def capture_pe_result(pipeline, prompt_id, model, task, timeout_seconds=2.0):
     task["pe_model"] = model
     task["pe_status"] = "unrecorded"
     task.pop("pe_prompt", None)
+    task.pop("pe_seed", None)
     deadline = time.monotonic() + max(0.0, timeout_seconds)
     if prompt_id:
         while True:
@@ -54,6 +58,8 @@ def capture_pe_result(pipeline, prompt_id, model, task, timeout_seconds=2.0):
                     task["pe_model"] = result["model"]
                     task["pe_status"] = result["status"]
                     task["pe_prompt"] = result["prompt"]
+                    if "seed" in result:
+                        task["pe_seed"] = result["seed"]
                     task["positive"] = [result["prompt"]]
                     logger.info(
                         "PE output: prompt_id=%s model=%s status=%s prompt=%s",
@@ -78,4 +84,6 @@ def pe_metadata_rows(task, model=None):
         rows.append(("PE Status", "pe_status", task["pe_status"]))
     if isinstance(task.get("pe_prompt"), str):
         rows.append(("PE Prompt", "pe_prompt", task["pe_prompt"]))
+    if type(task.get("pe_seed")) is int:
+        rows.append(("PE Seed", "pe_seed", task["pe_seed"]))
     return rows

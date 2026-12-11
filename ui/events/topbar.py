@@ -5,6 +5,7 @@ import time
 
 import gradio as gr
 from enhanced.logger import format_name
+from modules.localization import localized_text
 from ui.layout.identity import identity_control_updates
 from ui.update_helpers import gr_update, skip_update
 
@@ -51,39 +52,61 @@ def _resolve_scene_theme_from_state(sp):
     return resolved
 
 
-def _bind_shared_preset_navigation(buttons, fn, inputs, outputs, *, pass_request=False):
+def _bind_shared_preset_navigation(
+    buttons, fn, inputs, outputs, *, pass_request=False, reset_defaults_button=None, workspace_hint=None,
+):
     """Keep the current session's button values while sharing one event graph."""
     buttons = list(buttons)
     input_count = len(inputs)
+    button_offset = input_count + int(workspace_hint is not None)
     button_indices = {button._id: index for index, button in enumerate(buttons)}
     element_indices = {
         button.elem_id: index for index, button in enumerate(buttons)
         if isinstance(button.elem_id, str) and button.elem_id
     }
+    reset_defaults_elem_id = getattr(reset_defaults_button, "elem_id", None)
+    reset_defaults_component_id = getattr(reset_defaults_button, "_id", None)
 
     def _dispatch_preset_navigation(evt: gr.EventData, request: gr.Request, *values):
+        reset_defaults = reset_defaults_button is not None and (
+            (reset_defaults_elem_id and getattr(evt.target, "elem_id", None) == reset_defaults_elem_id)
+            or (reset_defaults_component_id is not None
+                and getattr(evt.target, "_id", None) == reset_defaults_component_id)
+        )
         index = button_indices.get(getattr(evt.target, "_id", None))
         if index is None:
             # gr.update(value=...) replaces the session's Button instance and
             # allocates a new internal _id. Its DOM elem_id remains stable.
             index = element_indices.get(getattr(evt.target, "elem_id", None))
-        if index is None or len(values) != input_count + len(buttons):
+        if (index is None and not reset_defaults) or len(values) != button_offset + len(buttons):
             raise ValueError("Invalid preset navigation target")
         # EventData.target.value can be the initial server-side label. Read the
         # submitted component value, which includes this user's reordered and
         # private presets, exactly as the former per-button listener did.
-        selected_values = (*values[:input_count], values[input_count + index])
+        selected_values = (*values[:input_count], None if reset_defaults else values[button_offset + index])
+        options = {}
         if pass_request:
-            return fn(*selected_values, request=request)
-        return fn(*selected_values)
+            options["request"] = request
+        if reset_defaults:
+            options["reset_defaults"] = True
+        if workspace_hint is not None:
+            options["workspace_hint"] = values[input_count]
+        return fn(*selected_values, **options)
 
+    nav_js = "(...args)=>{window.__simpleaiPresetNavigationManaged=true; return args;}"
+    if workspace_hint is not None:
+        nav_js = (
+            "(...args)=>{window.__simpleaiPresetNavigationManaged=true;"
+            f"args[{input_count}]=window.SimpAIWorkspaceRecovery?.navigationHint?.() || {{}}; return args;}}"
+        )
     return gr.on(
-        triggers=[button.click for button in buttons],
+        triggers=[button.click for button in buttons]
+        + ([reset_defaults_button.click] if reset_defaults_button is not None else []),
         fn=_dispatch_preset_navigation,
-        inputs=[*inputs, *buttons],
+        inputs=[*inputs, *([workspace_hint] if workspace_hint is not None else []), *buttons],
         outputs=outputs,
         trigger_mode="always_last",
-        js="(...args)=>{window.__simpleaiPresetNavigationManaged=true; return args;}",
+        js=nav_js,
         queue=False,
         show_progress=False,
     )
@@ -284,6 +307,10 @@ def bind_topbar_navigation_events(
     welcome_media_load_inputs=None,
     welcome_media_load_outputs=None,
     navigation_state_recovery_fn=None,
+    reset_defaults_button=None,
+    workspace_hint=None,
+    workspace_media_clear_outputs=None,
+    reset_default_value_outputs=None,
 ) -> None:
     def _debug_nav_trace(event_name, *values):
         if not _simpai_ui_trace_enabled():
@@ -330,6 +357,8 @@ def bind_topbar_navigation_events(
         return result
 
     scene_visibility_output_count = len(scene_control_visibility_outputs or [])
+    workspace_media_clear_outputs = list(workspace_media_clear_outputs or [])
+    reset_default_value_outputs = dict(reset_default_value_outputs or {})
     reset_layout_deferred_value_outputs = list(reset_layout_deferred_value_outputs or [])
     reset_layout_after_identity_outputs = list(reset_layout_after_identity_outputs or [])
     reset_layout_values_output_count = len(reset_layout_values_outputs)
@@ -399,18 +428,38 @@ def bind_topbar_navigation_events(
         value = _value_from_component_update(update)
         return gr_update(value=value) if value is not None else skip_update()
 
-    def _reset_layout_ui_nav(*args, request=None):
+    def _reset_layout_ui_nav(*args, request=None, reset_defaults=False, workspace_hint=None):
         models_tab_active = True
         reset_args = args
         if has_models_tab_active_state and len(args) >= 2:
             models_tab_active = bool(args[-2])
             reset_args = args[:-2] + (args[-1],)
+        hint = workspace_hint if isinstance(workspace_hint, dict) else {}
+        options = {}
+        if reset_defaults:
+            state = reset_args[2] if isinstance(reset_args[2], dict) else {}
+            selected_preset = str(state.get("__preset") or hint.get("preset") or "").strip()
+            if not selected_preset or selected_preset != hint.get("preset") or reset_args[3]:
+                raise gr.Error(localized_text(state, "The current preset is unavailable for reset."))
+            reset_args = (*reset_args[:-1], selected_preset)
         if navigation_state_recovery_fn is not None:
             recovered_state = navigation_state_recovery_fn(reset_args[2], request, reset_args[-1])
             reset_args = (*reset_args[:2], recovered_state, *reset_args[3:])
+        if reset_defaults:
+            reset_args = (*reset_args[:2], dict(reset_args[2]), *reset_args[3:])
+            reset_args[2]["__workspace_reset_defaults"] = True
+            reset_args[2]["__workspace_skip_welcome"] = True
+            options["reset_defaults"] = True
+        else:
+            reset_args[2].pop("__workspace_reset_defaults", None)
+            reset_args[2].pop("__workspace_skip_welcome", None)
+            theme = hint.get("theme")
+            if isinstance(theme, str) and theme and hint.get("preset") == topbar_module._strip_preset_marker(reset_args[-1]):
+                options["workspace_theme"] = (theme, hint.get("fingerprint"), hint.get("user_did"))
         result = topbar_module.reset_layout_ui(
             *reset_args,
             include_scene_outputs=not bool(reset_layout_scene_outputs),
+            **options,
         )
         if result is None:
             result = []
@@ -701,14 +750,29 @@ def bind_topbar_navigation_events(
         else:
             setting_core_tab_updates = [skip_update()] * len(setting_core_tabs)
 
-        return _post_nav_controls_batch(
+        reset_defaults = bool(isinstance(sp, dict) and sp.get("__workspace_reset_defaults"))
+        topbar_params = _update_topbar_js_params_safe(sp)
+        if reset_defaults and isinstance(topbar_params, dict):
+            topbar_params["__workspace_reset_defaults"] = True
+        updates = _post_nav_controls_batch(
             sp,
             current_engine_class_display,
             current_inpaint_mode,
             current_inpaint_engine_state,
             current_outpaint_selections,
             *control_values,
-        ) + [_update_topbar_js_params_safe(sp)] + _reset_scene_frontend_ui_safe(sp) + setting_core_tab_updates
+        ) + [topbar_params] + _reset_scene_frontend_ui_safe(sp) + setting_core_tab_updates
+        clear_media = bool(isinstance(sp, dict) and sp.get("__preset_switched"))
+        if reset_defaults:
+            sp.pop("__workspace_reset_defaults", None)
+        updates += [_component_value_update(component, value) if clear_media else skip_update()
+                    for component, value in workspace_media_clear_outputs]
+        updates += [_component_value_update(component, value) if reset_defaults else skip_update()
+                    for component, value in reset_default_extra_outputs]
+        return updates
+
+    def _component_value_update(component, value):
+        return value if isinstance(component, gr.State) else gr_update(value=value)
 
     def _nav_visibility_values_and_post_batch(
         sp,
@@ -826,6 +890,17 @@ def bind_topbar_navigation_events(
         *reset_layout_scene_outputs,
         *setting_core_tabs,
     ]
+    existing_post_nav_ids = {id(component) for component in post_nav_outputs}
+    workspace_media_clear_outputs = [
+        (component, clear_value)
+        for component, clear_value in workspace_media_clear_outputs
+        if id(component) not in existing_post_nav_ids
+    ]
+    post_nav_outputs.extend(component for component, _ in workspace_media_clear_outputs)
+    existing_output_ids = {id(component) for component in [*nav_visibility_values_outputs, *post_nav_outputs]}
+    reset_default_extra_outputs = [(component, value) for component, value in reset_default_value_outputs.items()
+                                   if id(component) not in existing_output_ids]
+    post_nav_outputs.extend(component for component, _ in reset_default_extra_outputs)
     merge_post_nav_with_values = not split_deferred_values and not split_after_identity
 
     chain = _bind_shared_preset_navigation(
@@ -836,6 +911,8 @@ def bind_topbar_navigation_events(
         + ([reset_layout_deferred_ui_state] if split_reset_layout_main else [])
         + reset_layout_nav_tail_outputs,
         pass_request=navigation_state_recovery_fn is not None,
+        reset_defaults_button=reset_defaults_button,
+        workspace_hint=workspace_hint,
     )
     navigation_events = [chain]
     if split_reset_layout_main:
@@ -891,8 +968,13 @@ def bind_topbar_navigation_events(
     # second time, and keep frontend-only events at the end: Gradio 6.9 does
     # not dispatch their downstream .then/.success listeners.
     if welcome_media_load_fn is not None and welcome_media_outputs:
+        def _welcome_after_navigation(sp, *values):
+            if isinstance(sp, dict) and sp.pop("__workspace_skip_welcome", False):
+                return [skip_update()] * len(welcome_media_outputs)
+            return welcome_media_load_fn(sp, *values)
+
         chain = chain.success(
-            welcome_media_load_fn,
+            _welcome_after_navigation if reset_defaults_button is not None else welcome_media_load_fn,
             inputs=welcome_media_inputs,
             outputs=welcome_media_outputs,
             queue=False,

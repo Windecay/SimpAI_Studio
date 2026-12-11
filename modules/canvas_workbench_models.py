@@ -234,6 +234,8 @@ def _selected_model_config_status(preset_node):
 
 
 def get_model_catalog_for_preset(payload):
+    from modules import ideogram46
+
     if not isinstance(payload, dict):
         return {"ok": False, "error": "payload is not an object"}
     preset_node = payload.get("preset_node") if isinstance(payload.get("preset_node"), dict) else {}
@@ -293,6 +295,10 @@ def get_model_catalog_for_preset(payload):
         ]
     catalog["base_model"] = base_model
     catalog["lora_folder_scope"] = lora_folder_scope or ""
+    if task_method == ideogram46.TEXT_TO_IMAGE:
+        catalog["pe_filenames"] = ["None", ideogram46.MAGIC_PROMPT_LORA]
+        catalog["pe_fixed_label"] = "Magic Prompt"
+        return {"ok": True, "catalog": catalog}
     inventory = []
     modelsinfo = _modelsinfo_handle()
     path_map = getattr(modelsinfo, "path_map", {}) or {}

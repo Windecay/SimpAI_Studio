@@ -41,6 +41,7 @@
                 ? { overwrite_step: overwriteStepFixedValue }
                 : values;
             const overwriteStepDisabled = overwriteStepReadonly ? ' disabled aria-disabled="true"' : '';
+            const guidanceProps = call('getSceneGenerationConfigPropsForConfigNode', {}, node, 'guidance_scale') || {};
             const samplerProps = call('getSceneGenerationConfigPropsForConfigNode', {}, node, 'sampler_name') || {};
             const schedulerProps = call('getSceneGenerationConfigPropsForConfigNode', {}, node, 'scheduler_name') || {};
             const guidance = call('configNumberValue', 4, values, ['guidance_scale', 'cfg_scale'], 4);
@@ -71,12 +72,12 @@
   <button type="button" data-node-action="delete" title="${escapeHtml(translate('Delete', '删除'))}"><i class="fa-solid fa-xmark"></i></button>
 </div>
 <div class="sai-config-node-body sai-advanced-config-body">
-  <label class="sai-node-field sai-node-range"><span>${escapeHtml(translate('Guidance Scale', '引导强度'))}</span><div class="sai-range-pair"><input data-config-param="guidance_scale" type="range" min="0.01" max="100" step="0.01" value="${escapeHtml(guidance)}"><input data-config-param="guidance_scale" type="number" min="0.01" max="100" step="0.01" value="${escapeHtml(guidance)}"></div></label>
+  ${guidanceProps.visible === false ? '' : `<label class="sai-node-field sai-node-range"><span>${escapeHtml(translate('Guidance Scale', '引导强度'))}</span><div class="sai-range-pair"><input data-config-param="guidance_scale" type="range" min="0.01" max="100" step="0.01" value="${escapeHtml(guidance)}"><input data-config-param="guidance_scale" type="number" min="0.01" max="100" step="0.01" value="${escapeHtml(guidance)}"></div></label>`}
   <label class="sai-node-field sai-node-range sai-collapsed-keep"><span>${escapeHtml(translate('Forced Sampling Steps', '强制采样步数'))}</span><div class="sai-range-pair"><input data-config-param="overwrite_step" type="range" min="${escapeHtml(overwriteStepBounds.min)}" max="${escapeHtml(overwriteStepBounds.max)}" step="${escapeHtml(overwriteStepBounds.step)}" value="${escapeHtml(overwriteStep)}"${overwriteStepDisabled}><input data-config-param="overwrite_step" type="number" min="${escapeHtml(overwriteStepBounds.min)}" max="${escapeHtml(overwriteStepBounds.max)}" step="${escapeHtml(overwriteStepBounds.step)}" value="${escapeHtml(overwriteStep)}"${overwriteStepDisabled}></div></label>
   <div class="sai-inspector-grid2">
     <label class="sai-node-field"><span>${escapeHtml(translate('Sampler', '采样器'))}</span><select data-config-param="sampler_name"${samplerDisabled}>${optionHtml(samplerChoices, sampler)}</select></label>
     ${schedulerProps.visible === false
-        ? `<div class="sai-node-field"><span>${escapeHtml(call('localizeCanvasLabel', schedulerProps.label, schedulerProps.label))}</span></div>`
+        ? (schedulerProps.label ? `<div class="sai-node-field"><span>${escapeHtml(call('localizeCanvasLabel', schedulerProps.label, schedulerProps.label))}</span></div>` : '')
         : `<label class="sai-node-field"><span>${escapeHtml(translate('Scheduler', '调度器'))}</span><select data-config-param="scheduler_name"${schedulerDisabled}>${optionHtml(schedulerChoices, scheduler)}</select></label>`}
   </div>
 </div>

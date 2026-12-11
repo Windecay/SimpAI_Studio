@@ -225,8 +225,8 @@ COMFY_KSAMPLER_NAMES = ['euler', 'euler_cfg_pp', 'euler_ancestral', 'euler_ances
 comfy_scheduler_list = COMFY_SCHEDULER_NAMES = ['normal', 'karras', 'exponential', 'sgm_uniform', 'simple', 'ddim_uniform', 'beta', 'linear_quadratic', 'kl_optimal', 'bong_tangent', 'beta57']
 comfy_sampler_list = COMFY_SAMPLER_NAMES = COMFY_KSAMPLER_NAMES + ["ddim", "uni_pc", "uni_pc_bh2", "legacy_rk", "rk", "rk_beta", "deis_3m_ode", "deis_2m_ode", "deis_3m", "deis_2m", "res_6s_ode", "res_5s_ode", "res_3s_ode", "res_2s_ode", "res_3m_ode", "res_2m_ode", "res_6s", "res_5s", "res_3s", "res_2s", "res_3m", "res_2m"]
 
-aspect_ratios_templates = ['SDXL', 'Common', 'Flux', 'Wan']
-default_aspect_ratio = ['832*1216', '1280*768', '1280*720', '832*1216']
+aspect_ratios_templates = ['SDXL', 'Common', 'Flux', 'Wan', 'Ideogram']
+default_aspect_ratio = ['832*1216', '1280*768', '1280*720', '832*1216', '1440*1440']
 available_aspect_ratios = [
     ['704*1408', '704*1344', '720*1280', '768*1344', '768*1280', '832*1216', '832*1152', '864*1152',
     '896*1152', '896*1088', '960*1088', '960*1024', '1024*1024', '1024*960',
@@ -244,6 +244,7 @@ available_aspect_ratios = [
     ['576*704', '592*688', '608*672', '640*640',  '672*608', '688*592', '704*576',
     '768*896', '784*880', '800*864', '832*832','864*800', '880*784', '896*768',
     '960*1088', '976*1072', '992*1056', '1024*1024', '1056*992', '1072*976', '1088*960'],
+    ['1440*1440', '1792*1152', '1152*1792', '1024*1024', '2048*2048'],
 ]
 
 def add_ratio(x):

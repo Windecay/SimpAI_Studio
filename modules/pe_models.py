@@ -1,6 +1,8 @@
 import os
 import re
 
+from modules import ideogram46
+
 
 PE_CATALOGS = ("clip", "text_encoders", "LLM")
 
@@ -65,7 +67,7 @@ def prompt_expander_template(task):
 def pe_supported_task(task_method):
     method = str(task_method or "").lower()
     return (
-        "qwen_image21" in method or "flux3" in method
+        "qwen_image21" in method or "flux3" in method or method == ideogram46.TEXT_TO_IMAGE
         or method in {"moss_image_sft_aio_cn", "p_h3_image_cn", "scene_p_h3_image_cn",
                       "minimax_h3_r2i_image_cn", "scene_minimax_h3_r2i_image_cn"}
     )

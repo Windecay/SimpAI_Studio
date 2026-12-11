@@ -1,0 +1,151 @@
+{
+  "1": {
+    "class_type": "SceneInput",
+    "_meta": {"title": "SceneInput"},
+    "inputs": {
+      "prompt": "", "additional_prompt": "",
+      "ip_image": "None", "ip_image1": "None", "ip_image2": "None", "ip_image3": "None",
+      "inpaint_image": "None", "inpaint_mask": "None",
+      "width": 1440, "height": 1440, "cfg": 1, "steps": 12,
+      "var_number": 0, "var_number2": 0, "var_number3": 0, "var_number4": 0, "var_number5": 0,
+      "var_number6": 0, "var_number7": 42, "var_number8": 0, "var_number9": 0, "var_number10": 0,
+      "switch_option1": true, "switch_option2": true, "switch_option3": false, "switch_option4": false,
+      "model_type": 1, "model_type2": 1, "clip_type": 1,
+      "negative_prompt": "", "sampler": "euler", "scheduler": "simple"
+    }
+  },
+  "2": {"class_type": "SeedInput", "_meta": {"title": "SeedInput"}, "inputs": {"seed": 0}},
+  "3": {
+    "class_type": "UNETLoader", "_meta": {"title": "base_model"},
+    "inputs": {"unet_name": "ideogram_4.6_int8_convrot.safetensors", "weight_dtype": "default"}
+  },
+  "4": {
+    "class_type": "CLIPLoader", "_meta": {"title": "clip_model"},
+    "inputs": {"clip_name": "qwen3vl_8b_int8_convrot.safetensors", "type": "ideogram4", "device": "default"}
+  },
+  "5": {
+    "class_type": "VAELoader", "_meta": {"title": "vae_model"},
+    "inputs": {"vae_name": "flux2-vae.safetensors"}
+  },
+  "6": {
+    "class_type": "LoraLoader", "_meta": {"title": "Magic Prompt Adapter"},
+    "inputs": {
+      "model": ["3", 0], "clip": ["4", 0],
+      "lora_name": "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+      "strength_model": 0, "strength_clip": 1
+    }
+  },
+  "7": {
+    "class_type": "SimpAIIdeogram46MagicPrompt",
+    "inputs": {
+      "clip": ["6", 1], "prompt": ["1", 0], "seed": ["1", 16],
+      "max_length": 8192, "temperature": 0.7, "top_k": 20, "top_p": 0.8,
+      "images.image1": ["19", 0], "images.image2": ["29", 0],
+      "images.image3": ["33", 0], "images.image4": ["37", 0]
+    }
+  },
+  "8": {
+    "class_type": "ComfySwitchNode", "_meta": {"title": "Ideogram Prompt Selection"},
+    "inputs": {"switch": ["1", 20], "on_false": ["1", 0], "on_true": ["7", 0]}
+  },
+  "9": {
+    "class_type": "CLIPTextEncode", "_meta": {"title": "Ideogram Edit Caption"},
+    "inputs": {"clip": ["simpai_lora_stack_main", 1], "text": ["8", 0]}
+  },
+  "10": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": ["1", 30]}},
+  "11": {"class_type": "RandomNoise", "inputs": {"noise_seed": ["2", 0]}},
+  "12": {"class_type": "BasicGuider", "inputs": {"model": ["simpai_lora_stack_main", 0], "conditioning": ["20", 0]}},
+  "13": {
+    "class_type": "Ideogram4Scheduler",
+    "inputs": {"steps": ["1", 9], "width": ["22", 0], "height": ["23", 0], "mu": 1.25, "std": 2.25, "alpha": 0.25}
+  },
+  "14": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {"width": ["22", 0], "height": ["23", 0], "batch_size": 1}
+  },
+  "15": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {"noise": ["11", 0], "guider": ["12", 0], "sampler": ["10", 0], "sigmas": ["13", 0], "latent_image": ["14", 0]}
+  },
+  "16": {"class_type": "VAEDecode", "inputs": {"samples": ["15", 0], "vae": ["5", 0]}},
+  "17": {"class_type": "SaveImageWebsocket", "_meta": {"title": "result_image1"}, "inputs": {"images": ["40", 0]}},
+  "18": {
+    "class_type": "LoadInputImage", "_meta": {"title": "Image to Edit"},
+    "inputs": {"image_name": ["1", 4], "image": "None"}
+  },
+  "19": {
+    "class_type": "ResizeImageMaskNode", "_meta": {"title": "Align Main Image"},
+    "inputs": {"input": ["18", 0], "resize_type": "stretch to multiple", "resize_type.multiple": 32, "scale_method": "lanczos"}
+  },
+  "20": {
+    "class_type": "ReferenceMultiLatent", "_meta": {"title": "Ideogram Ordered References"},
+    "inputs": {
+      "positive": ["9", 0], "vae": ["5", 0], "resolution": "keep resolution",
+      "images.image0": ["19", 0], "images.image1": ["29", 0],
+      "images.image2": ["33", 0], "images.image3": ["37", 0]
+    }
+  },
+  "21": {"class_type": "GetImageSize", "inputs": {"image": ["19", 0]}},
+  "22": {
+    "class_type": "ComfySwitchNode", "_meta": {"title": "Ideogram Original Width"},
+    "inputs": {"switch": true, "on_false": ["1", 6], "on_true": ["21", 0]}
+  },
+  "23": {
+    "class_type": "ComfySwitchNode", "_meta": {"title": "Ideogram Original Height"},
+    "inputs": {"switch": true, "on_false": ["1", 7], "on_true": ["21", 1]}
+  },
+  "24": {
+    "class_type": "ResizeImageMaskNode", "_meta": {"title": "Restore Original Dimensions"},
+    "inputs": {"input": ["16", 0], "resize_type": "match size", "resize_type.match": ["18", 0],
+               "resize_type.crop": "disabled", "scale_method": "bicubic"}
+  },
+  "25": {
+    "class_type": "Ideogram46Snapback",
+    "inputs": {"image": ["24", 0], "reference": ["18", 0],
+               "change_threshold": 15, "blur": 8, "feather": 60, "shade_match": true}
+  },
+  "26": {"class_type": "PrimitiveString", "inputs": {"value": "None"}},
+  "27": {"class_type": "LoadInputImage", "inputs": {"image_name": ["1", 2], "image": "None"}},
+  "28": {"class_type": "easy compare", "inputs": {"comparison": "a != b", "a": ["1", 2], "b": ["26", 0]}},
+  "29": {"class_type": "ComfySwitchNode", "inputs": {"switch": ["28", 0], "on_true": ["30", 0]}},
+  "30": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": {"input": ["27", 0], "resize_type": "stretch to multiple", "resize_type.multiple": 32, "scale_method": "lanczos"}
+  },
+  "31": {"class_type": "LoadInputImage", "inputs": {"image_name": ["1", 3], "image": "None"}},
+  "32": {"class_type": "easy compare", "inputs": {"comparison": "a != b", "a": ["1", 3], "b": ["26", 0]}},
+  "33": {"class_type": "ComfySwitchNode", "inputs": {"switch": ["32", 0], "on_true": ["34", 0]}},
+  "34": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": {"input": ["31", 0], "resize_type": "stretch to multiple", "resize_type.multiple": 32, "scale_method": "lanczos"}
+  },
+  "35": {"class_type": "LoadInputImage", "inputs": {"image_name": ["1", 27], "image": "None"}},
+  "36": {"class_type": "easy compare", "inputs": {"comparison": "a != b", "a": ["1", 27], "b": ["26", 0]}},
+  "37": {"class_type": "ComfySwitchNode", "inputs": {"switch": ["36", 0], "on_true": ["38", 0]}},
+  "38": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": {"input": ["35", 0], "resize_type": "stretch to multiple", "resize_type.multiple": 32, "scale_method": "lanczos"}
+  },
+  "39": {
+    "class_type": "ComfySwitchNode", "_meta": {"title": "Ideogram Snapback Selection"},
+    "inputs": {"switch": ["1", 21], "on_false": ["24", 0], "on_true": ["25", 0]}
+  },
+  "40": {
+    "class_type": "ComfySwitchNode", "_meta": {"title": "Ideogram Original Output"},
+    "inputs": {"switch": true, "on_false": ["16", 0], "on_true": ["39", 0]}
+  },
+  "41": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "lora_1"}, "inputs": {"model": ["3", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}},
+  "42": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "lora_2"}, "inputs": {"model": ["41", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}},
+  "43": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "lora_3"}, "inputs": {"model": ["42", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}},
+  "44": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "lora_4"}, "inputs": {"model": ["43", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}},
+  "45": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "lora_5"}, "inputs": {"model": ["44", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}},
+  "46": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "lora_6"}, "inputs": {"model": ["45", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}},
+  "47": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "lora_7"}, "inputs": {"model": ["46", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}},
+  "48": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "lora_8"}, "inputs": {"model": ["47", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}},
+  "49": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "lora_9"}, "inputs": {"model": ["48", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}},
+  "50": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "lora_10"}, "inputs": {"model": ["49", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}},
+  "simpai_lora_stack_main": {
+    "class_type": "SimpAILoraStack", "_meta": {"title": "lora_stack_main"},
+    "inputs": {"model": ["50", 0], "clip": ["4", 0], "stack_json": "{\"version\":1,\"items\":[]}", "branch": "main"}
+  }
+}

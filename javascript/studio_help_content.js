@@ -3255,6 +3255,34 @@
         }
       ]
     },
+    "Ideogram4.6": {
+      "intro": {
+        "en": "Generate images from a prompt using the regular text-to-image controls. Ideogram is suitable for lettering and layout.",
+        "cn": "用常规文生图控件输入提示词并生成图片。Ideogram 适合有文字和排版要求的画面。"
+      },
+      "inputs": {
+        "en": "Describe the layout and quote the exact lettering. Use natural language or paste a structured JSON caption. The default canvas is 1440 × 1440.",
+        "cn": "描述构图，并用引号标出画面上要出现的原文。可用自然语言或粘贴结构化 JSON caption。默认画布为 1440×1440。"
+      },
+      "keyPoint": {
+        "en": "Magic Prompt is enabled by default under Models. A structured caption bypasses expansion. Both Ideogram presets share one model package. Access to the gated Hugging Face files requires publisher approval.",
+        "cn": "模型设置里的提示词扩写默认开启。已有结构化 caption 会直接使用。两个 Ideogram 预置共用一个模型包。Hugging Face 上受限的文件需要按来源方要求获取访问权限。"
+      }
+    },
+    "Ideogram4.6 Edit": {
+      "intro": {
+        "en": "Change lettering, objects, colors, backgrounds or the overall style of a source image. Output uses the original dimensions by default.",
+        "cn": "用指令修改主图上的文字、物体、颜色、背景或整体风格。默认保留主图尺寸。"
+      },
+      "inputs": {
+        "en": "Provide the image to edit and up to three references. The main image is image 1. Number the remaining images in slot order, skipping empty slots.",
+        "cn": "上传待编辑的主图，可再加三张参考图。主图是第 1 张，参考图按槽位顺序连续编号，空槽不计入。"
+      },
+      "keyPoint": {
+        "en": "Snapback restores unchanged regions at the original size. Local Edit enables it by default. Global Edit disables it for broad changes such as restyling or recoloring.",
+        "cn": "恢复未修改区域适用于原图尺寸。局部修改默认开启。整体调整默认关闭，适合换风格或整体改色。"
+      }
+    },
     "Anima-RGBA": {
       "intro": {
         "en": "Generate anime illustrations with a real alpha channel, suitable for transparent character art, stickers and standalone objects. This preset uses the Anima RGBA LoRA and four-channel VAE.",

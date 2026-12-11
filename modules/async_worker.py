@@ -1600,11 +1600,20 @@ def worker():
                             track_generation_output(async_task, path)
                     except Exception:
                         logger.exception("Unable to collect Comfy file outputs: %s", async_task.simpleai_comfy_prompt_id)
-                if imgs and pe_supported_task(async_task.task_method):
-                    capture_pe_result(
-                        comfypipeline, async_task.simpleai_comfy_prompt_id,
-                        params_backend.get("pe_model"), task,
-                    )
+                if imgs:
+                    from modules import ideogram46
+
+                    pe_model = params_backend.get("pe_model") if pe_supported_task(async_task.task_method) else None
+                    if ideogram46.method_key(async_task.task_method) in ideogram46.METHODS:
+                        prompt_for_comfy = join_prompts(*task["positive"])
+                        pe_model = (
+                            ideogram46.MAGIC_PROMPT_LORA if ideogram46.should_expand(
+                                prompt_for_comfy, async_task.task_method,
+                                ideogram46.magic_prompt_enabled(params_backend, async_task.task_method),
+                            ) else None
+                        )
+                    if pe_model:
+                        capture_pe_result(comfypipeline, async_task.simpleai_comfy_prompt_id, pe_model, task)
                 
                 if inpaint_worker.current_task is not None:
                     imgs = [inpaint_worker.current_task.post_process(x) for x in imgs]
@@ -1744,7 +1753,9 @@ def worker():
             d.append(('Sampler', 'sampler', async_task.sampler_name))
             d.append(('Scheduler', 'scheduler', async_task.scheduler_name))
             d.append(('CLIP / Text Encoder', 'clip_model', async_task.clip_model_name))
-            if pe_supported_task(async_task.task_method):
+            if task.get("pe_model") or (
+                async_task.task_method != "ideogram46_t2i_cn" and pe_supported_task(async_task.task_method)
+            ):
                 d.extend(pe_metadata_rows(task, async_task.params_backend.get("pe_model")))
             d.append(('VAE', 'vae', async_task.vae_name))
             d.append(('Upscale Model', 'upscale_model', async_task.upscale_model_name))
@@ -2129,7 +2140,12 @@ def worker():
 
     def process_prompt(async_task, prompt, negative_prompt, base_model_additional_loras, image_number, disable_seed_increment, use_expansion, use_style,
                        use_synthetic_refiner, current_progress, advance_progress=False):
+        from modules import ideogram46
         from modules.moss_image_prompt import validate_prompt as validate_moss_prompt
+        ideogram_method = ideogram46.method_key(async_task.task_method)
+        ideogram_literal = ideogram_method == ideogram46.EDIT or (
+            ideogram_method == ideogram46.TEXT_TO_IMAGE and ideogram46.is_structured_caption(prompt, ideogram_method)
+        )
         moss_layout = (
             "moss_image" in str(async_task.task_method or "").lower().replace("-", "_")
             and str(prompt).lstrip().startswith("{")
@@ -2139,14 +2155,16 @@ def worker():
                 validate_moss_prompt(prompt)
             except (ValueError, TypeError) as error:
                 logger.warning("MOSS Layout validation warning; continuing with the original prompt: %s", error)
+        literal_prompt = moss_layout or ideogram_literal
+        if literal_prompt:
             use_expansion = False
             use_style = False
-        layout_prompt = prompt if moss_layout else None
+        original_prompt = prompt if literal_prompt else None
         lora_filenames = modules.util.remove_performance_lora(modules.config.lora_filenames,
                                                               async_task.performance_selection)
         missing_lora_tags = []
         prompt = prepare_stack_params(
-            "" if moss_layout else prompt, async_task.params_backend, lora_filenames,
+            "" if literal_prompt else prompt, async_task.params_backend, lora_filenames,
             supports_stack=async_task.task_class in flags.comfy_classes or async_task.task_class == 'Fooocus',
             lang=async_task.simpleai_lang,
             missing_tags=missing_lora_tags,
@@ -2154,10 +2172,14 @@ def worker():
         lora_warning = report_missing_prompt_loras(async_task, missing_lora_tags)
         if lora_warning and getattr(async_task, "remote_task", None) is not None:
             progressbar(async_task, REMOTE_LORA_WARNING_PROGRESS, lora_warning)
-        if moss_layout:
-            prompt = layout_prompt
+        if literal_prompt:
+            prompt = original_prompt
         preserve_prompt_newlines = async_task.task_class in flags.comfy_classes
-        if preserve_prompt_newlines:
+        if ideogram_literal:
+            prompts, negative_prompts = [prompt], [""]
+        elif ideogram_method == ideogram46.TEXT_TO_IMAGE:
+            prompts, negative_prompts = [prompt.strip()], [""]
+        elif preserve_prompt_newlines:
             prompts = remove_empty_str([safe_str(prompt)], default='')
             negative_prompts = remove_empty_str([safe_str(negative_prompt)], default='')
         else:
@@ -2198,13 +2220,13 @@ def worker():
         ).removeprefix("scene_").startswith(
             ("minimax_h3_r2i_image", "p_h3_image")
         )
-        allow_inline_groups = (allow_plain_bracket_arrays or h3_image_task) and not moss_layout
+        allow_inline_groups = (allow_plain_bracket_arrays or h3_image_task) and not literal_prompt
         if not allow_plain_bracket_arrays:
             logger.info(
                 '[Wildcards] Preserving plain bracket groups for structured prompt: task_method=%s',
                 async_task.task_method,
             )
-        if moss_layout:
+        if literal_prompt:
             # JSON arrays and literal text must not become wildcard batches.
             wildcards_arrays, arrays_mult, seed_fixed = [], 0, True
         else:
@@ -2225,8 +2247,8 @@ def worker():
                 task_seed = async_task.seed % (constants.MAX_SEED + 1)
 
             task_rng = random.Random(task_seed)  # may bind to inpaint noise in the future
-            task_prompt = prompt if moss_layout else wildcards.apply_arrays(prompt, i, wildcards_arrays, arrays_mult)
-            if not moss_layout:
+            task_prompt = prompt if literal_prompt else wildcards.apply_arrays(prompt, i, wildcards_arrays, arrays_mult)
+            if not literal_prompt:
                 task_prompt = wildcards.replace_wildcard(
                     task_prompt, task_rng, user_did=async_task.user_did,
                     allow_pipe_groups=allow_inline_groups)
@@ -2247,7 +2269,7 @@ def worker():
             positive_basic_workloads = []
             negative_basic_workloads = []
 
-            task_styles = [] if moss_layout else async_task.style_selections.copy()
+            task_styles = [] if literal_prompt else async_task.style_selections.copy()
             if use_style:
                 placeholder_replaced = False
 
@@ -3066,6 +3088,11 @@ def worker():
             
             input_images = None
             if "scene_" in async_task.task_method:
+                from modules import ideogram46
+                from modules.localization import localized_text
+
+                if ideogram46.method_key(async_task.task_method) == ideogram46.EDIT and async_task.scene_canvas_image is None:
+                    raise ValueError(localized_text({"__lang": async_task.simpleai_lang}, ideogram46.MAIN_IMAGE_REQUIRED))
                 async_task.enhance_checkbox = False
                 async_task.should_enhance = False
                 input_images = comfypipeline.ComfyInputImage([])

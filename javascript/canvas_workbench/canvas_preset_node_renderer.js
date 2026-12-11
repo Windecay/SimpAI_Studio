@@ -347,7 +347,7 @@
 
         function getVisiblePresetParams(node) {
             const schema = getPresetSchema(node);
-            const themeHidden = new Set(getPresetThemeInfo(node)?.disvisible || []);
+            const themeHidden = new Set([...(schema.disvisible || []), ...(getPresetThemeInfo(node)?.disvisible || [])]);
             const prepend = [
                 { key: 'prompt', label: t('Positive Prompt', '正向提示词'), type: 'textarea', default: '' },
                 { key: 'negative_prompt', label: t('Negative Prompt', '负向提示词'), type: 'textarea', default: '' }
@@ -360,13 +360,13 @@
                 const params = schema.params.filter(param => param && param.visible !== false && param.key && !themeHidden.has(param.key) && !isResolutionOwnedPresetParam(param.key));
                 const keys = new Set(params.map(item => item.key));
                 return filterVisiblePresetParamsForSpecial(node, [...prepend.filter(item => !keys.has(item.key)), ...seedParams.filter(item => !keys.has(item.key)), ...params]
-                    .filter(param => shouldShowPresetParam(node, param)));
+                    .filter(param => !themeHidden.has(param.key) && shouldShowPresetParam(node, param)));
             }
             return filterVisiblePresetParamsForSpecial(node, [
                 ...prepend,
                 ...seedParams,
                 { key: 'scene_additional_prompt', label: 'Prompt', type: 'textarea', default: '' }
-            ].filter(param => shouldShowPresetParam(node, param)));
+            ].filter(param => !themeHidden.has(param.key) && shouldShowPresetParam(node, param)));
         }
 
         function shouldShowPresetParam(node, param) {

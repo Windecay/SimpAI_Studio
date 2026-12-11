@@ -370,11 +370,68 @@
             };
         }
 
+        function migrateIdeogramTextToImageNode(node, entry) {
+            const method = 'ideogram46_t2i_cn';
+            if (node.type !== 'preset' || entry.task_method !== method
+                || ![method, `scene_${method}`].includes(node.runtime?.task_method)) return false;
+
+            const classic = buildClassicNode(entry, node);
+            const previousParams = node.params || {};
+            const paramsPatch = { ...previousParams };
+            if (paramsPatch.image_number == null && Number(previousParams.scene_image_number) > 0) {
+                paramsPatch.image_number = Number(previousParams.scene_image_number);
+            }
+            const previousTheme = node.schema?.per_theme?.[node.runtime?.scene_theme]?.defaults || {};
+            const expansion = previousParams.scene_switch_option1 ?? previousTheme.scene_switch_option1;
+            paramsPatch.scene_var_number7 ??= previousTheme.scene_var_number7;
+            const previousRatio = previousParams.scene_aspect_ratio ?? previousTheme.scene_aspect_ratio;
+            const legacySize = String(previousRatio || '').match(/^(\d+)\s*\|\s*(\d+):(\d+)$/);
+            const aspectRatio = legacySize && Number(legacySize[2]) > 0
+                ? `${legacySize[1]}*${Math.round(Number(legacySize[1]) * Number(legacySize[3]) / Number(legacySize[2]))}`
+                : previousRatio;
+
+            applyPresetDefinitionPatch(node, {
+                type: 'classic',
+                modelRequirements: classic.model_requirements,
+                deleteKeys: ['schema']
+            });
+            Object.assign(node, buildClassicNodeStatePatch(node, { mode: 't2i', ipCount: 1 }));
+            Object.assign(node, buildPresetSnapshotPatch(node, {
+                preset: { ...node.preset, ...classic.preset, snapshot_hash: null }
+            }));
+            Object.assign(node, buildPresetRuntimePatch(node, {
+                runtimePatch: classic.runtime,
+                deleteKeys: ['scene_frontend', 'scene_theme']
+            }));
+            Object.assign(node, buildNodeParamsPatch(node, { params: classic.params, paramsPatch }));
+            for (const key of ['models_config', 'styles_config', 'resolution_config', 'generation_config']) {
+                const current = node[key] || {};
+                const defaults = current.source_node_id
+                    ? { ...classic[key].defaults, ...current.defaults }
+                    : classic[key].defaults;
+                const overrides = { ...current.overrides };
+                if (key === 'models_config' && expansion === false && overrides.pe_model == null) {
+                    overrides.pe_model = 'None';
+                }
+                if (key === 'resolution_config' && aspectRatio && overrides.aspect_ratio == null) {
+                    overrides.aspect_ratio = aspectRatio;
+                }
+                Object.assign(node, buildPresetConfigPatch(node, {
+                    configKey: key,
+                    presetConfig: { ...classic[key], ...current, defaults, overrides }
+                }));
+            }
+            Object.assign(node, buildPresetModelStatusPatch(node, {
+                status: buildPresetModelCatalogStatus(entry, classic.model_requirements.model_list)
+            }));
+            return true;
+        }
+
         function refreshScenePresetNodeDefinition(node, entry, options) {
             if (!node || !entry) return false;
             const expected = scenePresetDefinition(entry, node.runtime?.scene_theme);
             const expectedScene = !!entry.scene || !!expected.schema.scene_frontend;
-            if (!expectedScene) return false;
+            if (!expectedScene) return migrateIdeogramTextToImageNode(node, entry);
             const schemaMatches = JSON.stringify(node.schema || {}) === JSON.stringify(expected.schema);
             const taskMatches = String(node.runtime?.task_method || '') === String(expected.taskMethod || '');
             const themeMatches = String(node.runtime?.scene_theme || '') === String(expected.theme || '');

@@ -1,21 +1,233 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
+import math
 import os
 import re
+import sqlite3
 import tempfile
+import time
 from collections import defaultdict
-from dataclasses import dataclass
+from contextlib import closing
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from functools import wraps
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
 import gradio as gr
+from ui.components import sketch_cache
 
 
 logger = logging.getLogger(__name__)
+_MEDIA_RETENTION_SECONDS = 7 * 24 * 60 * 60
+_LOCAL_MEDIA_OWNER = "local-workspace"
+
+
+class WorkspaceMediaRegistry:
+    """Remember media delivered to an identity without trusting browser paths."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def _connect(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path, timeout=5)
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS media "
+            "(owner TEXT, path TEXT, size INTEGER, mtime INTEGER, used REAL, PRIMARY KEY(owner,path))"
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS video_sources "
+            "(owner TEXT, slot TEXT, preview TEXT, original TEXT, used REAL, PRIMARY KEY(owner,slot,preview))"
+        )
+        return connection
+
+    def remember(self, owner, paths):
+        if not owner:
+            return
+        rows = []
+        now = time.time()
+        for value in paths:
+            try:
+                path = Path(value).resolve()
+                stat = path.stat()
+                if path.is_file():
+                    rows.append((owner, str(path), stat.st_size, stat.st_mtime_ns, now))
+            except (OSError, ValueError, TypeError):
+                continue
+        if rows:
+            with closing(self._connect()) as connection, connection:
+                connection.executemany("INSERT OR REPLACE INTO media VALUES (?,?,?,?,?)", rows)
+                connection.execute("DELETE FROM media WHERE used < ?", (now - _MEDIA_RETENTION_SECONDS,))
+
+    def remember_video_sources(self, owner, sources):
+        if not sources:
+            return
+        now = time.time()
+        rows = [(owner or _LOCAL_MEDIA_OWNER, slot, str(Path(preview).resolve()),
+                 str(Path(original).resolve()), now) for slot, preview, original in sources]
+        with closing(self._connect()) as connection, connection:
+            connection.executemany("INSERT OR REPLACE INTO video_sources VALUES (?,?,?,?,?)", rows)
+            connection.execute("DELETE FROM video_sources WHERE used < ?", (now - _MEDIA_RETENTION_SECONDS,))
+
+    def video_source(self, owner, slot, preview):
+        preview = str(Path(preview).resolve())
+        fallback = None if Path(preview).stem.endswith("_preview") else preview
+        if not self.path.is_file():
+            return fallback
+        owner = owner or _LOCAL_MEDIA_OWNER
+        try:
+            with closing(self._connect()) as connection, connection:
+                row = connection.execute(
+                    "SELECT original,used FROM video_sources WHERE owner=? AND slot=? AND preview=?",
+                    (owner, slot, preview),
+                ).fetchone()
+                if row and row[1] >= time.time() - _MEDIA_RETENTION_SECONDS:
+                    connection.execute(
+                        "UPDATE video_sources SET used=? WHERE owner=? AND slot=? AND preview=?",
+                        (time.time(), owner, slot, preview),
+                    )
+                    return row[0]
+        except (OSError, sqlite3.Error):
+            logger.warning("Could not read workspace video source", exc_info=True)
+        return fallback
+
+    def allows(self, owner, path):
+        if not owner or not self.path.is_file():
+            return False
+        try:
+            path = Path(path).resolve()
+            stat = path.stat()
+            with closing(self._connect()) as connection, connection:
+                found = connection.execute(
+                    "SELECT size,mtime,used FROM media WHERE owner=? AND path=?", (owner, str(path)),
+                ).fetchone()
+                valid = bool(found and found[:2] == (stat.st_size, stat.st_mtime_ns)
+                             and found[2] >= time.time() - _MEDIA_RETENTION_SECONDS)
+                if valid:
+                    connection.execute("UPDATE media SET used=? WHERE owner=? AND path=?",
+                                       (time.time(), owner, str(path)))
+                return valid
+        except (OSError, sqlite3.Error):
+            return False
+
+
+class WorkspaceUploadOwnerMiddleware:
+    def __init__(self, app, registry, owner_for_request):
+        self.app = app
+        self.registry = registry
+        self.owner_for_request = owner_for_request
+
+    async def __call__(self, scope, receive, send):
+        if (scope["type"] != "http" or scope["method"] != "POST"
+                or not scope["path"].rstrip("/").endswith("/gradio_api/upload")):
+            await self.app(scope, receive, send)
+            return
+        from starlette.concurrency import run_in_threadpool
+        from starlette.requests import Request
+
+        owner = self.owner_for_request(Request(scope))
+        if not owner:
+            await self.app(scope, receive, send)
+            return
+        status = 0
+        body = bytearray()
+
+        async def record_upload(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            elif message["type"] == "http.response.body" and status == 200:
+                body.extend(message.get("body", b""))
+                if not message.get("more_body", False):
+                    try:
+                        paths = json.loads(body)
+                        if isinstance(paths, list):
+                            await run_in_threadpool(self.registry.remember, owner, paths)
+                    except (ValueError, sqlite3.Error, OSError):
+                        logger.warning("Could not register workspace upload ownership", exc_info=True)
+            await send(message)
+
+        await self.app(scope, receive, record_upload)
+
+
+def install_workspace_media_tracking(blocks, registry, owner_for_request, media_components, source_states):
+    request_scope = ContextVar("workspace_media_request", default=None)
+    process_api = blocks.process_api
+    postprocess_data = blocks.postprocess_data
+    signature = inspect.signature(process_api)
+    source_ids = {component._id for component in source_states}
+    media_ids = {component._id for component in media_components}
+
+    def file_paths(value):
+        if isinstance(value, dict):
+            meta = value.get("meta")
+            if isinstance(meta, dict) and meta.get("_type") == "gradio.FileData" and value.get("path"):
+                yield value["path"]
+            for item in value.values():
+                yield from file_paths(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from file_paths(item)
+
+    @wraps(process_api)
+    async def process_with_owner(*args, **kwargs):
+        request = signature.bind_partial(*args, **kwargs).arguments.get("request")
+        token = request_scope.set(request)
+        try:
+            return await process_api(*args, **kwargs)
+        finally:
+            request_scope.reset(token)
+
+    @wraps(postprocess_data)
+    async def track_outputs(block_fn, predictions, state):
+        data = await postprocess_data(block_fn, predictions, state)
+        request = request_scope.get()
+        if request is None or isinstance(request, list):
+            return data
+        output_ids = {component._id for component in block_fn.outputs}
+        if not output_ids.intersection(media_ids):
+            return data
+        paths = []
+        output_media = {}
+        for component, value in zip(block_fn.outputs, data):
+            if component._id in media_ids:
+                media = list(file_paths(value))
+                if media:
+                    paths.extend(media)
+                    output_media[component._id] = media[0]
+            if component._id in source_ids and state is not None:
+                path = state[component._id]
+                if isinstance(path, str) and path:
+                    paths.append(path)
+        if paths:
+            from starlette.concurrency import run_in_threadpool
+
+            owner = owner_for_request(request)
+            video_sources = []
+            if owner != "" and state is not None:
+                for source, preview in source_states.items():
+                    if source._id not in output_ids or preview._id not in output_media:
+                        continue
+                    path = state[source._id]
+                    if isinstance(path, str) and path:
+                        video_sources.append((preview.elem_id, output_media[preview._id], path))
+            try:
+                if owner:
+                    await run_in_threadpool(registry.remember, owner, paths)
+                if video_sources:
+                    await run_in_threadpool(registry.remember_video_sources, owner, video_sources)
+            except (OSError, sqlite3.Error):
+                logger.warning("Could not register workspace media output", exc_info=True)
+        return data
+
+    blocks.process_api = process_with_owner
+    blocks.postprocess_data = track_outputs
 
 WORKSPACE_SCHEMA_VERSION = 1
 WORKSPACE_STORAGE_KEY = "simpai.studio.workspace.v1"
@@ -56,6 +268,11 @@ _RECOVERABLE_HIDDEN_COMPONENT_IDS = {
     "resolution_original_input_checkbox",
     "resolution_multiplier",
     "resolution_quantize_step",
+    "resolution_edit_mode",
+    "scene_video_trim_payload",
+    "scene_reference_video_trim_payload",
+    "scene_reference_video2_trim_payload",
+    "sam3_trim_payload",
 }
 
 _RUNTIME_RANGE_COMPONENT_IDS = {
@@ -77,8 +294,25 @@ _BOOTSTRAP_CONTEXT_COMPONENT_IDS = {
     "scene_theme",
 }
 
+_WORKSPACE_TRIM_FIELDS = {
+    "scene_video_trim_payload",
+    "scene_reference_video_trim_payload",
+    "scene_reference_video2_trim_payload",
+    "sam3_trim_payload",
+}
+
 _WINDOWS_DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
 _WINDOWS_FILE_URL_PATH = re.compile(r"^/[A-Za-z]:[\\/]")
+
+
+def _workspace_owner_key(did: str) -> str:
+    raw = did.encode("utf-16-le")
+    hash_a, hash_b = 2166136261, 2246822519
+    for index in range(0, len(raw), 2):
+        code = raw[index] | (raw[index + 1] << 8)
+        hash_a = ((hash_a ^ code) * 16777619) & 0xFFFFFFFF
+        hash_b = ((hash_b ^ (code + index // 2)) * 3266489917) & 0xFFFFFFFF
+    return f"u_{hash_a:08x}{hash_b:08x}"
 
 
 @dataclass(frozen=True)
@@ -87,6 +321,7 @@ class WorkspaceComponentSpec:
     key: str
     signature: str
     kind: str
+    preset_scoped: bool = False
 
 
 @dataclass(frozen=True)
@@ -176,7 +411,7 @@ def _is_workspace_component(component: Any, input_ids: set[int]) -> bool:
         return False
     if kind in {"image", "video", "audio", "file"} and getattr(component, "visible", None) is False:
         return False
-    if _is_hidden_internal_component(component):
+    if _is_hidden_internal_component(component) and elem_id not in _WORKSPACE_TRIM_FIELDS:
         return False
     if not elem_id and not _component_text(getattr(component, "label", None)):
         return False
@@ -197,11 +432,15 @@ def _append_workspace_classes(component: Any, spec: WorkspaceComponentSpec) -> N
     ):
         if class_name not in classes:
             classes.append(class_name)
+    if spec.preset_scoped and "simpai-preset-workspace-field" not in classes:
+        classes.append("simpai-preset-workspace-field")
     component.elem_classes = classes
 
 
-def collect_workspace_components(blocks: Any) -> tuple[WorkspaceComponentSpec, ...]:
+def collect_workspace_components(blocks: Any, preset_components=()) -> tuple[WorkspaceComponentSpec, ...]:
     input_ids = _event_input_ids(blocks)
+    preset_ids = {component._id for component in preset_components}
+    input_ids.update(preset_ids)
     raw_blocks = getattr(blocks, "blocks", {})
     components = list(raw_blocks.values() if isinstance(raw_blocks, dict) else raw_blocks or [])
     components.sort(key=lambda component: int(getattr(component, "_id", 0) or 0))
@@ -209,6 +448,7 @@ def collect_workspace_components(blocks: Any) -> tuple[WorkspaceComponentSpec, .
     occurrences: dict[str, int] = defaultdict(int)
     result: list[WorkspaceComponentSpec] = []
     for component in components:
+        scoped = getattr(component, "_id", None) in preset_ids
         if not _is_workspace_component(component, input_ids):
             continue
         kind = _component_kind(component)
@@ -231,6 +471,7 @@ def collect_workspace_components(blocks: Any) -> tuple[WorkspaceComponentSpec, .
             key=signature[:20],
             signature=signature,
             kind=kind,
+            preset_scoped=scoped,
         )
         _append_workspace_classes(component, spec)
         result.append(spec)
@@ -245,6 +486,7 @@ def _workspace_save_js(spec: WorkspaceComponentSpec) -> str:
         elem_id_json = json.dumps(_component_text(getattr(spec.component, "elem_id", None)))
         return f"""
 (state, value) => {{
+    window.SimpAISketch?.get?.({elem_id_json})?.syncExternalInput?.();
     const api = window.SimpAIWorkspaceRecovery;
     return api && typeof api.saveSketchValue === "function"
         ? api.saveSketchValue({key_json}, {signature_json}, {elem_id_json}, value, state)
@@ -289,6 +531,8 @@ def _bounded_number(component: Any, value: Any, *, respect_bounds: bool = True) 
     try:
         number = float(value)
     except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
         return None
     if respect_bounds:
         minimum = getattr(component, "minimum", None)
@@ -339,7 +583,7 @@ def _path_from_url(value: str) -> str:
     return path
 
 
-def _safe_existing_media_path(value: Any) -> str | None:
+def _safe_existing_media_path(value: Any, roots=None) -> str | None:
     if isinstance(value, dict):
         value = value.get("path") or value.get("name") or value.get("url")
     if not isinstance(value, (str, os.PathLike)):
@@ -350,11 +594,18 @@ def _safe_existing_media_path(value: Any) -> str | None:
     candidate = Path(raw_path)
     try:
         resolved = candidate.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    try:
+        if not resolved.is_file():
+            return None
     except OSError:
         return None
-    if not resolved.is_file():
-        return None
-    for root in _allowed_media_roots():
+    for root in (_allowed_media_roots() if roots is None else roots):
+        if callable(root):
+            if root(resolved):
+                return str(resolved)
+            continue
         try:
             resolved.relative_to(root)
             return str(resolved)
@@ -363,33 +614,36 @@ def _safe_existing_media_path(value: Any) -> str | None:
     return None
 
 
-def _restore_media_value(spec: WorkspaceComponentSpec, value: Any) -> Any:
+def _restore_media_value(spec: WorkspaceComponentSpec, value: Any, *, roots=None) -> Any:
+    def resolve(candidate):
+        return _safe_existing_media_path(candidate, roots) if roots is not None else _safe_existing_media_path(candidate)
+
     if spec.kind == "video" and isinstance(value, dict) and "video" in value:
-        video_path = _safe_existing_media_path(value.get("video"))
+        video_path = resolve(value.get("video"))
         if not video_path:
             return None
-        subtitle_path = _safe_existing_media_path(value.get("subtitles"))
-        return (video_path, subtitle_path) if subtitle_path else video_path
+        subtitle_path = resolve(value.get("subtitles"))
+        return (video_path, subtitle_path) if subtitle_path and spec.component.data_model.__name__ != "FileData" else video_path
 
     multiple_files = (
         spec.kind == "file"
         and getattr(spec.component, "file_count", "single") != "single"
     )
     if isinstance(value, list):
-        paths = [path for item in value if (path := _safe_existing_media_path(item))]
+        paths = [path for item in value[:100] if (path := resolve(item))]
         if not paths:
             return None
         if multiple_files:
             return paths
         return paths[0]
 
-    path = _safe_existing_media_path(value)
+    path = resolve(value)
     if multiple_files:
         return [path] if path else None
     return path
 
 
-def _restore_component_value(spec: WorkspaceComponentSpec, entry: Any) -> Any:
+def _restore_component_value(spec: WorkspaceComponentSpec, entry: Any, *, media_roots=None, skip_missing_media=True, sketch_owner=None) -> Any:
     if not isinstance(entry, dict) or entry.get("signature") != spec.signature or "value" not in entry:
         return gr.skip()
 
@@ -408,9 +662,21 @@ def _restore_component_value(spec: WorkspaceComponentSpec, entry: Any) -> Any:
             value = json.dumps(value, ensure_ascii=True, separators=(",", ":"))
         if value is None:
             value = ""
+        if sketch_owner and value:
+            try:
+                payload = json.loads(value)
+            except (ValueError, TypeError):
+                return gr.skip()
+            if not isinstance(payload, dict):
+                return gr.skip()
+            available = sketch_cache.check_payload(payload, owner=sketch_owner)
+            for role in ("image", "mask"):
+                if payload.get(f"{role}_ref") and not available.get(f"{role}_ref"):
+                    payload.pop(f"{role}_ref", None)
+            value = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
         return value if isinstance(value, str) else gr.skip()
     if spec.kind == "textbox":
-        return gr.update(value=value)
+        return gr.update(value=value) if isinstance(value, str) or value is None else gr.skip()
     if spec.kind in {"number", "slider"}:
         number = _bounded_number(
             spec.component,
@@ -441,8 +707,8 @@ def _restore_component_value(spec: WorkspaceComponentSpec, entry: Any) -> Any:
                 restored.append(normalized)
         return gr.update(value=restored)
     if spec.kind in {"image", "video", "audio", "file"}:
-        media_value = _restore_media_value(spec, value)
-        return gr.update(value=media_value) if media_value is not None else gr.skip()
+        media_value = _restore_media_value(spec, value, roots=media_roots)
+        return gr.update(value=media_value) if media_value is not None or not skip_missing_media else gr.skip()
     return gr.skip()
 
 
@@ -461,18 +727,21 @@ def restore_workspace_snapshot(
     return tuple(_restore_component_value(spec, values.get(spec.key)) for spec in specs)
 
 
-def install_workspace_recovery(blocks: Any, after_event: Any | None = None) -> WorkspaceRecoveryHandles:
-    specs = collect_workspace_components(blocks)
+def install_workspace_recovery(
+    blocks: Any, after_event: Any | None = None, *, specs=None, state=None,
+    preset_restore_inputs=(), preset_restore_outputs=(), apply_preset_values=None, media_roots_for_request=None,
+    preset_hidden_fields=None,
+) -> WorkspaceRecoveryHandles:
+    specs = collect_workspace_components(blocks) if specs is None else specs
     browser_state = gr.BrowserState(
         default_value={"schema": WORKSPACE_SCHEMA_VERSION, "workspaces": {}},
         storage_key=WORKSPACE_STORAGE_KEY,
         secret=WORKSPACE_STORAGE_SECRET,
     )
     owner_field = gr.Textbox(value="local", visible="hidden", elem_id="workspace_recovery_owner")
-
     for spec in specs:
         # Media written by an editor or another component fires change without input.
-        save_event = spec.component.change if spec.kind in {"file", "image", "video"} else spec.component.input
+        save_event = spec.component.change if spec.kind in {"file", "image", "video", "audio", "sketch"} else spec.component.input
         save_event(
             fn=None,
             inputs=[browser_state, spec.component],
@@ -500,13 +769,76 @@ def install_workspace_recovery(blocks: Any, after_event: Any | None = None) -> W
             )
         return updates
 
+    def workspace_for_request(snapshot, owner, state_params, request):
+        if not isinstance(snapshot, dict) or snapshot.get("schema") != WORKSPACE_SCHEMA_VERSION:
+            return None, (), None
+        workspaces = snapshot.get("workspaces")
+        entry = workspaces.get(owner) if isinstance(workspaces, dict) else None
+        if not isinstance(entry, dict) or not isinstance(entry.get("values"), dict) or not isinstance(state_params, dict):
+            return None, (), None
+        scope = entry.get("context") or {}
+        if not isinstance(scope, dict) or (scope.get("preset"), scope.get("scene_theme", "")) != (
+            state_params.get("__preset"), (state_params.get("scene_theme") or "") if state_params.get("scene_frontend") else "",
+        ):
+            logger.debug("Workspace restore skipped because the preset or theme changed")
+            return None, (), None
+        fingerprint = entry.get("fingerprint")
+        if fingerprint and fingerprint != state_params.get("__workspace_preset_fingerprint"):
+            logger.debug("Workspace restore skipped because the preset configuration changed")
+            return None, (), None
+        did, roots = media_roots_for_request(state_params, request)
+        if not did or owner != _workspace_owner_key(did):
+            logger.debug("Workspace restore skipped because the workspace owner could not be verified")
+            return None, (), None
+        return entry, roots, did
+
+    def component_updates(entry, roots, did, state_params, request, selected_specs):
+        values = entry["values"] if entry is not None else {}
+        hidden = preset_hidden_fields(state_params) if preset_hidden_fields is not None else ()
+        session = blocks.state_holder[request.session_hash] if request.session_hash else None
+        updates = []
+        for spec in selected_specs:
+            component = session[spec.component._id] if session is not None else spec.component
+            elem_id = _component_text(spec.component.elem_id)
+            slot = "scene_canvas_image" if elem_id == "scene_canvas" else elem_id
+            if spec.preset_scoped and (slot in hidden or (
+                elem_id.startswith("scene_") and not state_params.get("scene_frontend")
+            )):
+                updates.append(gr.skip())
+                continue
+            if not roots and spec.kind == "sketch":
+                updates.append(gr.skip())
+                continue
+            updates.append(_restore_component_value(
+                replace(spec, component=component), values.get(spec.key), media_roots=roots,
+                skip_missing_media=False, sketch_owner=did,
+            ))
+        return updates
+
+    def restore_for_request(snapshot, owner, state_params, request: gr.Request, *args):
+        entry, roots, did = workspace_for_request(snapshot, owner, state_params, request)
+        updates = component_updates(entry, roots, did, state_params, request, specs)
+        extra = []
+        if apply_preset_values is not None:
+            extra = apply_preset_values(
+                dict(zip((spec.component for spec in specs), updates)), entry or {}, roots, state_params, *args,
+            ) if entry is not None else [gr.skip()] * len(preset_restore_outputs)
+        return (*updates, *extra)
+
     restore_kwargs = dict(
-        fn=restore,
-        inputs=[browser_state, owner_field],
-        outputs=[spec.component for spec in specs],
+        fn=restore_for_request if media_roots_for_request is not None else restore,
+        inputs=[browser_state, owner_field] + (
+            [state, *preset_restore_inputs] if media_roots_for_request is not None else []
+        ),
+        outputs=[spec.component for spec in specs] + (
+            list(preset_restore_outputs) if media_roots_for_request is not None else []
+        ),
         js="""
-(state, owner) => window.SimpAIWorkspaceRecovery?.prepareRestoreRequest?.(state, owner)
-    || [state, owner || "local"]
+async (snapshot, owner, ...inputs) => {
+    const recovery = window.SimpAIWorkspaceRecovery;
+    const values = recovery ? await recovery.prepareRestoreRequest(snapshot, owner) : [{}, ""];
+    return [...values, ...inputs];
+}
 """.strip(),
         queue=False,
         show_progress="hidden",
@@ -522,6 +854,53 @@ def install_workspace_recovery(blocks: Any, after_event: Any | None = None) -> W
         api_visibility="private",
         key="workspace-restore-finished",
     )
+
+    if apply_preset_values is not None:
+        preset_specs = tuple(spec for spec in specs if spec.preset_scoped)
+        restore_button = gr.Button(visible="hidden", elem_id="workspace_preset_restore_button",
+                                   elem_classes=["sai-gradio-hidden-bridge"])
+        result = gr.Textbox(visible="hidden", elem_id="workspace_preset_restore_result")
+
+        def restore_preset(snapshot, owner, restore_id, state_params, request: gr.Request, *args):
+            entry, roots, did = workspace_for_request(snapshot, owner, state_params, request)
+            if entry is None or not restore_id:
+                return (*(gr.skip() for _ in range(len(preset_specs) + len(preset_restore_outputs))),
+                        json.dumps({"id": restore_id, "ok": False}))
+            try:
+                updates = component_updates(entry, roots, did, state_params, request, preset_specs)
+                extra = apply_preset_values(dict(zip((spec.component for spec in preset_specs), updates)),
+                                            entry, roots, state_params, *args)
+                return (*updates, *extra, json.dumps({"id": restore_id, "ok": True}))
+            except Exception:
+                logger.exception("Preset workspace restore failed")
+                return (*(gr.skip() for _ in range(len(preset_specs) + len(preset_restore_outputs))),
+                        json.dumps({"id": restore_id, "ok": False}))
+
+        preset_event = restore_button.click(
+            fn=restore_preset,
+            inputs=[browser_state, owner_field, result, state, *preset_restore_inputs],
+            outputs=[*(spec.component for spec in preset_specs), *preset_restore_outputs, result],
+            js="""
+async (_snapshot, _owner, _result, ...inputs) => {
+    const args = await window.SimpAIWorkspaceRecovery?.preparePresetSwitchRestore?.() || [{}, "", ""];
+    return [...args, ...inputs];
+}
+""".strip(),
+            queue=False,
+            show_progress="hidden",
+            api_visibility="private",
+            key="workspace-preset-restore-values",
+        )
+        preset_event.success(
+            fn=None, inputs=result,
+            js="(text) => {const result=JSON.parse(text); window.SimpAIWorkspaceRecovery?.finishPresetSwitchRestore?.(result.id, result.ok);}",
+            queue=False, show_progress="hidden",
+        )
+        preset_event.failure(
+            fn=None,
+            js="() => window.SimpAIWorkspaceRecovery?.cancelPresetTransition?.()",
+            queue=False, show_progress="hidden",
+        )
 
     logger.info("Workspace recovery registered for %d components", len(specs))
     return WorkspaceRecoveryHandles(

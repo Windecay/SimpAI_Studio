@@ -15,6 +15,7 @@ import uuid
 import wave
 import functools
 import mimetypes
+from pathlib import Path
 from urllib.parse import unquote
 
 try:
@@ -64,7 +65,10 @@ from ui.generation_performance import force_generation_preview, generation_previ
 from ui.generation_sync import synchronize_generation_inputs
 from ui.layout.floating import floating_card, floating_panel, floating_shell
 from ui.bootstrap import apply_webui_assets, create_root_blocks, launch_root_app, wait_for_frontend_port_release
-from ui.workspace_recovery import install_workspace_recovery
+from ui.workspace_recovery import (
+    WorkspaceMediaRegistry, WorkspaceUploadOwnerMiddleware, _safe_existing_media_path,
+    collect_workspace_components, install_workspace_media_tracking, install_workspace_recovery,
+)
 from ui.frontend_http_guard import configure_frontend_http_guard
 from ui.update_helpers import dataset_update, dropdown_update, gr_update, skip_update as skip_component_update
 from ui.image_tagger_settings import ImageTaggerSignInRequired, create_image_tagger_settings
@@ -8195,8 +8199,13 @@ with shared.gradio_root:
             models_tab_active_state = gr.State(False)
             with gr.Tabs(elem_id="advanced_tabs"):
                 with gr.Tab(label='Setting', elem_id="scrollable-box") as setting_tab:
-                    with gr.Accordion("Preset Introduction", open=False, visible=True, elem_id="preset_instruction_accordion") as preset_instruction:
-                        gr.HTML(value=topbar.preset_instruction(), elem_id="preset_instruction_html")
+                    with gr.Row(elem_id="workspace_preset_tools"):
+                        with gr.Accordion("Preset Guide", open=False, visible=True, elem_id="preset_instruction_accordion") as preset_instruction:
+                            gr.HTML(value=topbar.preset_instruction(), elem_id="preset_instruction_html")
+                        workspace_reset_defaults = gr.Button(
+                            "Restore defaults", size="sm", variant="secondary",
+                            min_width=0, elem_id="workspace_reset_defaults",
+                        )
                     with gr.Row(elem_id="parameter_profile_row", elem_classes=["parameter-profile-row"]):
                         parameter_profile_select = gr.Dropdown(
                             label="Parameter Profile",
@@ -13312,6 +13321,7 @@ with shared.gradio_root:
                     restored_state["__preset"] = source_preset
                     restored_state["scene_frontend"] = scene_frontend
                     restored_state["__preset_prepared"] = preset_prepared
+                    restored_state["__workspace_preset_fingerprint"] = topbar._workspace_preset_fingerprint(preset_content)
                     backend_engine = str(
                         engine_meta.get("backend_engine")
                         or engine_meta.get("engine")
@@ -13362,6 +13372,7 @@ with shared.gradio_root:
                 topbar_params.update(
                     {
                         "__preset": state.get("__preset"),
+                        "__workspace_preset_fingerprint": state.get("__workspace_preset_fingerprint"),
                         "__is_scene_frontend": True,
                         "__scene_theme": state.get("scene_theme"),
                         "__scene_theme_preset": state.get("__scene_theme_preset"),
@@ -13384,16 +13395,85 @@ with shared.gradio_root:
             topbar_params["__scene_theme_event_rejected"] = False
             return state, overwrite_step_update, topbar_params, *sampling_updates
 
-        # Gradio 6 does not continue .then after a JS-only dependency.
-        scene_theme.input(switch_scene_theme_ui_state, inputs=[state_topbar, scene_theme, system_params], outputs=[state_topbar, overwrite_step, system_params, sampler_name, scheduler_name], queue=False, show_progress=False, js='(state,theme,params)=>{try{const pending=(typeof topbarPendingPreset!=="undefined"&&topbarPendingPreset&&Date.now()<topbarPendingPresetUntil)?topbarPendingPreset:""; const latest=(typeof topbarLastPreset!=="undefined"&&topbarLastPreset)?topbarLastPreset:""; const source=String((state&&state.__preset)||pending||latest||(params&&params.__scene_theme_preset)||(params&&params.__preset)||"").trim(); return [state,theme,Object.assign({},params||{},{__scene_theme_event_preset:source})];}catch(e){console.warn("[UI-TRACE] scene_theme_event_context_failed",e);return [state,theme,params];}}') \
+        workspace_media_sources = [
+            uov_input_image, inpaint_input_image, inpaint_mask_image, enhance_input_image,
+            *ip_images, scene_batch_files, uov_batch_files, enhance_batch_files,
+            scene_canvas_image, scene_input_image1, scene_input_image2, scene_input_image3,
+            scene_input_image4, scene_input_image5, scene_input_image6, scene_input_image7,
+            scene_input_image8, scene_video, scene_reference_video, scene_reference_video2,
+            scene_audio, scene_audio2, scene_audio3, sam3_input_video, sam3_mask_video,
+        ]
+        workspace_trim_sources = [scene_video_trim_payload, scene_reference_video_trim_payload,
+                                  scene_reference_video2_trim_payload, sam3_trim_payload]
+        workspace_restore_video_states = {
+            scene_original_video_path: scene_video,
+            scene_reference_video_original_path: scene_reference_video,
+            scene_reference_video2_original_path: scene_reference_video2,
+            sam3_original_video_path: sam3_input_video,
+            sam3_original_mask_path: sam3_mask_video,
+        }
+        workspace_media_state = {
+            cached_input_image: None,
+            scene_video_backup: None,
+            scene_audio_backup: None,
+            scene_original_video_backup: None,
+            **{component: None for component in workspace_restore_video_states},
+            active_video_source: None,
+            resolution_source_meta: "{}",
+            scene_video_first_frame_path: "",
+            **{component: "" for component in workspace_trim_sources},
+            sam3_source_meta: "{}",
+            camera_motion_generated_snapshot: None,
+            camera_motion_status: "",
+        }
+        workspace_media_clear_outputs = [
+            *((component, "" if component in (inpaint_input_image, inpaint_mask_image, scene_canvas_image) else None)
+              for component in workspace_media_sources),
+            *workspace_media_state.items(),
+        ]
+
+        def _clear_theme_workspace_media(state, params):
+            if not params.get("__scene_theme_event_rejected") and state.get("switch_scene_theme"):
+                state.pop("__camera_motion_request", None)
+                return [value if isinstance(component, gr.State) else gr_update(value=value)
+                        for component, value in workspace_media_clear_outputs]
+            return [gr.skip()] * len(workspace_media_clear_outputs)
+
+        def _theme_workspace_prompt_defaults(state, params, *inputs):
+            if params.get("__scene_theme_event_rejected"):
+                return gr.skip(), gr.skip(), gr.skip()
+            prompt_update, readiness = switch_scene_theme_ready_to_gen(state, *inputs)
+            defaults = state.get("__preset_prepared") or {}
+            if isinstance(prompt_update, dict) and "value" not in prompt_update:
+                prompt_update = gr_update(value=defaults.get("prompt", ""))
+            return prompt_update, readiness, gr_update(value=defaults.get("negative_prompt", ""))
+
+        # Every backend stage owns a failure handler so drafts resume saving.
+        scene_theme_event = scene_theme.input(switch_scene_theme_ui_state, inputs=[state_topbar, scene_theme, system_params], outputs=[state_topbar, overwrite_step, system_params, sampler_name, scheduler_name], queue=False, show_progress=False, js='(state,theme,params)=>{try{window.SimpAIWorkspaceRecovery?.beginThemeTransition?.(theme); const pending=(typeof topbarPendingPreset!=="undefined"&&topbarPendingPreset&&Date.now()<topbarPendingPresetUntil)?topbarPendingPreset:""; const latest=(typeof topbarLastPreset!=="undefined"&&topbarLastPreset)?topbarLastPreset:""; const source=String((state&&state.__preset)||pending||latest||(params&&params.__scene_theme_preset)||(params&&params.__preset)||"").trim(); return [state,theme,Object.assign({},params||{},{__scene_theme_event_preset:source})];}catch(e){console.warn("[UI-TRACE] scene_theme_event_context_failed",e);return [state,theme,params];}}')
+        theme_event_start = scene_theme_event["id"]
+        scene_theme_event = scene_theme_event.success(
+            _clear_theme_workspace_media, inputs=[state_topbar, system_params],
+            outputs=[component for component, _ in workspace_media_clear_outputs],
+            queue=False, show_progress=False,
+        ) \
                    .then(switch_scene_theme_safe, inputs=[state_topbar, image_number, scene_canvas_image, scene_input_image1, scene_additional_prompt, scene_additional_prompt_2, scene_theme], outputs=[camera_control_accordion, anglelight_control_accordion, style_transfer_accordion, sam3_video_mask_accordion, pose_studio, gaussian_studio, liveportrait_expression, relight_light_control, scene_resolution_override_accordion, scene_use_resolution_override_checkbox, scene_resolution_override] + scene_params[1:], queue=False, show_progress=False) \
                    .then(_sync_scene_model_params_for_theme, inputs=[state_topbar, model_params_state], outputs=[model_params_state] + model_bridge_rehydrate_targets + [models_js_panel, models_js_payload, models_nav_rehydrate_payload], queue=False, show_progress=False) \
                    .then(fn=lambda model_state: None, inputs=[model_params_state], outputs=None, js="(modelState)=>{try{window.simpleaiApplyPresetModelsPanelState?.({seq:String(Date.now()),model_state:modelState});}catch(e){console.warn('[UI-TRACE] scene_theme_models_panel_apply_failed',e);}return [modelState];}", queue=False, show_progress=False) \
                    .then(fn=lambda state, theme, params: None, inputs=[state_topbar, scene_theme, system_params], js="(state,theme,params)=>{try{const resolvedTheme=String(theme||(state&&state.scene_theme)||'').trim(); const sceneParams=params||state; if(typeof markSimpleAISceneThemeChanged==='function') markSimpleAISceneThemeChanged(resolvedTheme,sceneParams); if(params&&typeof refresh_topbar_status_js==='function') refresh_topbar_status_js(params); if(typeof window.syncSimpleAISceneModeCheckbox==='function') window.syncSimpleAISceneModeCheckbox(sceneParams,resolvedTheme); if(window.SimpAIPoseStudioEditor?.closeScenePreset) window.SimpAIPoseStudioEditor.closeScenePreset(); if(window.SimpAIGaussianStudioEditor?.closeScenePreset) window.SimpAIGaussianStudioEditor.closeScenePreset(); if(window.SimpAILivePortraitExpressionEditor?.closeScenePreset) window.SimpAILivePortraitExpressionEditor.closeScenePreset(); if(window.SimpAILTXGuideEditor?.closeScenePreset) window.SimpAILTXGuideEditor.closeScenePreset(); if(window.SimpAIH3StoryboardEditor?.closeScenePreset) window.SimpAIH3StoryboardEditor.closeScenePreset(); if(state&&typeof reconcileSceneAuxControls==='function') reconcileSceneAuxControls(state, resolvedTheme); if(typeof syncResolutionControlWidgets==='function') syncResolutionControlWidgets();}catch(e){console.warn('[UI-TRACE] scene_aux_reconcile_failed', e);}return [state,theme,params];}", queue=False, show_progress=False) \
                    .then(lambda params: None, inputs=[system_params], js='(params)=>{try{if(window.syncGradio6MountedDynamicVisibilityWithState) window.syncGradio6MountedDynamicVisibilityWithState("scene_theme", params); else if(window.syncGradio6MountedDynamicVisibility) window.syncGradio6MountedDynamicVisibility("scene_theme");}catch(e){console.warn("[UI-TRACE] scene_theme_mounted_visibility_sync_failed", e);}return [params];}', show_progress=False, queue=False) \
-                   .then(switch_scene_theme_ready_to_gen, inputs=[state_topbar, image_number, scene_canvas_image, scene_input_image1, scene_additional_prompt, scene_additional_prompt_2, scene_theme, scene_video, scene_audio], outputs=[prompt, generate_button], queue=False, show_progress=True) \
+                   .then(_theme_workspace_prompt_defaults, inputs=[state_topbar, system_params, image_number, scene_canvas_image, scene_input_image1, scene_additional_prompt, scene_additional_prompt_2, scene_theme, scene_video, scene_audio], outputs=[prompt, generate_button, negative_prompt], queue=False, show_progress=False) \
                    .then(batch_utils.refresh_scene_batch_accordion, inputs=[state_topbar], outputs=[scene_batch_accordion], queue=False, show_progress=False) \
                    .then(batch_utils.refresh_scene_batch_target, inputs=[state_topbar, scene_batch_target], outputs=[scene_batch_target], queue=False, show_progress=False)
+        for event_id in range(theme_event_start, scene_theme_event["id"] + 1):
+            gr.events.Dependency(scene_theme, {"id": event_id}, event_id, None).failure(
+                fn=None, js="() => window.failSimpleAIWorkspaceThemeNavigation?.()",
+                queue=False, show_progress=False,
+            )
+        scene_theme_event.success(
+            fn=None, inputs=system_params,
+            js="(params) => window.completeSimpleAIWorkspaceThemeNavigation?.(params)",
+            queue=False, show_progress=False,
+        )
 
         def scene_aspect_ratio_changed(state, scene_aspect_ratio_value):
             task_method = ""
@@ -13955,7 +14035,9 @@ with shared.gradio_root:
                                   lora_galleries + lora_gallery_visible + lora_current_previews + lora_preview_btns
     reset_layout_values_outputs = reset_layout_value_component_outputs + [model_params_state]
     reset_layout_values_fast_outputs = reset_layout_fast_head_outputs + [reset_layout_value_tail_payload, reset_layout_after_identity_payload, model_params_state]
-    reset_layout_values_nav_outputs = reset_layout_nav_outputs + after_identity + [model_params_state]
+    reset_layout_values_nav_outputs = reset_layout_nav_outputs + after_identity + [
+        model_params_state, models_js_panel, models_nav_rehydrate_payload,
+    ]
 
     def _value_from_update_for_model_state(update, fallback=None):
         if isinstance(update, dict):
@@ -14109,6 +14191,8 @@ with shared.gradio_root:
         return head_updates + [tail_payload, after_identity_payload, model_state_update]
 
     def reset_layout_values_nav_safe(state_params, is_generating, inpaint_mode, use_resolution_override, scene_batch_target, models_tab_active=False, current_model_params_state=None, *current_lora_values):
+        if state_params.get("__workspace_reset_defaults"):
+            current_model_params_state = None
         result = _normalize_reset_layout_values(
             topbar.reset_layout_values(
                 state_params,
@@ -14211,7 +14295,13 @@ with shared.gradio_root:
             model_state_update.get("refiner_model"),
             lora_enabled,
         )
-        return fast_updates + after_identity_updates + [model_state_update]
+        models_update = [gr.skip(), gr.skip()]
+        if state_params.get("__workspace_reset_defaults"):
+            models_update = [
+                gr_update(value=_render_models_js_panel(model_state_update)),
+                gr_update(value=json.dumps({"seq": str(time.time_ns()), "model_state": model_state_update})),
+            ]
+        return fast_updates + after_identity_updates + [model_state_update, *models_update]
 
     reset_image_params_outputs = reset_preset_layout + reset_preset_func + scene_frontend_ctrls + load_data_outputs + [state_topbar, params_note_regen_button, params_note_box]
     parameter_profile_excluded_snapshot_names = {
@@ -14439,6 +14529,19 @@ with shared.gradio_root:
     topbar.reset_layout_ui_outputs_len = len(reset_layout_ui_outputs)
     topbar.reset_layout_scene_offset = len(reset_preset_layout) + len(reset_preset_func)
     topbar.reset_layout_scene_outputs_len = len(scene_frontend_ctrls)
+    workspace_hint = gr.JSON(value={}, visible=False)
+    reset_default_value_outputs = {
+        parameter_profile_select: None,
+        use_resolution_override_checkbox: False,
+        random_aspect_ratio_checkbox: False,
+        random_aspect_ratio_state: None,
+        resolution_original_input_checkbox: False,
+        models_js_payload: "",
+        uov_batch_folder: "",
+        enhance_batch_folder: "",
+        scene_batch_folder: "",
+        **{component: component.value for component in [uov_method, *ip_stops, *ip_weights]},
+    }
     reset_preset_inputs = [prompt, negative_prompt, state_topbar, state_is_generating, inpaint_mode, comfyd_active_checkbox]
     # Gradio 6.x validates component values before callback preprocess.
     # scene_theme/scene_aspect_ratio choices can change during preset switch and
@@ -14544,6 +14647,10 @@ with shared.gradio_root:
         welcome_media_load_fn=load_welcome_media_ui,
         welcome_media_load_inputs=[state_topbar, state_is_generating],
         welcome_media_load_outputs=[welcome_media_title_source, welcome_media_waiting_source, progress_window],
+        reset_defaults_button=workspace_reset_defaults,
+        workspace_hint=workspace_hint,
+        workspace_media_clear_outputs=workspace_media_clear_outputs,
+        reset_default_value_outputs=reset_default_value_outputs,
     )
     topbar_load_chain = bind_topbar_load_chain(
         root_blocks=shared.gradio_root,
@@ -14621,7 +14728,106 @@ with shared.gradio_root:
         welcome_media_load_inputs=[state_topbar, state_is_generating],
         welcome_media_load_outputs=[welcome_media_title_source, welcome_media_waiting_source, progress_window],
     )
-    workspace_recovery = install_workspace_recovery(shared.gradio_root, after_event=topbar_load_chain)
+    workspace_parameter_components = [
+        *ctrls, *load_data_outputs, *scene_params, *reset_preset_func,
+        *workspace_media_sources, *workspace_trim_sources, seed_random, ip_advanced,
+        random_aspect_ratio_checkbox, use_resolution_override_checkbox, resolution_original_input_checkbox,
+        uov_batch_folder, enhance_batch_folder, scene_batch_folder, scene_batch_target,
+    ]
+    workspace_specs = collect_workspace_components(shared.gradio_root, workspace_parameter_components)
+    workspace_media_registry = WorkspaceMediaRegistry(private_store_directory() / "workspace-media.sqlite3")
+
+    def _workspace_request_owner(request):
+        if is_local_mode():
+            return None
+        did = _get_request_identity_did(request)
+        return did if did and not shared.token.is_guest(did) else ""
+
+    def _workspace_media_roots_for_request(state, request):
+        did = topbar._state_user_did(state)
+        local = is_local_mode()
+        if not did:
+            return None, ()
+        if not local:
+            if shared.token.is_guest(did):
+                return did, ()
+            if did != _workspace_request_owner(request):
+                return None, ()
+        from gradio.utils import get_upload_folder
+
+        roots = [Path(shared.token.get_path_in_user_dir(did, "")).resolve()]
+        if local:
+            roots.extend(Path(folder).resolve() for folder in (get_upload_folder(), modules.config.temp_path))
+        else:
+            roots.append(lambda path: workspace_media_registry.allows(did, path))
+        return did, roots
+
+    install_workspace_media_tracking(
+        shared.gradio_root, workspace_media_registry, _workspace_request_owner,
+        workspace_media_sources, workspace_restore_video_states,
+    )
+
+    def _apply_preset_workspace_values(updates, entry, roots, state, model_state, backend):
+        def value(component):
+            update = updates.get(component)
+            return update.get("value") if isinstance(update, dict) else update
+
+        def video_path(component):
+            media = value(component)
+            return media[0] if isinstance(media, tuple) else media
+
+        owner = None if is_local_mode() else topbar._state_user_did(state)
+        originals = {}
+        for component in workspace_restore_video_states.values():
+            preview = video_path(component)
+            saved_original = workspace_media_registry.video_source(owner, component.elem_id, preview) if preview else None
+            original = _safe_existing_media_path(saved_original, roots) if saved_original else None
+            if preview and not original:
+                updates[component]["value"] = None
+            originals[component] = original
+
+        scene_source = originals[scene_video]
+        sam3_source = originals[sam3_input_video]
+        active_source = "sam3" if sam3_source else "scene" if scene_source else None
+        video_meta = build_resolution_video_meta(
+            sam3_source or scene_source, "sam3_input_video" if sam3_source else "scene_video", active_source,
+        )
+        ready = update_scene_media_readiness(
+            state, value(image_number) or 1, value(scene_canvas_image), value(scene_input_image1),
+            value(scene_additional_prompt) or "", value(scene_additional_prompt_2) or "",
+            state.get("scene_theme"), scene_source, value(scene_audio),
+        ) if state.get("scene_frontend") and any(source in updates for source in workspace_media_sources) else gr.skip()
+
+        model_updates = [gr.skip()] * 4
+        models = entry.get("models")
+        if isinstance(models, dict) and models:
+            model_state = _model_params_state_from_models_payload(models, model_state)
+            backend = _apply_model_params_state_to_backend_params(backend, model_state)
+            model_updates = [
+                model_state, backend, gr.update(value=_render_models_js_panel(model_state)),
+                gr.update(value=json.dumps({"seq": str(time.time_ns()), "model_state": model_state})),
+            ]
+        return [
+            *model_updates,
+            *(originals[component] for component in workspace_restore_video_states.values()),
+            active_source, video_meta, video_meta if sam3_source else "{}",
+            util.extract_video_first_frame(scene_source) if scene_source else "",
+            value(scene_audio), ready,
+        ]
+
+    workspace_recovery = install_workspace_recovery(
+        shared.gradio_root, after_event=topbar_load_chain, specs=workspace_specs, state=state_topbar,
+        preset_restore_inputs=[model_params_state, params_backend],
+        preset_restore_outputs=[model_params_state, params_backend, models_js_panel, models_nav_rehydrate_payload,
+                                *workspace_restore_video_states, active_video_source,
+                                resolution_source_meta, sam3_source_meta, scene_video_first_frame_path,
+                                scene_audio_backup, generate_button],
+        apply_preset_values=_apply_preset_workspace_values,
+        media_roots_for_request=_workspace_media_roots_for_request,
+        preset_hidden_fields=lambda state: set(topbar._scene_disvisible_with_optional_inputs(
+            state.get("scene_frontend") or {}, state.get("scene_theme"),
+        )),
+    )
 
 def dump_default_english_config():
     from modules.localization import dump_english_config
@@ -14723,7 +14929,11 @@ app, local_url, share_url = _launch_root_app_with_frontend_port_retry(
         *getattr(modules.config, "paths_upscale_models", [])
     ],
     blocked_paths=[constants.AUTH_FILENAME, str(private_store_directory())],
-    app_kwargs={"middleware": [Middleware(media_library_api.GradioOutputSvgGuard, userhome=modules.config.path_userhome)]},
+    app_kwargs={"middleware": [
+        Middleware(media_library_api.GradioOutputSvgGuard, userhome=modules.config.path_userhome),
+        Middleware(WorkspaceUploadOwnerMiddleware, registry=workspace_media_registry,
+                   owner_for_request=_workspace_request_owner),
+    ]},
     prevent_thread_lock=True
 )
 worker.start_worker()

@@ -1336,6 +1336,12 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
             if (node.title !== value) node.title = value;
             titles.push({ node, value, en: node.dataset.simpaiI18nTitleEn, cn: node.dataset.simpaiI18nTitleCn });
         });
+        if (modelsPanelActiveTaskMethod() === 'ideogram46_t2i_cn') {
+            root.querySelectorAll('[data-simpai-model-field="pe_model"] option').forEach((option) => {
+                const text = modelsPanelOptionLabel('pe', option.value);
+                if (option.textContent !== text) option.textContent = text;
+            });
+        }
         modelsPanelLocalizationStates.set(root, { language, texts, titles });
     }
 
@@ -1666,7 +1672,7 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
             return uniqueModelChoices(catalog.refiner_filenames || ['None', ...modelChoices], currentValue);
         }
         if (type === 'clip') return uniqueModelChoices(catalog.clip_filenames || [], currentValue);
-        if (type === 'pe') return uniqueModelChoices(catalog.pe_filenames || ['None']);
+        if (type === 'pe') return uniqueModelChoices(catalog.pe_filenames || ['None'], catalog.pe_filenames ? '' : currentValue);
         if (type === 'vae') return uniqueModelChoices(catalog.vae_filenames || [], currentValue);
         if (type === 'upscale') return uniqueModelChoices(catalog.upscale_model_filenames || [], currentValue);
         if (type === 'lora') {
@@ -1676,6 +1682,12 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
             return uniqueModelChoices(catalog.lora_filenames || ['None'], current);
         }
         return uniqueModelChoices(modelChoices, currentValue);
+    }
+
+    function modelsPanelOptionLabel(type, value) {
+        if (type !== 'pe' || modelsPanelActiveTaskMethod() !== 'ideogram46_t2i_cn') return value;
+        const key = value === 'None' ? 'Disabled' : 'Enabled';
+        return window.SimpAII18n?.localize?.(key, key, modelsPanelLangSource()) || key;
     }
 
     function populateLiteModelSelect(select) {
@@ -1691,7 +1703,7 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
         choices.forEach((choice) => {
             const option = document.createElement('option');
             option.value = choice;
-            option.textContent = choice;
+            option.textContent = modelsPanelOptionLabel(type, choice);
             option.selected = choice === currentValue;
             fragment.appendChild(option);
         });
@@ -1710,7 +1722,7 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
         const value = String(select.value || '').trim();
         const option = document.createElement('option');
         option.value = value;
-        option.textContent = value;
+        option.textContent = modelsPanelOptionLabel(select.dataset.simpaiSelectType, value);
         option.selected = true;
         select.replaceChildren(option);
         select.value = value;
@@ -1834,7 +1846,7 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
         if (select && !Array.from(select.options || []).some((option) => option.value === choice)) {
             const option = document.createElement('option');
             option.value = choice;
-            option.textContent = choice;
+            option.textContent = modelsPanelOptionLabel(select.dataset.simpaiSelectType, choice);
             select.appendChild(option);
         }
         setNativeValue(select, choice);
@@ -1885,8 +1897,8 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
             option.tabIndex = -1;
             option.setAttribute('aria-posinset', String(index + 1));
             option.setAttribute('aria-setsize', String(choices.length));
-            option.textContent = choice;
-            option.title = choice;
+            option.textContent = modelsPanelOptionLabel(type, choice);
+            option.title = option.textContent;
             option.setAttribute('aria-selected', choice === currentValue ? 'true' : 'false');
             if (choice === currentValue) option.classList.add('is-selected');
             let optionCommitted = false;
@@ -2066,9 +2078,21 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
         panel.querySelectorAll('[data-simpai-lora-enabled]').forEach(syncLoraRowInteractivity);
         syncModelsPanelRefinerAvailability(panel);
         // PE availability belongs to the active task, not the asynchronous file catalog.
-        const peEnabled = /qwen_image21|flux3|^moss_image_sft_aio_cn$|^(?:scene_)?(?:p_h3_image_cn|minimax_h3_r2i_image_cn)$/i.test(modelsPanelActiveTaskMethod());
+        const method = modelsPanelActiveTaskMethod();
+        const ideogram = method === 'ideogram46_t2i_cn';
+        const peEnabled = ideogram || /qwen_image21|flux3|^moss_image_sft_aio_cn$|^(?:scene_)?(?:p_h3_image_cn|minimax_h3_r2i_image_cn)$/i.test(method);
         const peField = panel.querySelector('[data-simpai-model-card="pe"]');
-        if (peField) peField.hidden = !peEnabled;
+        if (peField) {
+            peField.hidden = !peEnabled;
+            const label = peField.querySelector('[data-simpai-i18n-en]');
+            const key = ideogram ? 'Magic Prompt' : 'PE Model';
+            if (label) {
+                const translated = window.SimpAII18n?.localize?.(key, key, { __lang: 'cn' }) || key;
+                label.dataset.simpaiI18nEn = key;
+                label.dataset.simpaiI18nCn = translated;
+                label.textContent = modelsPanelText(key, translated);
+            }
+        }
         const previous = modelsPanelControlStates.get(panel);
         modelsPanelControlStates.set(panel, modelsPanelControlState(panel, previous));
     }
@@ -2130,7 +2154,7 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
             if (!option) {
                 option = document.createElement('option');
                 option.value = normalized;
-                option.textContent = normalized;
+                option.textContent = modelsPanelOptionLabel(select.dataset.simpaiSelectType, normalized);
                 select.replaceChildren(option);
             }
             select.value = normalized;
@@ -2360,9 +2384,11 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
 
     function applyModelsPanel(panel, delay = 0) {
         if (!panel) return;
+        window.SimpAIWorkspaceRecovery?.savePresetModels?.(collectModelsPanelPayload(panel));
         cancelModelsPanelApply();
         applyTimer = setTimeout(() => {
             applyTimer = null;
+            if (window.SimpAIWorkspaceRecovery?.isPresetTransitionActive?.()) return;
             const data = collectModelsPanelPayload(panel);
             syncModelsPanelBridgeControls(panel, data);
             const payload = JSON.stringify(data);

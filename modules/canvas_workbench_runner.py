@@ -33,6 +33,7 @@ CANVAS_EXTRA_BACKEND_ARGS = (
     "moss_spectrum",
     "pe_model",
     "pe_applied_prompt",
+    "ideogram46_original_size",
     "lora_stack",
     "lora_stack_target",
     "upscale_model",
@@ -647,7 +648,7 @@ def _resolve_backend_aspect_ratio(resolution, params, materialized_inputs, skip_
 
     candidates = []
     if isinstance(resolution, dict):
-        candidates.append(resolution.get("aspect_ratio"))
+        candidates.append(resolution.get("aspect_ratio") or resolution.get("default_aspect_ratio"))
     if isinstance(params, dict):
         candidates.extend([params.get("scene_aspect_ratio"), params.get("aspect_ratios_selection")])
     for candidate in candidates:
@@ -1351,6 +1352,8 @@ def _resolve_uov_denoise(uov_method, role):
 
 def build_classic_task_args_preview(payload, materialized_inputs, state_params):
     """Build args preview for a classic (non-scene) preset node."""
+    from modules import ideogram46
+
     preset_node = payload.get("preset_node") if isinstance(payload.get("preset_node"), dict) else {}
     runtime = preset_node.get("runtime") if isinstance(preset_node.get("runtime"), dict) else {}
     preset = preset_node.get("preset") if isinstance(preset_node.get("preset"), dict) else {}
@@ -1442,6 +1445,10 @@ def build_classic_task_args_preview(payload, materialized_inputs, state_params):
     params_backend["lora_stack"] = copy.deepcopy(models.get("lora_stack", []))
     params_backend["lora_stack_target"] = models.get("lora_stack_target", "auto")
     params_backend["pe_model"] = models.get("pe_model", "None")
+    if ideogram46.method_key(task_method) == ideogram46.TEXT_TO_IMAGE:
+        expansion_seed = _int_value(params.get("scene_var_number7"), None)
+        if expansion_seed is not None and 0 <= expansion_seed <= constants.MAX_SEED:
+            params_backend["scene_var_number7"] = expansion_seed
     if task_method == "moss_image_sft_aio_cn":
         params_backend["moss_spectrum"] = models.get("moss_spectrum") is True
     params_backend["pe_applied_prompt"] = params.get("pe_applied_prompt", "")
@@ -1754,6 +1761,9 @@ def build_classic_task_args_preview(payload, materialized_inputs, state_params):
 
 
 def build_canvas_task_args_preview(payload, materialized_inputs, state_params):
+    from modules import ideogram46
+    from enhanced.resolution_preprocess import is_original_resolution_selection
+
     payload, profile_error = _payload_with_parameter_profile(payload, state_params)
     if profile_error:
         raise ValueError(profile_error.get("error") or "parameter profile is unavailable")
@@ -1767,7 +1777,8 @@ def build_canvas_task_args_preview(payload, materialized_inputs, state_params):
     params = preset_node.get("params") if isinstance(preset_node.get("params"), dict) else {}
     preset_defaults = _preset_prompt_defaults(preset_node)
     models = _merged_config_values(_model_config(preset_node))
-    resolution = _merged_config_values(_resolution_config(preset_node))
+    resolution_config = _resolution_config(preset_node)
+    resolution = _merged_config_values(resolution_config)
     generation = _merged_config_values(_generation_config(preset_node))
     generation_api_overrides = _generation_api_overrides(generation)
     styles_config = _merged_config_values(_styles_config(preset_node))
@@ -1797,8 +1808,23 @@ def build_canvas_task_args_preview(payload, materialized_inputs, state_params):
         if score_error:
             raise ValueError(localized_text(state_params, score_error))
     scene_theme = runtime.get("scene_theme") or ""
-    aspect_ratio = _resolve_backend_aspect_ratio(resolution, scene_params, materialized_inputs)
     random_resolution = _resolution_random_aspect_enabled(resolution)
+    ideogram_edit = ideogram46.method_key(task_method) == ideogram46.EDIT
+    size_inputs = materialized_inputs
+    if ideogram_edit:
+        resolution_overrides = resolution_config["overrides"]
+        has_explicit_dimensions = all(_positive_int(resolution_overrides.get(key)) for key in ("width", "height"))
+        original_selection = is_original_resolution_selection(
+            resolution.get("aspect_ratio") or scene_params.get("scene_aspect_ratio"),
+        )
+        manual_dimensions = has_explicit_dimensions and resolution.get("manual") is not False
+        resolution["use_input_aspect"] = not random_resolution and not manual_dimensions and (
+            bool(resolution.get("use_input_aspect"))
+            or original_selection
+        )
+        if resolution["use_input_aspect"]:
+            size_inputs = [item for item in materialized_inputs if item.get("slot") == "scene_canvas_image"]
+    aspect_ratio = _resolve_backend_aspect_ratio(resolution, scene_params, size_inputs)
     if resolution.get("use_input_aspect") and not random_resolution:
         # Dimension overrides and canvas metadata must use the same source size
         # as Auto; preset-default width/height would otherwise force a square.
@@ -1836,6 +1862,8 @@ def build_canvas_task_args_preview(payload, materialized_inputs, state_params):
         "scene_refiner_model": models.get("refiner_model") or "",
         "canvas_scene_schema": copy.deepcopy(preset_node.get("schema") or {}),
     }
+    if ideogram_edit:
+        params_backend["ideogram46_original_size"] = resolution["use_input_aspect"] and _resolution_multiplier(resolution) == 1
     if "sampling_sigmas" in scene_defaults:
         params_backend["sampling_sigmas"] = scene_defaults["sampling_sigmas"]
     logging.getLogger("canvas_workbench").info(

@@ -845,6 +845,7 @@
                 minimax_h3_image_edit: t('MiniMax H3 / image editing prompt', 'MiniMax H3 / 图像编辑提示词'),
                 qwen_natural: t('Qwen / Chinese natural prompt', 'Qwen / 中文自然语言提示词'),
                 flux3_natural: t('Flux3 image prompt', 'Flux3 图像提示词'),
+                ideogram46: t('Ideogram 4.6 Prompt', undefined, { __lang: languageCall('runtimeUiLang', 'en') }),
                 moss_image: t('MOSS-Image prompt', 'MOSS-Image 提示词'),
                 moss_reference: t('MOSS Reference prompt', undefined, { __lang: languageCall('runtimeUiLang', 'en') }),
                 wan_video_cn: t('Wan / Chinese video prompt', 'Wan / 中文视频动态提示词'),
@@ -880,6 +881,7 @@
             if (key === 'anima') return 'Final prompt target: Anima hybrid prompt. Write English Anima/Danbooru anchors first, then short English nltags control sentences when useful. Do not write a generic Qwen paragraph or Chinese prompt.';
             if (key === 'wan_video_cn') return 'Final prompt target: Wan / UMT5 Chinese video prompt. Write Chinese natural language focused on action progression, camera movement, temporal continuity, and what remains stable.';
             if (key === 'flux3_natural') return 'Final prompt target: FLUX 3. Write English prose while keeping on-image wording verbatim in its original language inside straight double quotes. Describe the complete frame for text-to-image, or the specific change and preservation clause for editing. Refer to the first image, second image and so on naturally, without Qwen or H3 labels.';
+            if (key === 'ideogram46') return 'Final prompt target: Ideogram 4.6. Keep literal lettering and any user-supplied structured caption. Use natural-language image numbers, with the main image first and empty reference slots skipped.';
             if (key === 'moss_image') return 'Final prompt target: MOSS-Image. Read the MOSS prompt skill. Match the language of the original user request: Chinese input must produce Chinese prose, and English input must produce English prose. An explicitly requested output language takes priority. Preserve exact visible wording in its original language. Preserve the geometry, literal text, structural field names and caption language of an existing Layout JSON. New layouts use the regional JSON editor and the same generation dimensions.';
             if (key === 'moss_reference') return 'Final prompt target: MOSS-Reference. Write comma-separated English tags for one anime character in the new scene: action, pose, expression, framing and lighting. The reference supplies appearance unless a change is requested. No image-number markers or layout JSON.';
             if (key === 'flux_t5_en') return 'Final prompt target: FLUX/T5XXL English prompt. The final prompt must be English natural language only; no Chinese characters.';
@@ -1008,7 +1010,9 @@
             if (key === 'unknown_default' && isH3ImageEdit) key = 'minimax_h3_image_edit';
             if (key === 'unknown_default' && hasH3Compiler) key = 'minimax_h3';
             if (key === 'unknown_default') {
-                if (/moss[._ -]?(?:(?:image[._ -]?)?edit[._ -]?charref|(?:character[._ -]?)?reference)/i.test(haystack)) {
+                if (/\bideogram[._ -]?4[._-]?6/i.test(haystack)) {
+                    key = 'ideogram46';
+                } else if (/moss[._ -]?(?:(?:image[._ -]?)?edit[._ -]?charref|(?:character[._ -]?)?reference)/i.test(haystack)) {
                     key = 'moss_reference';
                 } else if (/(?:^|[^a-z0-9])moss[._ -]?image(?:[^a-z0-9]|$)/i.test(haystack)) {
                     key = 'moss_image';

@@ -8,6 +8,8 @@
     const INPUT_FALLBACK_SYNC_MS = 2000;
     const SKETCH_HISTORY_LIMIT = 20;
     const SKETCH_HISTORY_MEMORY_BUDGET = 64 * 1024 * 1024;
+    const LARGE_SOURCE_PIXELS = 2048 * 2048;
+    const LARGE_SOURCE_DATA_LENGTH = 512 * 1024;
     const IMAGE_FILE_EXTENSION_RE = /\.(?:png|jpe?g|gif|webp|bmp|avif|tiff?|ico)$/i;
     const SKETCH_CACHE_ENDPOINT = "/simpai/sketch-cache";
     const SKETCH_CACHE_RESOLVE_ENDPOINT = "/simpai/sketch-cache/resolve";
@@ -853,9 +855,14 @@
         canvas.height = height;
     }
 
-    function loadImage(src) {
+    function loadImage(src, decode = false) {
+        const img = new Image();
+        if (decode && typeof img.decode === "function") {
+            img.decoding = "async";
+            img.src = src;
+            return img.decode().then(() => img);
+        }
         return new Promise((resolve, reject) => {
-            const img = new Image();
             img.onload = () => resolve(img);
             img.onerror = reject;
             img.src = src;
@@ -893,8 +900,31 @@
         });
     }
 
+    function waitForSketchPaint() {
+        return new Promise(resolve => {
+            const timer = window.setTimeout(resolve, 100);
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                window.clearTimeout(timer);
+                resolve();
+            }));
+        });
+    }
+
     function isDataImageUrl(value) {
         return /^data:image\//i.test(String(value || ""));
+    }
+
+    async function loadSketchImage(source, large = false) {
+        if (!source) return null;
+        if (large && typeof window.createImageBitmap === "function" && isDataImageUrl(source)) {
+            try {
+                const response = await fetch(source);
+                return await window.createImageBitmap(await response.blob());
+            } catch {
+                // The regular image loader also supports browsers that restrict data URL fetches.
+            }
+        }
+        return loadImage(source, large);
     }
 
     function sketchPerformanceMark(event, data = {}) {
@@ -1328,7 +1358,7 @@
                 <button class="simpai-sketch__button" type="button" data-action="select-retry" hidden><i class="fa-solid fa-rotate-right"></i></button>
                 <button class="simpai-sketch__button" type="button" data-action="select-stop"><i class="fa-solid fa-xmark"></i></button>
             </div>
-            <img class="simpai-sketch__image-proxy" alt="">
+            <img class="simpai-sketch__image-proxy" alt="" decoding="async">
         `;
         root.appendChild(editor);
         syncSketchEmptyLocale(editor);
@@ -2810,6 +2840,8 @@
         let payloadCacheSnapshot = null;
         let payloadCacheTask = null;
         let payloadCacheTaskKey = null;
+        let payloadCacheTaskSequence = null;
+        let pendingSourcePublication = null;
         let payloadLoadFailed = false;
         let payloadLoadTask = null;
 
@@ -2909,15 +2941,17 @@
 
         async function ensureCachedPayload(payload, options = {}) {
             if (!payload || destroyed) return false;
+            const sequence = payloadSequence;
             const existingText = cachedReferenceText(payload);
             if (existingText && options.refresh !== true) {
                 writeInputPayload(existingText, payload, options.write ? options : { change: false });
                 return true;
             }
-            if (payloadCacheTask && sameSketchPayload(payloadCacheTaskKey, payload)) {
+            if (payloadCacheTask && payloadCacheTaskSequence === sequence && sameSketchPayload(payloadCacheTaskKey, payload)) {
                 return payloadCacheTask;
             }
             const key = cloneSketchPayload(payload);
+            const publishOptions = { change: options.publishChange === true };
             const reference = {};
             for (const role of ["image", "mask"]) {
                 if (payloadCacheSnapshot?.payload[role] === payload[role]) {
@@ -2926,19 +2960,20 @@
                 }
             }
             const useInlinePayload = () => {
-                if (destroyed || !sameSketchPayload(lastPayload, payload)) return false;
+                if (destroyed || sequence !== payloadSequence || !sameSketchPayload(lastPayload, payload)) return false;
                 // Cache transport is optional; the generation API accepts the original payload.
-                writeInputPayload(JSON.stringify(payload), payload, { change: false });
+                writeInputPayload(JSON.stringify(payload), payload, publishOptions);
                 sketchPerformanceMark("sketch.cache.inline_fallback", { reason: "cache_unavailable" });
                 return true;
             };
             payloadCacheTaskKey = key;
+            payloadCacheTaskSequence = sequence;
             payloadCacheTask = postSketchCachePayload(payload, reference)
                 .then((result) => {
-                    if (destroyed || !sameSketchPayload(lastPayload, payload)) return false;
+                    if (destroyed || sequence !== payloadSequence || !sameSketchPayload(lastPayload, payload)) return false;
                     const reference = rememberCachedReference(payload, result);
                     if (!reference) return useInlinePayload();
-                    writeInputPayload(JSON.stringify(reference), payload, { change: false });
+                    writeInputPayload(JSON.stringify(reference), payload, publishOptions);
                     return true;
                 })
                 .catch((err) => {
@@ -2949,6 +2984,7 @@
                     if (payloadCacheTaskKey === key) {
                         payloadCacheTask = null;
                         payloadCacheTaskKey = null;
+                        payloadCacheTaskSequence = null;
                     }
                 });
             return payloadCacheTask;
@@ -2956,6 +2992,8 @@
 
         function serialize(options = {}) {
             if (destroyed) return;
+            const publication = pendingSourcePublication;
+            pendingSourcePublication = null;
             if (serializeTimer) {
                 clearTimeout(serializeTimer);
                 serializeTimer = null;
@@ -2963,15 +3001,25 @@
             valueDirty = false;
             if (!hasImage) {
                 lastPayload = null;
-                internalWrite = true;
-                setInputValue(input, "", options);
+                if (input.value || lastExternalValue) {
+                    internalWrite = true;
+                    setInputValue(input, "", options);
+                    internalWrite = false;
+                }
                 lastExternalValue = "";
-                internalWrite = false;
                 return;
             }
             const payload = buildSketchPayload();
-            writeInputPayload(cachedReferenceText(payload) || JSON.stringify(payload), payload, options);
-            if (!cachedReferencePayload(payload)) {
+            const cached = cachedReferenceText(payload);
+            if (!cached && publication?.sequence === payloadSequence) {
+                lastPayload = payload;
+                ensureCachedPayload(payload, { publishChange: publication.change });
+                return;
+            }
+            writeInputPayload(cached || JSON.stringify(payload), payload, {
+                ...options, change: publication?.change ?? options.change,
+            });
+            if (!cached) {
                 ensureCachedPayload(payload);
             }
         }
@@ -2984,6 +3032,13 @@
                 clearTimeout(serializeTimer);
                 serializeTimer = null;
             }
+        }
+
+        function cancelPendingSource() {
+            payloadSequence += 1;
+            pasteSequence += 1;
+            pendingSourcePublication = null;
+            payloadLoadTask = null;
         }
 
         async function flush(options = {}) {
@@ -3001,7 +3056,8 @@
             }
             if (payloadLoadFailed) return false;
             // Keep getValue() synchronous while proportion saves finish.
-            if (valueDirty || options.force) serialize(options);
+            const publishingCurrentSource = payloadCacheTask && payloadCacheTaskSequence === payloadSequence;
+            if (valueDirty || (options.force && !publishingCurrentSource)) serialize(options);
             if (outpaintConfig.enabled && (outpaintDirty || outpaintSaveTask)) {
                 if (await saveOutpaintValues() === false) return false;
             }
@@ -3017,7 +3073,7 @@
         function clearImage(options = {}) {
             stopSmartSelection();
             cancelOutpaintSave();
-            payloadSequence += 1;
+            cancelPendingSource();
             exitCropMode();
             hasImage = false;
             sourceImageDataUrl = "";
@@ -3025,8 +3081,11 @@
             redoStack.length = 0;
             lastPayload = null;
             payloadCacheSnapshot = null;
-            bgCtx.clearRect(0, 0, width, height);
-            maskCtx.clearRect(0, 0, width, height);
+            valueDirty = false;
+            payloadLoadFailed = false;
+            width = height = 1;
+            fitCanvas(bgCanvas, width, height);
+            fitCanvas(maskCanvas, width, height);
             proxyImage.removeAttribute("src");
             if (fileInput) {
                 fileInput.value = "";
@@ -3040,7 +3099,7 @@
                 delete root.dataset.layerforgeActive;
             } catch {
             }
-            serialize(options);
+            if (options.syncInput !== false) serialize(options);
             refreshToolbarState();
         }
 
@@ -3054,7 +3113,7 @@
                     lastExternalValue = "";
                     return false;
                 }
-                clearImage({ change: false });
+                clearImage({ syncInput: false });
                 return false;
             }
             exitCropMode();
@@ -3087,17 +3146,27 @@
                 payload = Object.assign({}, payload, resolved);
             }
 
+            let image, mask;
             try {
-                const imageSource = payload.image || payload.mask;
-                const img = await loadImage(imageSource);
+                const decode = Number(payload.width) * Number(payload.height) >= LARGE_SOURCE_PIXELS
+                    || (payload.image?.length || 0) >= LARGE_SOURCE_DATA_LENGTH
+                    || (payload.mask?.length || 0) >= LARGE_SOURCE_DATA_LENGTH;
+                const [decodedImage, decodedMask] = await Promise.allSettled([
+                    loadSketchImage(payload.image, decode),
+                    loadSketchImage(payload.mask, decode),
+                ]);
+                image = decodedImage.value;
+                mask = decodedMask.value;
                 if (sequence !== payloadSequence) return false;
+                if (decodedImage.status === "rejected") throw decodedImage.reason;
+                if (decodedMask.status === "rejected") throw decodedMask.reason;
+                const img = image || mask;
+                if (!img) return false;
                 hasImage = true;
                 resize(img.naturalWidth || img.width || width, img.naturalHeight || img.height || height);
                 bgCtx.clearRect(0, 0, width, height);
                 maskCtx.clearRect(0, 0, width, height);
-                if (payload.image) {
-                    const image = payload.image === imageSource ? img : await loadImage(payload.image);
-                    if (sequence !== payloadSequence) return false;
+                if (image) {
                     bgCtx.drawImage(image, 0, 0, width, height);
                     proxyImage.src = payload.image;
                     sourceImageDataUrl = payload.image;
@@ -3105,17 +3174,16 @@
                     proxyImage.removeAttribute("src");
                     sourceImageDataUrl = "";
                 }
-                if (payload.mask) {
-                    const mask = payload.mask === imageSource ? img : await loadImage(payload.mask);
-                    if (sequence !== payloadSequence) return false;
-                    drawMaskImage(mask);
-                }
+                if (mask) drawMaskImage(mask);
             } catch (err) {
                 if (sequence === payloadSequence) {
                     payloadLoadFailed = true;
                     console.warn("[SimpAI Sketch] Payload image load failed", err);
                 }
                 return false;
+            } finally {
+                image?.close?.();
+                mask?.close?.();
             }
             undoStack.length = 0;
             redoStack.length = 0;
@@ -3149,14 +3217,15 @@
             return task;
         }
 
-        async function openImageDataUrl(dataUrl, options = {}) {
+        async function openImageDataUrl(dataUrl, options = {}, decodedImage = null) {
             if (!dataUrl) return false;
             stopSmartSelection();
             cancelOutpaintSave();
             const sequence = ++payloadSequence;
+            payloadLoadTask = null;
             try {
                 exitCropMode();
-                const img = await loadImage(dataUrl);
+                const img = decodedImage || await loadImage(dataUrl, dataUrl.length >= LARGE_SOURCE_DATA_LENGTH);
                 if (sequence !== payloadSequence) return false;
                 hasImage = true;
                 resize(img.naturalWidth || img.width, img.naturalHeight || img.height);
@@ -3171,8 +3240,18 @@
                 clearPasteStatus();
                 empty.style.display = "none";
                 updateStageDisplay();
-                serialize({ change: options.change !== false });
                 refreshToolbarState();
+                const change = options.change !== false;
+                if (width * height >= LARGE_SOURCE_PIXELS || dataUrl.length >= LARGE_SOURCE_DATA_LENGTH) {
+                    // The user can see and clear the image while the bridge is publishing it.
+                    markDirty();
+                    const publication = { sequence, change };
+                    pendingSourcePublication = publication;
+                    await waitForSketchPaint();
+                    if (destroyed || sequence !== payloadSequence) return false;
+                    if (pendingSourcePublication !== publication) return true;
+                }
+                serialize({ change });
                 return true;
             } catch (err) {
                 console.warn("[SimpAI Sketch] Image load failed", err);
@@ -3192,12 +3271,22 @@
 
         async function openFile(file, options = {}) {
             if (!file) return false;
+            const sequence = ++payloadSequence;
+            let bitmap = null;
             try {
-                const dataUrl = await readBlobAsDataUrl(file);
-                return await openImageDataUrl(dataUrl, options);
+                const decode = file.size >= LARGE_SOURCE_DATA_LENGTH && typeof window.createImageBitmap === "function"
+                    ? window.createImageBitmap(file)
+                    : null;
+                const [data, decoded] = await Promise.allSettled([readBlobAsDataUrl(file), decode]);
+                bitmap = decoded.status === "fulfilled" ? decoded.value : null;
+                if (destroyed || sequence !== payloadSequence) return false;
+                if (data.status === "rejected") throw data.reason;
+                return await openImageDataUrl(data.value, options, bitmap);
             } catch (err) {
                 console.warn("[SimpAI Sketch] Dropped image file failed", err);
                 return false;
+            } finally {
+                bitmap?.close();
             }
         }
 
@@ -3982,6 +4071,12 @@
                 }
                 return lastPayload ? { ...lastPayload } : null;
             },
+            getWorkspacePayload() {
+                if (destroyed || payloadLoadTask) return undefined;
+                if (!hasImage) return null;
+                if (valueDirty || !lastPayload) return buildSketchPayload();
+                return cachedReferencePayload(lastPayload) || lastPayload;
+            },
             async setValue(value, options = {}) {
                 if (!value) return false;
                 const image = typeof value === "string" ? value : value.image;
@@ -4027,6 +4122,7 @@
             flushOutpaint: saveOutpaintValues,
             isMaskDisabled: () => maskDisabled,
             clearImage,
+            cancelPendingSource,
             undo: undoMask,
             redo: redoMask,
             adjustBrushSize,
@@ -4158,7 +4254,7 @@
         window.__simpaiSketchFlushHooksInstalled = true;
         const flushFromOutsideSketch = (event) => {
             try {
-                if (event?.target?.closest?.(".simpai-sketch")) return;
+                if (event?.target?.closest?.(".simpai-sketch, #workspace_reset_defaults")) return;
                 window.SimpAISketch?.flushAll?.();
             } catch {
             }

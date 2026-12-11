@@ -207,6 +207,12 @@
     let projectPersistenceRuntime = null;
     let CANVAS_BACKGROUND_RUN_CONTROLLER = null;
     function setWorkbenchProject(value) {
+        if (value !== project && value?.nodes?.some(node => node?.type === 'preset'
+            && /^(?:scene_)?ideogram46_t2i_cn$/.test(node.runtime?.task_method || ''))) {
+            const entries = getPresetCatalog?.() || [];
+            const ideogram = entries.find(entry => entry.task_method === 'ideogram46_t2i_cn' && !entry.scene);
+            if (ideogram) CANVAS_NODE_FACTORY_CONTROLLER.reconcilePresetNodesWithCatalog(value, [ideogram]);
+        }
         project = value;
         Promise.resolve().then(() => {
             if (project === value) CANVAS_BACKGROUND_RUN_CONTROLLER?.syncProject();
@@ -1355,7 +1361,8 @@
             '576*704', '592*688', '608*672', '640*640', '672*608', '688*592', '704*576',
             '768*896', '784*880', '800*864', '832*832', '864*800', '880*784', '896*768',
             '960*1088', '976*1072', '992*1056', '1024*1024', '1056*992', '1072*976', '1088*960'
-        ]
+        ],
+        Ideogram: ['1440*1440', '1792*1152', '1152*1792', '1024*1024', '2048*2048']
     };
     const CANVAS_AGENT_DEFAULT_SETTINGS = {
         enabled: true,
@@ -5684,6 +5691,7 @@
         ? WORKBENCH_CANVAS_MODEL_CONFIG_RENDERER.createCanvasModelConfigRenderer({
             modelConfigRendererSource: {
                 getModelChoices: (...args) => getModelChoices(...args),
+                localizeCanvasLabel: (...args) => localizeCanvasLabel(...args),
                 normalizeInitialConfigLoras: (...args) => normalizeInitialConfigLoras(...args),
                 modelConfigUsesFilter: (...args) => modelConfigUsesFilter(...args),
                 renderNodeStateBadges: (...args) => renderNodeStateBadges(...args),

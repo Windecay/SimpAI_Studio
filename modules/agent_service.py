@@ -682,6 +682,8 @@ class AgentService:
             if value is None or value == "":
                 continue
             props = (info.get("generation_config_props") or {}).get(key) or {}
+            if props.get("visible") is False and key in hidden:
+                continue
             field = {"type": kind, "title": translations.get(label, label), "default": value}
             if props.get("interactive") is False:
                 field["readOnly"] = True

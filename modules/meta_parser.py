@@ -58,6 +58,8 @@ def resolve_engine_class_display(template_engine, task_method):
             return 'Music3'
         if normalized_method.removeprefix('scene_').startswith('yue2_'):
             return 'YuE2'
+        if normalized_method.removeprefix('scene_').startswith('ideogram46_'):
+            return 'Ideogram'
         return {
             'sd15_aio': 'SD15',
             'il_v_pre_aio': 'Illustrious',

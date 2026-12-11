@@ -1,5 +1,10 @@
 # SimpAI Studio Agent 指南
 
+## 禁止切换到 isolated 节点模式
+
+- 禁止使用 `--node-type isolated` 或 `--node-type=isolated`。同样禁止通过启动器配置、测试脚本的 `sys.argv` 或直接调用 `reset_node_mode("isolated")` 触发该模式。这个操作会写入身份存储并设置管理员。
+- 另起 Studio 测试实例时，使用独立的 Windows 用户配置与身份存储。单独设置端口、临时目录或 `--userhome-path` 无法隔离身份存储。
+
 ## 创作任务从 API 开始
 
 Studio 已提供统一 Agent API，支持查询预置、模型、参数、路由，上传素材、提交生成任务和读取结果。处理用户的图片、视频、音频创作任务时，优先使用这些接口发现已有能力。完整协议和示例见 [Agent API v1](docs/agent-api-v1.md)。

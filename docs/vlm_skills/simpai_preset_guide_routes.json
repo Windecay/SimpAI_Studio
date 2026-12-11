@@ -10,6 +10,13 @@
   "default_routes": ["overview"],
   "routes": [
     {
+      "key": "ideogram46",
+      "title": {"en": "Ideogram 4.6", "cn": "Ideogram 4.6"},
+      "priority": 980,
+      "keywords": ["ideogram", "magic prompt", "snapback", "海报排版", "包装排版"],
+      "sections": ["Ideogram 4.6"]
+    },
+    {
       "key": "idol",
       "title": {"en": "Idol Image to 3D", "cn": "Idol 单图转 3D"},
       "priority": 970,

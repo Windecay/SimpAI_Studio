@@ -49,6 +49,7 @@
                 clip_model: mergeChoices([defaults.clip_model || 'Default (model)', ...(catalog.clip_filenames || []), values.clip_model]),
                 pe_model: mergeChoices(['None', ...(catalog.pe_filenames || []), values.pe_model]),
                 pe_enabled: !!catalog.pe_enabled,
+                ...(catalog.pe_fixed_label ? { pe_fixed_label: catalog.pe_fixed_label } : {}),
                 vae: mergeChoices([defaults.vae || 'Default (model)', ...(catalog.vae_filenames || []), values.vae]),
                 upscale_model: mergeChoices([defaults.upscale_model || 'default', ...(catalog.upscale_model_filenames || []), values.upscale_model]),
                 lora: mergeChoices(['None', ...presetLoras, ...(catalog.lora_filenames || []), ...selectedLoras])

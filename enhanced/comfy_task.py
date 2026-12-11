@@ -92,6 +92,8 @@ def _model_type_from_name(model_name):
 
 
 def get_comfy_task(user_did, task_class, task_name, task_method, default_params, input_images, options=None):
+    from modules import ideogram46
+
     #print(f'task_class:{task_class}, task_name:{task_name}, task_method:{task_method}')
     total_steps = default_params.pop("display_steps", default_params['steps'])
     sampling_sigmas = default_params.get("sampling_sigmas")
@@ -103,6 +105,15 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
     if progress_profile is not None:
         total_steps = progress_profile.total_steps
     task_method_l = (task_method or "").lower()
+    ideogram_method = ideogram46.method_key(task_method)
+    if ideogram_method in ideogram46.METHODS:
+        default_params["switch_option1"] = ideogram46.should_expand(
+            default_params.get("prompt"), ideogram_method, ideogram46.magic_prompt_enabled(default_params, task_method),
+        )
+    if ideogram_method == ideogram46.TEXT_TO_IMAGE:
+        task_method = task_method_l = ideogram46.TEXT_TO_IMAGE
+        if default_params.get("var_number7") is None and default_params.get("scene_var_number7") is not None:
+            default_params["var_number7"] = default_params["scene_var_number7"]
     yue2_method = yue2_music.method_key(task_method_l)
     if yue2_method == yue2_music.REARRANGE:
         score = default_params.get("scene_additional_prompt_2")
@@ -170,6 +181,17 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
         else:
             default_params.pop("i2i_clip_type", None)
     comfy_params = ComfyTaskParams(default_params, user_did)
+    if ideogram_method in ideogram46.METHODS:
+        comfy_params.update_mapping_rule("vae_model", "VAELoader:vae_model:vae_name")
+    if ideogram_method == ideogram46.TEXT_TO_IMAGE:
+        comfy_params.update_mapping_rule("sampler", "GeneralInput:GeneralInput:sampler")
+        comfy_params.update_mapping_rule("switch_option1", "ComfySwitchNode:Ideogram Prompt Selection:switch")
+        comfy_params.update_mapping_rule("var_number7", "SimpAIIdeogram46MagicPrompt:Magic Prompt:seed")
+    if ideogram_method == ideogram46.EDIT:
+        for name in ("prompt", "width", "height", "steps", "var_number7", "switch_option1", "switch_option2"):
+            comfy_params.update_mapping_rule(name, f"SceneInput:SceneInput:{name}")
+        for title in ("Ideogram Original Width", "Ideogram Original Height", "Ideogram Original Output"):
+            comfy_params.update_mapping_rule("ideogram46_original_size", f"ComfySwitchNode:{title}:switch")
     if yue2_method in yue2_music.METHODS:
         comfy_params.update_mapping_rule("base_model", "CheckpointLoaderSimple:YuE2 Checkpoint:ckpt_name")
         if yue2_method == yue2_music.COVER:
