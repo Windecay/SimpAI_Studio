@@ -5917,7 +5917,7 @@ with shared.gradio_root:
                             with gr.Row():
                                 scene_cloud_config_id = gr.Dropdown(label="Saved configurations", choices=[], value=None, elem_id="scene_cloud_config_id")
                             scene_cloud_name = gr.Textbox(label="Configuration name", value="My Image API", elem_id="scene_cloud_name")
-                            scene_cloud_protocol = gr.Dropdown(label="Protocol", choices=[("Auto", "auto"), ("OpenAI Images", "openai_images"), ("OpenRouter Images", "openrouter_images"), ("OpenAI Chat Image", "openai_chat"), ("SiliconFlow Images", "siliconflow"), ("Nano Banana", "nano_banana"), ("OneThingAI v2", "onethingai_v2")], value="auto", elem_id="scene_cloud_protocol")
+                            scene_cloud_protocol = gr.Dropdown(label="Protocol", choices=[("Auto", "auto"), ("OpenAI Images", "openai_images"), ("OpenRouter Images", "openrouter_images"), ("OpenAI Chat Image", "openai_chat"), ("SiliconFlow Images", "siliconflow"), ("Gemini Native", "gemini_native"), ("Nano Banana", "nano_banana"), ("OneThingAI v2", "onethingai_v2")], value="auto", elem_id="scene_cloud_protocol")
                             scene_cloud_base_url = gr.Textbox(label="API Base URL", placeholder="https://api.example.com/v1", elem_id="scene_cloud_base_url")
                             scene_cloud_api_key = gr.Textbox(label="API Key", type="password", elem_id="scene_cloud_api_key")
                             scene_cloud_model = gr.Dropdown(label="Model", choices=[], value=None, allow_custom_value=True, elem_id="scene_cloud_model")

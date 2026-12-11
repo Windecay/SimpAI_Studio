@@ -30,7 +30,10 @@ from enhanced.simpleai import get_path_in_user_dir
 logger = logging.getLogger(__name__)
 
 CONFIG_FILENAME = ".cloud_image_configs.json"
-PROTOCOLS = ("auto", "openai_images", "openai_chat", "openrouter_images", "siliconflow", "nano_banana", "onethingai_v2")
+PROTOCOLS = (
+    "auto", "openai_images", "openai_chat", "openrouter_images", "siliconflow",
+    "gemini_native", "nano_banana", "onethingai_v2",
+)
 ONETHINGAI_POLL_TIMEOUT = 300.0
 ONETHINGAI_POLL_INTERVAL = 2.0
 
@@ -318,6 +321,26 @@ def _extract_images(data):
     return list(dict.fromkeys(result))
 
 
+def _extract_gemini_images(data):
+    result = []
+    candidates = data.get("candidates") if isinstance(data, dict) else None
+    for candidate in candidates or []:
+        content = candidate.get("content") if isinstance(candidate, dict) else None
+        parts = content.get("parts") if isinstance(content, dict) else None
+        for part in parts or []:
+            if not isinstance(part, dict):
+                continue
+            inline_data = part.get("inlineData") or part.get("inline_data")
+            encoded = inline_data.get("data") if isinstance(inline_data, dict) else None
+            if not isinstance(encoded, str) or not encoded:
+                continue
+            try:
+                result.append(("bytes", base64.b64decode(encoded)))
+            except (ValueError, TypeError):
+                continue
+    return list(dict.fromkeys(result))
+
+
 def _decode_data_url(value):
     if not isinstance(value, str) or not value.startswith("data:image/") or "," not in value:
         return None
@@ -358,6 +381,16 @@ def _protocol(protocol, base_url, model):
     lowered_model = model.lower()
     parsed_url = urlsplit(base_url)
     path = parsed_url.path.rstrip("/")
+    if parsed_url.hostname == "api-direct.kimera.cc" and (
+        "nano-banana" in lowered_model or "nano_banana" in lowered_model
+        or ("gemini" in lowered_model and "image" in lowered_model)
+    ):
+        return "gemini_native"
+    if path.endswith("/v1beta") and (
+        "nano-banana" in lowered_model or "nano_banana" in lowered_model
+        or ("gemini" in lowered_model and "image" in lowered_model)
+    ):
+        return "gemini_native"
     if parsed_url.hostname == "api-model.onethingai.com" and (
         not path or path.endswith(("/v2", "/v2/generation"))
     ):
@@ -373,9 +406,18 @@ def _protocol(protocol, base_url, model):
     return "openai_images"
 
 
-def _endpoint(base_url, protocol, editing=False):
+def _endpoint(base_url, protocol, editing=False, model=""):
     value = base_url.rstrip("/")
     path = urlsplit(value).path.rstrip("/")
+    if protocol == "gemini_native":
+        parsed_url = urlsplit(base_url.strip())
+        path = parsed_url.path.rstrip("/")
+        if not path.endswith("/v1beta"):
+            path = f"{path}/v1beta"
+        model_name = str(model or "").strip().removeprefix("models/")
+        return parsed_url._replace(
+            path=f"{path}/models/{quote(model_name, safe='-._')}:generateContent",
+        ).geturl()
     if protocol == "onethingai_v2":
         parsed_url = urlsplit(base_url.strip())
         path = parsed_url.path.rstrip("/")
@@ -399,6 +441,14 @@ def _endpoint(base_url, protocol, editing=False):
 
 def _models_endpoint(base_url, protocol=None):
     value = str(base_url or "").strip().rstrip("/")
+    if protocol == "gemini_native":
+        parsed_url = urlsplit(value)
+        path = parsed_url.path.rstrip("/")
+        if path.endswith("/v1beta"):
+            path = path[:-len("/v1beta")]
+        if not path.endswith("/v1"):
+            path = f"{path}/v1"
+        return parsed_url._replace(path=f"{path}/models").geturl()
     if protocol == "onethingai_v2":
         parsed_url = urlsplit(_endpoint(value, protocol))
         return parsed_url._replace(
@@ -546,6 +596,84 @@ def _onethingai_payload(model, prompt, size, image_paths):
         "sync_mode": "sync",
         "n": 1,
         "parameters": parameters,
+    }
+
+
+_GEMINI_SUPPORTED_ASPECT_RATIOS = (
+    ("1:8", 1 / 8),
+    ("1:4", 1 / 4),
+    ("9:16", 9 / 16),
+    ("2:3", 2 / 3),
+    ("3:4", 3 / 4),
+    ("4:5", 4 / 5),
+    ("1:1", 1 / 1),
+    ("5:4", 5 / 4),
+    ("4:3", 4 / 3),
+    ("3:2", 3 / 2),
+    ("16:9", 16 / 9),
+    ("21:9", 21 / 9),
+    ("4:1", 4 / 1),
+    ("8:1", 8 / 1),
+)
+
+
+def _gemini_native_aspect_ratio(task, size):
+    selection = str(getattr(task, "aspect_ratios_selection", None) or "").strip()
+    selection = selection.split(",", 1)[0]
+    ratio_value = None
+    for part in selection.split("|"):
+        value = part.strip()
+        ratio_match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)", value)
+        if ratio_match:
+            ratio_width, ratio_height = (float(item) for item in ratio_match.groups())
+            if ratio_width > 0 and ratio_height > 0:
+                ratio_value = ratio_width / ratio_height
+                exact = next(
+                    (ratio for ratio, numeric in _GEMINI_SUPPORTED_ASPECT_RATIOS if ratio == value),
+                    None,
+                )
+                if exact:
+                    return exact
+                continue
+        dimensions_match = re.search(r"(\d+)\s*[x×*]\s*(\d+)", value, re.IGNORECASE)
+        if dimensions_match:
+            width, height = (int(item) for item in dimensions_match.groups())
+            if width > 0 and height > 0:
+                ratio_value = width / height
+    if ratio_value is None:
+        width, height = (int(part) for part in size.split("x"))
+        ratio_value = width / height
+    return min(
+        _GEMINI_SUPPORTED_ASPECT_RATIOS,
+        key=lambda item: abs(ratio_value - item[1]),
+    )[0]
+
+
+def _gemini_native_image_config(task, model, size):
+    width, height = (int(part) for part in size.split("x"))
+    max_side = max(width, height)
+    return {
+        "aspectRatio": _gemini_native_aspect_ratio(task, size),
+        "imageSize": "4K" if max_side >= 3072 else "2K" if max_side >= 1536 else "1K",
+    }
+
+
+def _gemini_native_payload(prompt, image_paths, task, model=""):
+    parts = []
+    for path in image_paths:
+        parts.append({
+            "inlineData": {
+                "mimeType": _mime_type(path),
+                "data": base64.b64encode(Path(path).read_bytes()).decode("ascii"),
+            },
+        })
+    parts.append({"text": prompt})
+    generation_config = {"responseModalities": ["IMAGE"]}
+    size = _size(task)
+    generation_config["imageConfig"] = _gemini_native_image_config(task, model, size)
+    return {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": generation_config,
     }
 
 
@@ -702,6 +830,8 @@ def _request_exception_message(error):
 def _request_timeout(protocol, image_paths):
     has_input_references = bool(image_paths)
     if protocol == "onethingai_v2":
+        return (15, 600)
+    if protocol == "gemini_native":
         return (15, 600)
     if protocol == "openrouter_images" and has_input_references:
         return (15, 600)
@@ -873,7 +1003,11 @@ def generate(task, progressbar, yield_result, stop_processing, started_at):
     image_paths = _image_paths(task)
     size = _size(task)
     session = requests.Session()
-    headers = {"Authorization": f"Bearer {api_key}"}
+    headers = (
+        {"x-goog-api-key": api_key}
+        if protocol == "gemini_native"
+        else {"Authorization": f"Bearer {api_key}"}
+    )
     input_image_bytes = sum(Path(path).stat().st_size for path in image_paths if os.path.isfile(path))
     request_timeout = _request_timeout(protocol, image_paths)
     logger.info(
@@ -929,8 +1063,17 @@ def generate(task, progressbar, yield_result, stop_processing, started_at):
                 rendered_negative_prompt,
             )
             try:
-                endpoint = _endpoint(base_url, protocol, bool(image_paths))
-                if protocol == "onethingai_v2":
+                endpoint = _endpoint(base_url, protocol, bool(image_paths), model=model)
+                if protocol == "gemini_native":
+                    payload = _gemini_native_payload(prompt, image_paths, task, model=model)
+                    response = session.post(
+                        endpoint,
+                        headers={**headers, "Content-Type": "application/json"},
+                        json=payload,
+                        timeout=request_timeout,
+                    )
+                    is_chat_response = False
+                elif protocol == "onethingai_v2":
                     payload = _onethingai_payload(model, prompt, size, image_paths)
                     response = session.post(endpoint, headers={**headers, "Content-Type": "application/json"}, json=payload, timeout=request_timeout)
                     is_chat_response = False
@@ -1026,7 +1169,10 @@ def generate(task, progressbar, yield_result, stop_processing, started_at):
                     continue
             if task.user_cancel_action in ("stop", "skip"):
                 break
-            extracted = _extract_chat_images(response_data) if is_chat_response else _extract_images(response_data)
+            if protocol == "gemini_native":
+                extracted = _extract_gemini_images(response_data)
+            else:
+                extracted = _extract_chat_images(response_data) if is_chat_response else _extract_images(response_data)
             if extracted:
                 batch = {"duration_ms": (time.perf_counter() - request_started) * 1000,
                          "count": len(extracted), "paths": []}
