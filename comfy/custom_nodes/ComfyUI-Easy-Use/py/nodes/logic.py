@@ -942,9 +942,11 @@ class IfElse(io.ComfyNode):
             node_id="easy ifElse",
             category="EasyUse/Logic",
             inputs=[
-                io.Boolean.Input("boolean"),
                 io.AnyType.Input("on_true", lazy=True),
                 io.AnyType.Input("on_false", lazy=True),
+                # Keep the data branch first. Comfy's bypass conversion uses
+                # the input order when replacing a bypassed node output.
+                io.Boolean.Input("boolean"),
             ],
             outputs=[io.AnyType.Output("*")],
         )
