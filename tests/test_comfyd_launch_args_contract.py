@@ -71,7 +71,7 @@ class TestComfydLaunchArgsContract(unittest.TestCase):
         with open(optional_accel_requirements_path, "r", encoding="utf-8") as f:
             cls.optional_accel_requirements_content = f.read()
 
-    def test_compiler_disabled_by_default_without_disabling_dynamic_vram(self):
+    def test_compiler_enabled_by_default_without_disabling_dynamic_vram(self):
         tree = ast.parse(self.content)
         tree.body = [
             node for node in tree.body
@@ -84,16 +84,18 @@ class TestComfydLaunchArgsContract(unittest.TestCase):
         }
         exec(compile(tree, "<comfyd-launch-args>", "exec"), namespace)
         build = namespace["_build_comfyd_launch_args"]
-        for argv in ([], ["--disable-comfy-compiler"], ["--directml"], ["--directml", "0"]):
-            self.assertEqual(build(argv), [["--disable-comfy-compiler"]])
+        for argv in ([], ["--directml"], ["--directml", "0"]):
+            self.assertEqual(build(argv), [])
+        self.assertEqual(build(["--disable-comfy-compiler"]), [["--disable-comfy-compiler"]])
         self.assertEqual(build(["--enable-comfy-compiler"]), [["--enable-comfy-compiler"]])
+        self.assertEqual(build(["--disable-cuda-graphs"]), [["--disable-cuda-graphs"]])
         self.assertEqual(build(["--use-sage-attention"]), [
-            ["--disable-comfy-compiler"], ["--use-sage-attention"],
+            ["--use-sage-attention"],
         ])
         self.assertIn('comfy_compiler_group.add_argument("--enable-comfy-compiler"', self.args_manager_content)
         self.assertIn('comfy_compiler_group.add_argument("--disable-comfy-compiler"', self.args_manager_content)
 
-    def test_direct_comfyd_entry_defaults_compiler_off_before_core_parsing(self):
+    def test_direct_comfyd_entry_defaults_compiler_on_before_core_parsing(self):
         tree = ast.parse(self.comfyd_content)
         tree.body = [
             node for node in tree.body
@@ -102,12 +104,13 @@ class TestComfydLaunchArgsContract(unittest.TestCase):
         namespace = {"argparse": argparse}
         exec(compile(tree, "<comfyd-compiler-args>", "exec"), namespace)
         normalize = namespace["_comfyd_compiler_args"]
-        self.assertEqual(normalize([]), ["--disable-comfy-compiler"])
+        self.assertEqual(normalize([]), [])
         self.assertEqual(normalize(["--disable-comfy-compiler"]), ["--disable-comfy-compiler"])
         self.assertEqual(normalize(["--enable-comfy-compiler"]), [])
         unchanged = ["--port", "8187", "--reserve-vram", "1", "--use-sage-attention"]
-        self.assertEqual(normalize(unchanged), unchanged + ["--disable-comfy-compiler"])
+        self.assertEqual(normalize(unchanged), unchanged)
         self.assertEqual(normalize(unchanged + ["--enable-comfy-compiler"]), unchanged)
+        self.assertEqual(normalize(unchanged + ["--disable-comfy-compiler"]), unchanged + ["--disable-comfy-compiler"])
         with self.assertRaises(SystemExit):
             normalize(["--enable-comfy-compiler", "--disable-comfy-compiler"])
         self.assertLess(
@@ -159,13 +162,13 @@ class TestComfydLaunchArgsContract(unittest.TestCase):
         }
 
         for requirement in [
-            "comfyui-frontend-package==1.59.11",
-            "comfyui-workflow-templates==0.11.114",
-            "comfyui-embedded-docs==0.5.17",
-            "comfy-kitchen==0.2.42",
-            "comfy-aimdo==0.6.0",
+            "comfyui-frontend-package==1.61.17",
+            "comfyui-workflow-templates==0.11.132",
+            "comfyui-embedded-docs==0.5.19",
+            "comfy-kitchen==0.2.43",
+            "comfy-aimdo==0.6.2",
             "Pillow>=10.1.0",
-            "av>=17.0.0",
+            "av>=17.1.0",
             "PyOpenGL>=3.1.8",
             "comfy-angle",
         ]:
@@ -223,34 +226,34 @@ class TestComfydLaunchArgsContract(unittest.TestCase):
             self.assertNotIn(stale_requirement, active_comfy_requirements)
 
         for launcher_requirement in [
-            "('comfyui-frontend-package', '1.59.11', None)",
-            "('comfyui-workflow-templates', '0.11.114', None)",
-            "('comfyui-embedded-docs', '0.5.17', None)",
-            "('comfy-kitchen', '0.2.42', None)",
-            "('comfy-aimdo', '0.6.0', None)",
+            "('comfyui-frontend-package', '1.61.17', None)",
+            "('comfyui-workflow-templates', '0.11.132', None)",
+            "('comfyui-embedded-docs', '0.5.19', None)",
+            "('comfy-kitchen', '0.2.43', None)",
+            "('comfy-aimdo', '0.6.2', None)",
             "('Pillow', None, '>=10.1.0')",
-            "('av', '17.0.0', None)",
+            "('av', '17.1.0', None)",
             "('PyOpenGL', None, '>=3.1.8')",
             "('comfy-angle', None, None)",
         ]:
             self.assertIn(launcher_requirement, self.launch_content)
 
         for updater_requirement in [
-            '("comfyui-frontend-package", "1.59.11", None)',
-            '("comfyui-workflow-templates", "0.11.114", None)',
-            '("comfyui-embedded-docs", "0.5.17", None)',
-            '("comfy-kitchen", "0.2.42", None)',
-            '("comfy-aimdo", "0.6.0", None)',
+            '("comfyui-frontend-package", "1.61.17", None)',
+            '("comfyui-workflow-templates", "0.11.132", None)',
+            '("comfyui-embedded-docs", "0.5.19", None)',
+            '("comfy-kitchen", "0.2.43", None)',
+            '("comfy-aimdo", "0.6.2", None)',
             '("Pillow", None, ">=10.1.0")',
-            '("av", "17.0.0", None)',
+            '("av", "17.1.0", None)',
             '("PyOpenGL", None, ">=3.1.8")',
             '("comfy-angle", None, None)',
         ]:
             self.assertIn(updater_requirement, self.simpleai_update_content)
 
         for relative_path, declaration in [
-            ("forge_neo/webui/modules/launch_utils.py", '("comfy-kitchen", "0.2.42", None)'),
-            ("forge_neo/runtime_backend/source_runtime.py", '("comfy-kitchen", "0.2.42"),'),
+            ("forge_neo/webui/modules/launch_utils.py", '("comfy-kitchen", "0.2.43", None)'),
+            ("forge_neo/runtime_backend/source_runtime.py", '("comfy-kitchen", "0.2.43"),'),
         ]:
             with self.subTest(path=relative_path):
                 path = os.path.join(os.path.dirname(__file__), "..", relative_path)
@@ -472,13 +475,12 @@ class TestComfydLaunchArgsContract(unittest.TestCase):
         self.assertIn("def set_dynamic_vram", self.content)
         self.assertIn("def set_disable_smart_memory", self.content)
 
-    def test_reserved_vram_setting_controls_both_comfyd_headroom_arguments(self):
+    def test_reserved_vram_setting_controls_reserve_vram_without_duplicate_headroom(self):
         self.assertIn("reserved_vram = ads.get_admin_default('reserved_vram')", self.content)
         self.assertIn("[['--reserve-vram', f'{reserved_vram}']]", self.content)
-        self.assertIn("[['--vram-headroom', f'{reserved_vram}']]", self.content)
+        self.assertNotIn("[['--vram-headroom', f'{reserved_vram}']]", self.content)
         self.assertIn("not _launch_arg_was_set(\"--reserve-vram\")", self.content)
-        self.assertIn("not _launch_arg_was_set(\"--vram-headroom\")", self.content)
-        self.assertIn("+ reserve_vram + vram_headroom +", self.content)
+        self.assertIn("+ reserve_vram + fast_mode +", self.content)
         self.assertIn('args_parser.parser.add_argument("--vram-headroom", type=float, default=None', self.args_manager_content)
 
     def test_comfyd_cache_ram_disabled_launches_classic_cache(self):

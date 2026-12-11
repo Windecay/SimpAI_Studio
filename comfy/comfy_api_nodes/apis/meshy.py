@@ -125,6 +125,7 @@ class MeshyRiggingRequest(BaseModel):
     input_task_id: str = Field(...)
     height_meters: float = Field(...)
     texture_image_url: str | None = Field(...)
+    animation_type: str | None = Field(None)
 
 
 class MeshyAnimationRequest(BaseModel):
@@ -143,11 +144,42 @@ class MeshyTextureRequest(BaseModel):
     multiview_image_urls: list[str] | None = Field(None)
 
 
+class MeshyReliefRequest(BaseModel):
+    image_url: str = Field(...)
+    variant: str = Field(...)
+    should_generate_model: bool = Field(...)
+    size_mm: float = Field(...)
+    carving_mode: str = Field(...)
+    carving_depth_mm: float = Field(...)
+    remove_base: bool = Field(...)
+    removal_threshold: float | None = Field(None)
+    base_thickness_mm: float | None = Field(None)
+    bend_mode: str = Field(...)
+    bend_axis: str | None = Field(None)
+    bend_angle: float | None = Field(None)
+    mesh_resolution: int = Field(...)
+    target_formats: list[str] = Field(...)
+    color_mapping: bool = Field(...)
+
+
+class MeshyRiggingCheckRequest(BaseModel):
+    input_task_id: str = Field(...)
+
+
+class MeshyModelEditRequest(BaseModel):
+    input_task_id: str | None = Field(None)
+    model_url: str | None = Field(None)
+    prompt: str = Field(...)
+    reference_image_urls: list[str] | None = Field(None)
+
+
 class MeshyModelsUrls(BaseModel):
     glb: str = Field("")
     fbx: str = Field("")
     usdz: str = Field("")
     obj: str = Field("")
+    stl: str = Field("")
+    three_mf: str = Field("", alias="3mf")
 
 
 class MeshyRiggedModelsUrls(BaseModel):
@@ -199,3 +231,40 @@ class MeshyAnimationResult(BaseModel):
     progress: int = Field(0)
     result: MeshyAnimatedModelsUrls = Field(MeshyAnimatedModelsUrls())
     task_error: MeshyTaskError | None = Field(None)
+
+
+class MeshyReliefResult(BaseModel):
+    id: str = Field(...)
+    status: str = Field(...)
+    progress: int = Field(0)
+    model_urls: MeshyModelsUrls = Field(MeshyModelsUrls())
+    depth_map_url: str = Field("")
+    thumbnail_url: str = Field("")
+    task_error: MeshyTaskError | None = Field(None)
+
+
+class MeshyV2TaskOutput(BaseModel):
+    model_urls: MeshyModelsUrls = Field(MeshyModelsUrls())
+    thumbnail_url: str | None = Field(None)
+
+
+class MeshyV2Task(BaseModel):
+    id: str = Field(...)
+    output: MeshyV2TaskOutput = Field(...)
+
+
+class MeshyRiggingCheckReason(BaseModel):
+    code: str | None = Field(None)
+    message: str | None = Field(None)
+
+
+class MeshyRiggingCheckOutput(BaseModel):
+    riggable: bool = Field(...)
+    animatable: bool = Field(...)
+    animation_type: str = Field(...)
+    reasons: list[MeshyRiggingCheckReason] = Field([])
+
+
+class MeshyRiggingCheckTask(BaseModel):
+    id: str = Field(...)
+    output: MeshyRiggingCheckOutput = Field(...)

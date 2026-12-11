@@ -405,3 +405,11 @@
 - 启动时显式指定 `--vram-headroom` 会使用给定值。`--vram-headroom 0` 对应上游额外余量，仍可使用编译器。显式 `--reserve-vram` 或界面保存的正数预留会停用自动额外余量。两项启动参数都写时，两项都生效。任务开始时优先使用显式 `--reserve-vram`，包括 0。
 - 设备的额外余量在 Comfyd 启动时确定。界面可以即时调整普通预留，在自动与手动之间更改设置后应重启 Comfyd。Studio 支持 `--disable-cuda-graphs` 单独关闭 CUDA 图，便于对照同一工作流。
 - 独立 GPU 进程使用相同的小张量计算和一页 32 MiB 模型内存，在相同的模拟预算压力下，额外余量为 0 时该页仍在显存，自动模式释放了该页。完整生成的速度需在出现停顿的工作流中比较预热后的每步耗时。
+
+## 2026-12-11 上游同步至 ComfyUI 0.48.0
+
+- 将官方 `origin/master` 合并到 `c21722a1c`，保留未提交 merge；Comfyd 私有入口适配上游并发执行器，并保留现有 Memory compiler 默认开启、DynamicVRAM、aimdo 和 offload 策略。显式禁用 compiler 时会同时禁用 CUDA graphs，仍可单独关闭 CUDA graphs。
+- 新增 Ideogram 4.6 本地模型支持，包含参考图条件、Magic Prompt 和 Snapback 节点；同时保留上游针对 Turing GPU 的临时兼容处理。
+- 新增 Direct3D-V3、VSA2 等模型支持，修复 P-H3 图像回归，提前释放采样器步数张量，并加入 LTXAV、Qwen Image 2.1 和 Krea2 的 CUDA graphs 支持。执行器支持多工作流并行，云节点和工作流模板也有上游更新。
+- 依赖声明更新为 frontend `1.61.17`、workflow templates `0.11.132`、embedded docs `0.5.19`、`av>=17.1.0`、aimdo `0.6.2` 和 Kitchen `0.2.43`；本次只更新声明，没有安装依赖。
+- compiler 参数与显存预留测试通过（23 项）。Ideogram 4.6、CUDA graphs 和多工作流执行仍需在新依赖和真实权重环境中验证。
