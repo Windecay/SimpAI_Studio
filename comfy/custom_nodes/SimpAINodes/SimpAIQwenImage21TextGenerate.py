@@ -3,6 +3,7 @@ import importlib.util
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 
 import comfy.model_management as model_management
@@ -14,6 +15,10 @@ from comfy_execution.graph_utils import GraphBuilder
 
 
 _catalog_path = Path(__file__).resolve().parents[3] / "modules" / "pe_models.py"
+_project_root = os.fspath(_catalog_path.parents[1])
+if _project_root not in sys.path:
+    sys.path.insert(0, _project_root)
+
 _catalog_spec = importlib.util.spec_from_file_location("simpai_pe_models", _catalog_path)
 _catalog_module = importlib.util.module_from_spec(_catalog_spec)
 _catalog_spec.loader.exec_module(_catalog_module)

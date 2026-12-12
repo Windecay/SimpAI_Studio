@@ -82,8 +82,8 @@ def _sketch_textbox_preprocess(self, payload):
     if not isinstance(data, dict):
         return None
 
-    image_source = sketch_cache.resolve_payload_source(data, "image")
-    mask_source = sketch_cache.resolve_payload_source(data, "mask")
+    image_source = sketch_cache.resolve_payload_source(data, "image", binary=True)
+    mask_source = sketch_cache.resolve_payload_source(data, "mask", binary=True)
     image = _decode_data_url_to_value(image_source, self.image_type, self.image_mode)
     mask = _decode_mask_data_url_to_value(mask_source, self.image_type, self.preserve_mask_color)
     if image is None and mask is None:
@@ -150,11 +150,14 @@ def _attach_simpai_sketch_bridge(
     return component
 
 
-def _decode_data_url_to_pil(data_url: str | None, image_mode: str | None = None):
-    if not isinstance(data_url, str) or "," not in data_url:
-        return None
+def _decode_data_url_to_pil(data_url: str | bytes | None, image_mode: str | None = None):
     try:
-        raw = base64.b64decode(data_url.split(",", 1)[1])
+        if isinstance(data_url, bytes):
+            raw = data_url
+        elif isinstance(data_url, str) and "," in data_url:
+            raw = base64.b64decode(data_url.split(",", 1)[1])
+        else:
+            return None
         image = PILImage.open(BytesIO(raw))
         if image_mode:
             image = image.convert(image_mode)
@@ -163,7 +166,7 @@ def _decode_data_url_to_pil(data_url: str | None, image_mode: str | None = None)
         return None
 
 
-def _decode_data_url_to_value(data_url: str | None, image_type: str, image_mode: str | None = None):
+def _decode_data_url_to_value(data_url: str | bytes | None, image_type: str, image_mode: str | None = None):
     image = _decode_data_url_to_pil(data_url, image_mode)
     if image is None:
         return None
@@ -174,7 +177,7 @@ def _decode_data_url_to_value(data_url: str | None, image_type: str, image_mode:
     return np.array(image)
 
 
-def _decode_mask_data_url_to_value(data_url: str | None, image_type: str, preserve_color: bool = False):
+def _decode_mask_data_url_to_value(data_url: str | bytes | None, image_type: str, preserve_color: bool = False):
     image = _decode_data_url_to_pil(data_url, "RGBA")
     if image is None:
         return None

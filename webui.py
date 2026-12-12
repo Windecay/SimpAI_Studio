@@ -66,7 +66,7 @@ from ui.generation_sync import synchronize_generation_inputs
 from ui.layout.floating import floating_card, floating_panel, floating_shell
 from ui.bootstrap import apply_webui_assets, create_root_blocks, launch_root_app, wait_for_frontend_port_release
 from ui.workspace_recovery import (
-    WorkspaceMediaRegistry, WorkspaceUploadOwnerMiddleware, _safe_existing_media_path,
+    WorkspaceMediaRegistry, WorkspaceUploadOwnerMiddleware, WorkspaceVideoCache, restore_workspace_videos,
     collect_workspace_components, install_workspace_media_tracking, install_workspace_recovery,
 )
 from ui.frontend_http_guard import configure_frontend_http_guard
@@ -661,6 +661,20 @@ def build_resolution_video_meta(video_path, source_id, active_source):
     except Exception as exc:
         logger.warning("Failed to read resolution video meta for %s: %s", video_path, exc)
         return "{}"
+
+_workspace_video_cache = WorkspaceVideoCache()
+
+
+def _workspace_video_details(state, source, active):
+    if not source:
+        return "{}", ""
+    slot = "sam3_input_video" if active == "sam3" else "scene_video"
+    return _workspace_video_cache.read(
+        None if is_local_mode() else topbar._state_user_did(state), source, slot,
+        lambda path: build_resolution_video_meta(path, slot, active),
+        util.extract_video_first_frame if active == "scene" else None,
+    )
+
 
 def get_cookie_value(cookie_string, key):
     pattern = rf'{re.escape(key)}=([^;]+)'
@@ -5608,8 +5622,7 @@ with shared.gradio_root:
                         def on_video_upload(video_path, state_params):
                             if video_path is None:
                                 return None, None, None, "{}", "", ""
-                            meta = build_resolution_video_meta(video_path, "scene_video", "scene")
-                            first_frame_path = util.extract_video_first_frame(video_path)
+                            meta, first_frame_path = _workspace_video_details(state_params, video_path, "scene")
                             try:
                                 preview_path = util.compress_video(video_path)
                                 gr.Info(_studio_text(state_params, "Compression completed!", "视频压缩完成！"))
@@ -5781,7 +5794,7 @@ with shared.gradio_root:
 
                         def on_sam3_video_upload(video_path, state_params):
                             preview_path, original_path, source = sam3_video_mask.on_video_upload_with_preview(video_path, state_params)
-                            meta = build_resolution_video_meta(original_path or video_path, "sam3_input_video", "sam3") if video_path is not None else "{}"
+                            meta, _ = _workspace_video_details(state_params, original_path or video_path, "sam3")
                             return preview_path, original_path, source, meta, "", meta
 
                         def on_sam3_mask_upload(mask_path, original_video_path, video_path, trim_payload, state_params):
@@ -14735,6 +14748,15 @@ with shared.gradio_root:
         uov_batch_folder, enhance_batch_folder, scene_batch_folder, scene_batch_target,
     ]
     workspace_specs = collect_workspace_components(shared.gradio_root, workspace_parameter_components)
+    workspace_video_specs = {
+        spec.component: spec for spec in workspace_specs if spec.component in workspace_restore_video_states.values()
+    }
+    workspace_video_trims = {
+        scene_video: scene_video_trim_payload,
+        scene_reference_video: scene_reference_video_trim_payload,
+        scene_reference_video2: scene_reference_video2_trim_payload,
+        sam3_input_video: sam3_trim_payload,
+    }
     workspace_media_registry = WorkspaceMediaRegistry(private_store_directory() / "workspace-media.sqlite3")
 
     def _workspace_request_owner(request):
@@ -14772,26 +14794,18 @@ with shared.gradio_root:
             update = updates.get(component)
             return update.get("value") if isinstance(update, dict) else update
 
-        def video_path(component):
-            media = value(component)
-            return media[0] if isinstance(media, tuple) else media
-
         owner = None if is_local_mode() else topbar._state_user_did(state)
-        originals = {}
-        for component in workspace_restore_video_states.values():
-            preview = video_path(component)
-            saved_original = workspace_media_registry.video_source(owner, component.elem_id, preview) if preview else None
-            original = _safe_existing_media_path(saved_original, roots) if saved_original else None
-            if preview and not original:
-                updates[component]["value"] = None
-            originals[component] = original
-
-        scene_source = originals[scene_video]
-        sam3_source = originals[sam3_input_video]
-        active_source = "sam3" if sam3_source else "scene" if scene_source else None
-        video_meta = build_resolution_video_meta(
-            sam3_source or scene_source, "sam3_input_video" if sam3_source else "scene_video", active_source,
+        originals = restore_workspace_videos(
+            workspace_media_registry, owner, roots, workspace_video_specs, workspace_video_trims, updates, entry,
         )
+        scene_source = originals.get(scene_video)
+        sam3_source = originals.get(sam3_input_video)
+        active_source = "scene" if scene_source else None
+        if sam3_source and (not scene_source or entry.get("active_video_source") != "scene"):
+            active_source = "sam3"
+        scene_meta, first_frame = _workspace_video_details(state, scene_source, "scene")
+        sam3_meta, _ = _workspace_video_details(state, sam3_source, "sam3")
+        video_meta = sam3_meta if active_source == "sam3" else scene_meta
         ready = update_scene_media_readiness(
             state, value(image_number) or 1, value(scene_canvas_image), value(scene_input_image1),
             value(scene_additional_prompt) or "", value(scene_additional_prompt_2) or "",
@@ -14809,9 +14823,9 @@ with shared.gradio_root:
             ]
         return [
             *model_updates,
-            *(originals[component] for component in workspace_restore_video_states.values()),
-            active_source, video_meta, video_meta if sam3_source else "{}",
-            util.extract_video_first_frame(scene_source) if scene_source else "",
+            *(originals.get(component) for component in workspace_restore_video_states.values()),
+            active_source, video_meta, sam3_meta,
+            first_frame,
             value(scene_audio), ready,
         ]
 

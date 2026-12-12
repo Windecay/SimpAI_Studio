@@ -3432,6 +3432,7 @@ def get_viewer_html() -> str:
     return {
       source: "gradio_video_trim",
       component: "sam3_input_video",
+      workspace_preview: window.SimpAIWorkspaceRecovery?.videoTrimSource?.(video, chainsPreviousTrim ? previous : null),
       trim_start: Math.round(start * 1000) / 1000,
       trim_end: Math.round(end * 1000) / 1000,
       duration: Math.round((end - start) * 1000) / 1000,

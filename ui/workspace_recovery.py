@@ -9,8 +9,9 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import closing
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -28,31 +29,92 @@ _MEDIA_RETENTION_SECONDS = 7 * 24 * 60 * 60
 _LOCAL_MEDIA_OWNER = "local-workspace"
 
 
+def _file_version(path):
+    try:
+        stat = os.stat(path)
+        return f"{stat.st_size}:{stat.st_mtime_ns}" if stat.st_size else None
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _video_preview_path(original):
+    return os.path.splitext(original)[0] + "_preview.mp4"
+
+
+class WorkspaceVideoCache:
+    """Keep only small metadata and paths. The decoded frames stay on disk."""
+
+    def __init__(self, limit=32):
+        self._entries = OrderedDict()
+        self._limit = limit
+        self._lock = threading.Lock()
+
+    def read(self, owner, source, slot, read_meta, extract_frame=None):
+        version = _file_version(source)
+        if not version:
+            return "{}", ""
+        key = (owner, slot, os.path.normcase(os.path.abspath(source)), version)
+        with self._lock:
+            meta, frame, frame_version = self._entries.get(key, (None, "", None))
+        if not meta or meta == "{}":
+            meta = read_meta(source)
+        if extract_frame and (not frame_version or _file_version(frame) != frame_version):
+            frame = extract_frame(source)
+            frame_version = _file_version(frame)
+        with self._lock:
+            self._entries[key] = (meta, frame, frame_version)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._limit:
+                self._entries.popitem(last=False)
+        return meta, frame
+
+
 class WorkspaceMediaRegistry:
     """Remember media delivered to an identity without trusting browser paths."""
 
     def __init__(self, path):
         self.path = Path(path)
+        self._initialized = False
+        self._schema_lock = threading.Lock()
 
     def _connect(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self._initialized:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path, timeout=5)
+        if not self._initialized:
+            with self._schema_lock:
+                try:
+                    if not self._initialized:
+                        self._initialize(connection)
+                        self._initialized = True
+                except Exception:
+                    connection.close()
+                    raise
+        return connection
+
+    @staticmethod
+    def _initialize(connection):
         connection.execute(
             "CREATE TABLE IF NOT EXISTS media "
             "(owner TEXT, path TEXT, size INTEGER, mtime INTEGER, used REAL, PRIMARY KEY(owner,path))"
         )
         connection.execute(
             "CREATE TABLE IF NOT EXISTS video_sources "
-            "(owner TEXT, slot TEXT, preview TEXT, original TEXT, used REAL, PRIMARY KEY(owner,slot,preview))"
+            "(owner TEXT, slot TEXT, preview TEXT, original TEXT, used REAL, preview_version TEXT, "
+            "original_version TEXT, PRIMARY KEY(owner,slot,preview))"
         )
-        return connection
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(video_sources)")}
+        for name in ("preview_version", "original_version"):
+            if name not in columns:
+                connection.execute(f"ALTER TABLE video_sources ADD COLUMN {name} TEXT")
+        connection.execute("CREATE INDEX IF NOT EXISTS video_preview ON video_sources(preview)")
 
-    def remember(self, owner, paths):
-        if not owner:
+    def remember(self, owner, paths, video_sources=()):
+        if not owner and not video_sources:
             return
         rows = []
         now = time.time()
-        for value in paths:
+        for value in set(paths) if owner else ():
             try:
                 path = Path(value).resolve()
                 stat = path.stat()
@@ -60,42 +122,87 @@ class WorkspaceMediaRegistry:
                     rows.append((owner, str(path), stat.st_size, stat.st_mtime_ns, now))
             except (OSError, ValueError, TypeError):
                 continue
-        if rows:
-            with closing(self._connect()) as connection, connection:
+        videos = []
+        for slot, preview, original in video_sources:
+            preview, original = str(Path(preview).resolve()), str(Path(original).resolve())
+            preview_version, original_version = _file_version(preview), _file_version(original)
+            if preview_version and original_version:
+                videos.append((owner or _LOCAL_MEDIA_OWNER, slot, preview, original, now,
+                               preview_version, original_version))
+        if not rows and not videos:
+            return
+        with closing(self._connect()) as connection, connection:
+            if rows:
                 connection.executemany("INSERT OR REPLACE INTO media VALUES (?,?,?,?,?)", rows)
                 connection.execute("DELETE FROM media WHERE used < ?", (now - _MEDIA_RETENTION_SECONDS,))
+            if videos:
+                connection.executemany(
+                    "INSERT OR REPLACE INTO video_sources "
+                    "(owner,slot,preview,original,used,preview_version,original_version) VALUES (?,?,?,?,?,?,?)",
+                    videos,
+                )
+                connection.execute("DELETE FROM video_sources WHERE used < ?", (now - _MEDIA_RETENTION_SECONDS,))
 
     def remember_video_sources(self, owner, sources):
-        if not sources:
-            return
-        now = time.time()
-        rows = [(owner or _LOCAL_MEDIA_OWNER, slot, str(Path(preview).resolve()),
-                 str(Path(original).resolve()), now) for slot, preview, original in sources]
-        with closing(self._connect()) as connection, connection:
-            connection.executemany("INSERT OR REPLACE INTO video_sources VALUES (?,?,?,?,?)", rows)
-            connection.execute("DELETE FROM video_sources WHERE used < ?", (now - _MEDIA_RETENTION_SECONDS,))
+        self.remember(owner, (), sources)
 
     def video_source(self, owner, slot, preview):
-        preview = str(Path(preview).resolve())
-        fallback = None if Path(preview).stem.endswith("_preview") else preview
-        if not self.path.is_file():
-            return fallback
+        return self.video_pairs(owner, {slot: (preview, False)}).get(slot, (None, None))[1]
+
+    def video_pairs(self, owner, candidates):
+        """Resolve all slots in one transaction, even if the displayed file is gone."""
+        if not candidates:
+            return {}
         owner = owner or _LOCAL_MEDIA_OWNER
+        now = time.time()
+        result = {}
         try:
             with closing(self._connect()) as connection, connection:
-                row = connection.execute(
-                    "SELECT original,used FROM video_sources WHERE owner=? AND slot=? AND preview=?",
-                    (owner, slot, preview),
-                ).fetchone()
-                if row and row[1] >= time.time() - _MEDIA_RETENTION_SECONDS:
-                    connection.execute(
-                        "UPDATE video_sources SET used=? WHERE owner=? AND slot=? AND preview=?",
-                        (time.time(), owner, slot, preview),
-                    )
-                    return row[0]
+                for slot, (path, require_mapping) in candidates.items():
+                    try:
+                        preview = str(Path(path).resolve())
+                    except (OSError, RuntimeError, TypeError, ValueError):
+                        continue
+                    row = connection.execute(
+                        "SELECT original,used,preview_version,original_version FROM video_sources "
+                        "WHERE owner=? AND slot=? AND preview=?", (owner, slot, preview),
+                    ).fetchone()
+                    if not require_mapping and (not row or row[0] == preview):
+                        # A draft saved during compression can still point at the upload itself.
+                        proxy = _video_preview_path(preview)
+                        compressed = connection.execute(
+                            "SELECT original,used,preview_version,original_version FROM video_sources "
+                            "WHERE owner=? AND slot=? AND preview=? AND original=? AND used>=?",
+                            (owner, slot, proxy, preview, now - _MEDIA_RETENTION_SECONDS),
+                        ).fetchone()
+                        if compressed:
+                            preview, row = proxy, compressed
+                    if not row:
+                        # A generated preview can have an ordinary filename after Gradio copies it.
+                        if require_mapping or Path(preview).stem.casefold().endswith("_preview"):
+                            continue
+                        if connection.execute(
+                            "SELECT 1 FROM video_sources WHERE preview=? AND original<>preview LIMIT 1",
+                            (preview,),
+                        ).fetchone():
+                            continue
+                        result[slot] = (preview, preview)
+                        continue
+                    original, used, preview_version, original_version = row
+                    if used < now - _MEDIA_RETENTION_SECONDS:
+                        continue
+                    if original_version and _file_version(original) != original_version:
+                        continue
+                    display = preview if not preview_version or _file_version(preview) == preview_version else None
+                    result[slot] = (display, original)
+                    if used < now - 60:
+                        connection.execute(
+                            "UPDATE video_sources SET used=? WHERE owner=? AND slot=? AND preview=?",
+                            (now, owner, slot, preview),
+                        )
         except (OSError, sqlite3.Error):
             logger.warning("Could not read workspace video source", exc_info=True)
-        return fallback
+        return result
 
     def allows(self, owner, path):
         if not owner or not self.path.is_file():
@@ -109,7 +216,7 @@ class WorkspaceMediaRegistry:
                 ).fetchone()
                 valid = bool(found and found[:2] == (stat.st_size, stat.st_mtime_ns)
                              and found[2] >= time.time() - _MEDIA_RETENTION_SECONDS)
-                if valid:
+                if valid and found[2] < time.time() - 60:
                     connection.execute("UPDATE media SET used=? WHERE owner=? AND path=?",
                                        (time.time(), owner, str(path)))
                 return valid
@@ -218,10 +325,8 @@ def install_workspace_media_tracking(blocks, registry, owner_for_request, media_
                     if isinstance(path, str) and path:
                         video_sources.append((preview.elem_id, output_media[preview._id], path))
             try:
-                if owner:
-                    await run_in_threadpool(registry.remember, owner, paths)
-                if video_sources:
-                    await run_in_threadpool(registry.remember_video_sources, owner, video_sources)
+                if owner or video_sources:
+                    await run_in_threadpool(registry.remember, owner, paths, video_sources)
             except (OSError, sqlite3.Error):
                 logger.warning("Could not register workspace media output", exc_info=True)
         return data
@@ -583,12 +688,16 @@ def _path_from_url(value: str) -> str:
     return path
 
 
-def _safe_existing_media_path(value: Any, roots=None) -> str | None:
+def _media_path(value: Any) -> str:
     if isinstance(value, dict):
         value = value.get("path") or value.get("name") or value.get("url")
     if not isinstance(value, (str, os.PathLike)):
-        return None
-    raw_path = _path_from_url(os.fspath(value))
+        return ""
+    return _path_from_url(os.fspath(value))
+
+
+def _safe_existing_media_path(value: Any, roots=None) -> str | None:
+    raw_path = _media_path(value)
     if not raw_path:
         return None
     candidate = Path(raw_path)
@@ -612,6 +721,72 @@ def _safe_existing_media_path(value: Any, roots=None) -> str | None:
         except ValueError:
             continue
     return None
+
+
+def restore_workspace_videos(registry, owner, roots, video_specs, trims, updates, entry):
+    """Keep Gradio's display file separate from the source used for generation."""
+    candidates = {}
+    trimmed = set()
+    originals = dict.fromkeys(video_specs)
+    for component, spec in video_specs.items():
+        update = updates.get(component)
+        if not isinstance(update, dict) or "value" not in update:
+            continue
+        saved = entry["values"].get(spec.key)
+        if not isinstance(saved, dict) or saved.get("signature") != spec.signature:
+            continue
+        raw = saved.get("value")
+        if isinstance(raw, dict) and "video" in raw:
+            raw = raw["video"]
+        if isinstance(raw, list):
+            raw = raw[0] if raw else None
+        path = _media_path(raw)
+        if not path:
+            continue
+        trim_update = updates.get(trims.get(component))
+        trim = trim_update.get("value") if isinstance(trim_update, dict) else None
+        if trim:
+            try:
+                data = json.loads(trim)
+            except (ValueError, TypeError):
+                data = None
+            if isinstance(data, dict) and data.get("source") == "gradio_video_trim":
+                # Gradio uploads cuts of the player as video.mp4, irrespective of the source name.
+                if data.get("component") == component.elem_id:
+                    path = _media_path(data.get("workspace_preview")) or path
+                trimmed.add(component)
+        candidates[component.elem_id] = (path, component in trimmed)
+
+    pairs = registry.video_pairs(owner, candidates)
+    for component in video_specs:
+        update = updates.get(component)
+        if not isinstance(update, dict) or "value" not in update:
+            continue
+        display = update["value"]
+        displayed_path = display[0] if isinstance(display, tuple) else display
+        current = displayed_path
+        preview, source = pairs.get(component.elem_id, (None, None))
+        original = current if source == current else _safe_existing_media_path(source, roots)
+        if component.elem_id == "sam3_output_mask_video":
+            # The displayed mask is frame-matched; its raw upload may even be a still image.
+            originals[component] = (original or current) if current else None
+            continue
+        if not original:
+            update["value"] = None
+            trim_update = updates.get(trims.get(component))
+            if isinstance(trim_update, dict) and "value" in trim_update:
+                trim_update["value"] = ""
+            continue
+        if component not in trimmed:
+            if preview != current:
+                current = _safe_existing_media_path(preview, roots)
+            # SAM3 treats non-sibling files as user edits, so do not feed it a renamed proxy.
+            if component.elem_id == "sam3_input_video" and current != _video_preview_path(original):
+                current = original
+        if not current or current != displayed_path:
+            update["value"] = current or original
+        originals[component] = original
+    return originals
 
 
 def _restore_media_value(spec: WorkspaceComponentSpec, value: Any, *, roots=None) -> Any:
@@ -673,6 +848,9 @@ def _restore_component_value(spec: WorkspaceComponentSpec, entry: Any, *, media_
             for role in ("image", "mask"):
                 if payload.get(f"{role}_ref") and not available.get(f"{role}_ref"):
                     payload.pop(f"{role}_ref", None)
+                    payload.pop(f"{role}_sha256", None)
+            if not any(payload.get(key) for key in ("image", "mask", "image_ref", "mask_ref")):
+                return ""
             value = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
         return value if isinstance(value, str) else gr.skip()
     if spec.kind == "textbox":

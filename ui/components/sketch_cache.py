@@ -24,6 +24,7 @@ _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAX_ENTRY_BYTES = 32 * 1024 * 1024
 _MAX_TOTAL_BYTES = 192 * 1024 * 1024
 _MAX_ENTRIES = 96
+_MAX_HOT_BYTES = 32 * 1024 * 1024
 _CACHE_ROOT = Path(os.getenv("LOCALAPPDATA") or (Path.home() / ".cache")) / "SimpAI" / "sketch-cache"
 
 _lock = threading.RLock()
@@ -193,6 +194,25 @@ def is_ref(value: Any) -> bool:
     return isinstance(value, str) and value.startswith(_REF_PREFIX)
 
 
+def _content_version(path):
+    stat = os.stat(path)
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _remember_verified_locked(entry, version, raw):
+    # Retain compressed bytes only, in the same LRU order as the disk index.
+    entry["verified"] = (version, raw)
+    available = _MAX_HOT_BYTES
+    for item in reversed(_cache.values()):
+        cached = item.get("verified")
+        if cached is None:
+            continue
+        if len(cached[1]) > available:
+            del item["verified"]
+        else:
+            available -= len(cached[1])
+
+
 def _read_verified_cache_content(ref: str, *, owner=None) -> tuple[str, bytes] | None:
     if not is_ref(ref):
         return None
@@ -204,25 +224,30 @@ def _read_verified_cache_content(ref: str, *, owner=None) -> tuple[str, bytes] |
         if entry is None or (owner is not None and owner not in entry.get("owners", [])):
             return None
         try:
-            raw = Path(entry["data_path"]).read_bytes()
+            version = _content_version(entry["data_path"])
+            verified = entry.get("verified")
+            hit = verified is not None and verified[0] == version
+            raw = verified[1] if hit else Path(entry["data_path"]).read_bytes()
         except OSError:
             _cache.pop(ref, None)
             _total_bytes -= int(entry.get("bytes") or 0)
             return None
         digest = str(entry.get("sha256") or "")
-        if not raw or hashlib.sha256(raw).hexdigest() != digest:
+        if not raw or (not hit and hashlib.sha256(raw).hexdigest() != digest):
             _cache.pop(ref, None)
             _total_bytes -= int(entry.get("bytes") or 0)
             _remove_entry_files(entry)
             return None
         _cache.move_to_end(ref)
+        if not hit:
+            _remember_verified_locked(entry, version, raw)
         now = time.time()
-        entry["updated_at"] = now
-        try:
-            os.utime(entry["data_path"], (now, now))
-            os.utime(entry["meta_path"], (now, now))
-        except OSError:
-            pass
+        if now - entry["updated_at"] >= 60:
+            entry["updated_at"] = now
+            try:
+                os.utime(entry["meta_path"], (now, now))
+            except OSError:
+                pass
         return str(entry["mime"]), raw
 
 
@@ -265,6 +290,7 @@ def store_data_url(data_url: str, *, role: str = "image", owner=None) -> dict[st
         }
         _cache[ref] = entry
         _total_bytes += len(raw)
+        _remember_verified_locked(entry, _content_version(data_path), raw)
         _prune_locked()
     return {
         "ref": ref,
@@ -274,24 +300,26 @@ def store_data_url(data_url: str, *, role: str = "image", owner=None) -> dict[st
     }
 
 
-def resolve_data_url(value: Any, *, owner=None) -> str | None:
+def resolve_data_url(value: Any, *, owner=None, binary=False) -> str | bytes | None:
     if not isinstance(value, str):
         return None
     text = value.strip()
-    if text.lower().startswith("data:image/"):
+    if text[:11].lower() == "data:image/":
         return text
     verified = _read_verified_cache_content(text, owner=owner)
     if verified is None:
         return None
     mime, raw = verified
+    if binary:
+        return raw
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
-def resolve_payload_source(payload: dict[str, Any], role: str, *, owner=None) -> str | None:
-    direct = resolve_data_url(payload.get(role), owner=owner)
+def resolve_payload_source(payload: dict[str, Any], role: str, *, owner=None, binary=False) -> str | bytes | None:
+    direct = resolve_data_url(payload.get(role), owner=owner, binary=binary)
     if direct:
         return direct
-    return resolve_data_url(payload.get(f"{role}_ref"), owner=owner)
+    return resolve_data_url(payload.get(f"{role}_ref"), owner=owner, binary=binary)
 
 
 def store_payload(payload: dict[str, Any], *, owner=None) -> dict[str, Any]:

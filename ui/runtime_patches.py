@@ -133,6 +133,47 @@ _SLIDER_VALUE_EFFECT = """\tuser_effect(() => {
 \t\trange_input.value = gradio.props.value.toString();
 \t});"""
 _SLIDER_RANGE_BINDING = "\t\t\tbind_this(input_1, ($$value) => range_input = $$value, () => range_input);"
+_VIDEO_TRIM_EAGER_LOAD = """\tonMount(async () => {
+\t\tffmpeg = await loadFfmpeg();
+\t});"""
+_VIDEO_TRIM_TOGGLE = '\tconst toggleTrimmingMode = () => {'
+_VIDEO_TRIM_LAZY_TOGGLE = """\tconst toggleTrimmingMode = async () => {
+\t\tif (!ffmpeg && mode() !== "edit") {
+\t\t\tconst player = videoElement();
+\t\t\tconst src = player?.src;
+\t\t\tif (!player || processingVideo()) return;
+\t\t\tprocessingVideo(true);
+\t\t\ttry {
+\t\t\t\tconst engine = await loadFfmpeg();
+\t\t\t\tif (!player.isConnected || videoElement() !== player || player.src !== src) {
+\t\t\t\t\tengine.terminate();
+\t\t\t\t\treturn;
+\t\t\t\t}
+\t\t\t\tffmpeg = engine;
+\t\t\t} catch (error) {
+\t\t\t\tif (player.isConnected && player.src === src) window.simpleaiShowLazyAssetLoadMessage?.("videoTrim");
+\t\t\t\tconsole.warn("[Video] Trim engine failed to load", error);
+\t\t\t\treturn;
+\t\t\t} finally {
+\t\t\t\tprocessingVideo(false);
+\t\t\t}
+\t\t}"""
+
+
+def _asset_needs_video_trim_patch(text: str) -> bool:
+    return "function VideoControls(" in text and all(marker in text for marker in (
+        _VIDEO_TRIM_EAGER_LOAD, _VIDEO_TRIM_TOGGLE, "trimVideo(ffmpeg,", "processingVideo(true);",
+        "onDestroy(() =>", 'mode("edit");',
+    ))
+
+
+def _patch_video_trim_asset(text: str) -> str:
+    """Restoring a player must not download and start a WASM worker for each preview."""
+    if not _asset_needs_video_trim_patch(text):
+        return text
+    return text.replace(_VIDEO_TRIM_EAGER_LOAD, "\tonDestroy(() => ffmpeg?.terminate());", 1).replace(
+        _VIDEO_TRIM_TOGGLE, _VIDEO_TRIM_LAZY_TOGGLE, 1,
+    )
 
 
 def _asset_needs_slider_lifecycle_patch(text: str) -> bool:
@@ -741,6 +782,7 @@ def _read_patched_gradio_js_asset(path: Path) -> str | None:
             patched = _patch_connection_reload_asset(patched)
         if not startup_performance_disabled:
             patched = _patch_startup_performance_asset(patched)
+            patched = _patch_video_trim_asset(patched)
         if not heartbeat_disabled:
             patched = _patch_heartbeat_asset(patched)
             patched = _patch_file_preview_asset(patched)
@@ -791,7 +833,7 @@ def _discover_gradio_js_patch_readers() -> dict[str, Callable[[Path], str | None
         )
         needs_startup_performance = (
             not _startup_performance_patch_disabled()
-            and _asset_needs_startup_performance_patch(text)
+            and (_asset_needs_startup_performance_patch(text) or _asset_needs_video_trim_patch(text))
         )
         needs_slider_lifecycle = (
             not _env_flag_enabled("SIMPAI_DISABLE_GRADIO_ASSET_PATCHES")

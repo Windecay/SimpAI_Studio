@@ -718,10 +718,23 @@
             : value;
     }
 
+    function videoTrimSource(video, previous) {
+        if (previous?.workspace_preview) return previous.workspace_preview;
+        const src = video?.getAttribute?.('src') || video?.querySelector?.('source[src]')?.src || video?.currentSrc;
+        if (!src) return '';
+        try {
+            const url = new URL(src, window.location.href);
+            return url.origin === window.location.origin && url.pathname.includes('/gradio_api/file=')
+                ? url.pathname : '';
+        } catch (error) {
+            return '';
+        }
+    }
+
     function saveWorkspaceValue(key, signature, value, fallbackState, kind, options) {
         const settings = options && typeof options === 'object' ? options : {};
         const owner = String(settings.owner || ownerKey());
-        if (!settings.force && captureWritesBlocked()) return workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
+        if (!settings.force && captureWritesBlocked()) return fallbackState || workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
         const params = liveTopbarParams();
         if (kind && ['file', 'image', 'video', 'audio'].includes(kind)) {
             const field = rootNode().querySelector?.(`.simpai-workspace-key-${key}`);
@@ -736,7 +749,7 @@
             settings.entries[key] = entry;
             return;
         }
-        return updateWorkspaceContext(owner, settings, { [key]: entry });
+        return updateWorkspaceContext(owner, kind === 'video' ? { ...settings, videoChanged: true } : settings, { [key]: entry });
     }
 
     function updateWorkspaceContext(owner, settings, entries) {
@@ -749,31 +762,49 @@
         const fingerprint = settings.fingerprint ?? liveTopbarParams().__workspace_preset_fingerprint ?? '';
         const previous = contexts[contextKey];
         const current = previous?.fingerprint && fingerprint && previous.fingerprint !== fingerprint ? null : previous;
+        const replacedSketches = new Set();
+        for (const [key, entry] of Object.entries(entries)) {
+            const old = previous?.values?.[key];
+            if (!old?.value?.__simpai_workspace_sketch || entry.value?.__simpai_workspace_sketch) continue;
+            const recordKey = sketchRecordKey(owner, context, key, old.signature);
+            if (old.value.storage_key === recordKey) replacedSketches.add(recordKey);
+        }
+        let activeVideo = current?.active_video_source;
+        if (settings.entries || settings.videoChanged) {
+            const field = rootNode().querySelector?.('#resolution_source_meta textarea, #resolution_source_meta input');
+            try {
+                const active = JSON.parse(field?.value || '{}').active;
+                if (active === 'scene' || active === 'sam3') activeVideo = active;
+            } catch (error) {}
+        }
         const useOrder = Math.max(0, ...Object.values(contexts).map((record) => Number(record.use_order) || 0)) + 1;
         contexts[contextKey] = {
             context,
             fingerprint,
             values: { ...current?.values, ...entries },
             models: settings.models ?? current?.models ?? null,
+            active_video_source: activeVideo,
             updated_at: now,
             last_used_at: now,
             use_order: useOrder,
         };
-        return storeWorkspaceContexts(snapshot, owner, contexts, contextKey, now);
+        return storeWorkspaceContexts(snapshot, owner, contexts, contextKey, now, replacedSketches);
     }
 
     function saveValue(key, signature, value, fallbackState, kind) {
         return saveWorkspaceValue(key, signature, value, fallbackState, kind);
     }
 
-    function storeWorkspaceContexts(snapshot, owner, contexts, activeKey, now) {
+    function storeWorkspaceContexts(snapshot, owner, contexts, activeKey, now, replacedSketches) {
         const presets = pruneWorkspaceContexts(contexts);
         const workspaces = { ...snapshot.workspaces };
         const active = presets[activeKey];
         // Keep the current-context view for existing reconnect consumers.
         workspaces[owner] = { ...active, presets };
         const next = { schema: 1, workspaces, updated_at: now };
-        saveWorkspaceSnapshot(next, owner);
+        if (saveWorkspaceSnapshot(next, owner) && replacedSketches?.size) {
+            trackSketchWrite(deleteSketchRecords(replacedSketches));
+        }
         return next;
     }
 
@@ -897,6 +928,8 @@
             mask,
             ...(imageRef ? { image_ref: imageRef } : {}),
             ...(maskRef ? { mask_ref: maskRef } : {}),
+            ...(imageRef && source.image_sha256 ? { image_sha256: source.image_sha256 } : {}),
+            ...(maskRef && source.mask_sha256 ? { mask_sha256: source.mask_sha256 } : {}),
             width: Number.isFinite(width) && width > 0 ? width : 0,
             height: Number.isFinite(height) && height > 0 ? height : 0,
         };
@@ -1141,10 +1174,15 @@
     function saveSketchValue(key, signature, elemId, fallbackValue, fallbackState, options) {
         const settings = options && typeof options === 'object' ? options : {};
         const owner = String(settings.owner || ownerKey());
-        if (!settings.force && captureWritesBlocked()) return workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
+        if (!settings.force && captureWritesBlocked()) return fallbackState || workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
         const context = normalizedWorkspaceContext(settings.context || currentWorkspaceContext());
-        const recordKey = sketchRecordKey(owner, context, key, signature);
         const current = currentSketchPayload(elemId, fallbackValue, !!settings.entries || !!settings.force);
+        const payload = current.payload;
+        // An empty canvas or a pair of server references needs no IndexedDB round-trip.
+        if (current.known && !payload?.image && !payload?.mask) {
+            return saveWorkspaceValue(key, signature, payload ? JSON.stringify(payload) : '', fallbackState, 'sketch', settings);
+        }
+        const recordKey = sketchRecordKey(owner, context, key, signature);
         if (context.preset && current.known) {
             trackSketchWrite(writeSketchRecord({
                 id: recordKey,
@@ -1475,6 +1513,7 @@
                         values: validated.values,
                         fingerprint: selected?.fingerprint || '',
                         models: selected?.models || null,
+                        active_video_source: selected?.active_video_source,
                         updated_at: Number(selected?.updated_at || workspace?.updated_at || source.updated_at || Date.now()),
                     },
                 },
@@ -1929,7 +1968,7 @@
                 && typeof request.snapshot.workspaces === 'object'
                 ? request.snapshot
                 : null;
-            const stored = workspaceSnapshot(request.owner);
+            const stored = requestSnapshot ? null : workspaceSnapshot(request.owner);
             const fallback = fallbackState && typeof fallbackState === 'object' ? fallbackState : null;
             const candidate = requestSnapshot || stored || fallback || emptyRestoreSnapshot();
             const saved = workspaceContextRecord(candidate?.workspaces?.[request.owner], request.context);
@@ -2022,7 +2061,7 @@
             // Reconnect can start before the image change callback has saved.
             // Read a completed Gradio preview, leaving pending uploads alone.
             const media = field.querySelector?.(kind === 'image' ? '.image-frame img[src]' : `${kind}[src], ${kind} source[src]`);
-            const src = media?.currentSrc || media?.getAttribute?.('src');
+            const src = media?.getAttribute?.('src') || media?.currentSrc;
             if (!src) return undefined;
             try {
                 const url = new URL(src, window.location.href);
@@ -2692,6 +2731,7 @@
         ownerKey,
         workspaceSnapshot,
         saveValue,
+        videoTrimSource,
         saveSketchValue,
         hydrateSketchSnapshot,
         captureAllWorkspaceFields,

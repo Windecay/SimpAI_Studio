@@ -718,6 +718,7 @@ window.simpleaiRehydrateModelsTabAfterPresetNav = simpleaiRehydrateModelsTabAfte
             poseStudio: ['Pose Studio', 'Pose Studio'],
             gaussianStudio: ['Gaussian Studio', 'Gaussian Studio'],
             livePortraitExpression: ['LivePortrait Expression', 'LivePortrait Expression'],
+            videoTrim: ['Video trimming', '视频裁剪'],
             h3StoryboardEditor: ['H3 Storyboard', 'H3 分镜表'],
             tagCart: ['Tag Cart', '标签选择器'],
             layerForge: ['LayerForge', 'LayerForge'],
@@ -3496,6 +3497,7 @@ document.addEventListener("DOMContentLoaded", function() {
         return {
             source: 'gradio_video_trim',
             component: binding.componentId,
+            workspace_preview: window.SimpAIWorkspaceRecovery?.videoTrimSource?.(video, chainsPreviousTrim ? previous : null),
             trim_start: Math.round(start * 1000) / 1000,
             trim_end: Math.round(end * 1000) / 1000,
             duration: Math.round((end - start) * 1000) / 1000,
