@@ -310,6 +310,7 @@
         'Qwen3.5-9B-abliterated-Q4_K_M',
         'Qwen3.5-9B-abliterated-Q6_K',
         'Qwen3.5-9B-abliterated-Q8_0',
+        'Qwen4-35B-A3B-Unbound-RCO-IQ3_XXS',
         'Gemma4-12B-it-heretic-Q4_K_XL',
         'Qwen3VL-4B-TextEncoder',
         'Custom'

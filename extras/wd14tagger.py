@@ -71,6 +71,9 @@ def default_interrogator(image, threshold=None, character_threshold=None, exclud
     else:
         gpu_context = nullcontext()
     with gpu_context:
+        if not cpu_only:
+            from modules import strata_runtime
+            strata_runtime.release_gpu()
         if not _model_lock.acquire(timeout=25):
             raise TimeoutError("Image tagger is busy")
         try:

@@ -317,8 +317,22 @@ def review(result, value=None, proxy_policy=None):
     message = proposal["message"].strip()
     if not message or len(message) > MAX_MESSAGE_CHARS or re.search(r"</?(?:think|analysis)>|```", message, re.I):
         raise ValueError("autoplay_guidance_proposal_invalid")
+    reasons = pause_reasons(message, guidance, proxy_policy, proposal["needs_confirmation"])
+    return {
+        "status": "paused" if reasons else "accepted",
+        "reason": reasons[0] if reasons else "",
+        "reasons": reasons,
+        "candidate_text": message,
+        "guidance_revision": guidance["revision"],
+        "guidance_signature": signature(guidance),
+        "model_reason": proposal.get("reason", "").strip()[:240],
+    }
+
+
+def pause_reasons(message, guidance, proxy_policy=None, needs_confirmation=False):
+    """Boundaries also apply to freeform proposals without a directed goal."""
     reasons = []
-    if proposal["needs_confirmation"]:
+    if needs_confirmation:
         reasons.append("model_requested_confirmation")
     folded = message.casefold()
     for keyword in guidance["pause_keywords"]:
@@ -335,12 +349,4 @@ def review(result, value=None, proxy_policy=None):
         for category, patterns in _CHOICES.items():
             if any(re.search(pattern, message, re.I) for pattern in patterns):
                 reasons.append(category)
-    return {
-        "status": "paused" if reasons else "accepted",
-        "reason": reasons[0] if reasons else "",
-        "reasons": list(dict.fromkeys(reasons)),
-        "candidate_text": message,
-        "guidance_revision": guidance["revision"],
-        "guidance_signature": signature(guidance),
-        "model_reason": proposal.get("reason", "").strip()[:240],
-    }
+    return list(dict.fromkeys(reasons))

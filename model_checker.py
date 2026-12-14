@@ -25,18 +25,19 @@ from collections import defaultdict
 from multiprocessing import current_process
 
 
-def _load_vosr2_model_files():
+def _load_model_metadata(name):
     # Launcher embedded Python may exclude Studio from sys.path.
-    module_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules", "vosr2_model_files.py")
-    spec = importlib.util.spec_from_file_location("simpai_vosr2_model_files", module_path)
+    module_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules", name + ".py")
+    spec = importlib.util.spec_from_file_location("simpai_" + name, module_path)
     if spec is None or spec.loader is None:
-        raise ImportError(f"Unable to load VOSR2 model file metadata: {module_path}")
+        raise ImportError(f"Unable to load model file metadata: {module_path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-vosr2_model_files = _load_vosr2_model_files()
+vosr2_model_files = _load_model_metadata("vosr2_model_files")
+qwen4_unbound = _load_model_metadata("qwen4_unbound")
 DEFAULT_DOWNLOAD_PREFIX = "https://www.modelscope.cn/models/metercai/SimpleSDXL2/resolve/master/"
 HF_DOWNLOAD_PREFIX = "https://huggingface.co/metercai/SimpleSDXL2/resolve/main/"
 DOWNLOAD_SOURCE = os.getenv("SIMPLEAI_DOWNLOAD_SOURCE", "modelscope").strip().lower()
@@ -2276,6 +2277,8 @@ def get_package_status(packages, package_ids=None):
             if not search_dirs:
                 simplemodels_default = os.path.join(root, "SimpleModels")
                 search_dirs = [os.path.join(simplemodels_default, path_type)]
+            if path_type == "LLM":
+                search_dirs = qwen4_unbound.package_dirs(search_dirs, sub_path)
             found = False
             actual_dir = None
             for base_dir in search_dirs:
@@ -2897,10 +2900,14 @@ def download_file_with_resume(link, file_path, position, result_queue, max_retri
 
             final_file_path = os.path.normpath(file_path)
             partial_file_path = os.path.normpath(partial_file_path)
+            pinned_sha = qwen4_unbound.checksum(link)
+            if pinned_sha and calculate_sha256(partial_file_path).lower() != pinned_sha:
+                os.remove(partial_file_path)
+                raise requests.exceptions.RequestException("GGUF SHA256 校验失败")
             os.rename(partial_file_path, final_file_path)
 
             try:
-                official_sha256 = get_modelscope_file_sha256(link, verbose=False)
+                official_sha256 = None if pinned_sha else get_modelscope_file_sha256(link, verbose=False)
                 if official_sha256:
                     local_sha256 = calculate_sha256(final_file_path)
                     if local_sha256.lower() != official_sha256.lower():
@@ -3093,6 +3100,8 @@ def auto_download_missing_files_with_retry(max_threads=5):
                 )
                 if not sorted_base_dir:
                     sorted_base_dir = [os.path.join(simplemodels_root, path_type)]
+                if path_type == "LLM":
+                    sorted_base_dir = qwen4_unbound.package_dirs(sorted_base_dir, rel_path)
 
                 target_base_dir = None
                 for base_dir in sorted_base_dir:
@@ -4466,6 +4475,14 @@ packages = {'base_package': {'id': 1,
      'preset_sample': [],
  },
 }
+packages["qwen4_unbound_package"] = {
+    "id": qwen4_unbound.PACKAGE_ID,
+    "name": "[63]Qwen4 35B A3B Unbound 多模态模型包",
+    "note": "RCO-IQ3_XXS 双分片，含 Q8_0 视觉组件和内置 MTP。国内使用 HF 镜像，支持 Strata 和 llama.cpp。",
+    "files": qwen4_unbound.package_files(),
+    "info_links": [f"https://huggingface.co/{qwen4_unbound.REPO}/tree/main/RCO-IQ3_XXS"],
+    "preset_sample": [],
+}
 MANUAL_DOWNLOAD_MAP = {
 }
 
@@ -4628,7 +4645,8 @@ def verify_package_strict(package_id, packages):
                 break
 
         config_file = vosr2_model_files.is_vae_config_path(expected_path)
-        target_url = select_download_url(entry) if config_file else entry.get("modelscope_url")
+        pinned_sha = qwen4_unbound.checksum(entry.get("hf_url") or "")
+        target_url = select_download_url(entry) if config_file or pinned_sha else entry.get("modelscope_url")
 
         if found and actual_path:
             print(f"正在计算: {os.path.basename(actual_path)} ...", end="", flush=True)
@@ -4647,8 +4665,8 @@ def verify_package_strict(package_id, packages):
                 continue
 
             # 尝试获取官方SHA256
-            official_sha256 = None
-            if target_url:
+            official_sha256 = pinned_sha
+            if target_url and not official_sha256:
                 official_sha256 = get_modelscope_file_sha256(target_url)
 
             if official_sha256:

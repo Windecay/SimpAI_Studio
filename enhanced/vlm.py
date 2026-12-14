@@ -73,7 +73,7 @@ from modules.custom_llm_api import (
     prepare_completion_request,
     request_json,
 )
-from modules import generation_capture
+from modules import generation_capture, qwen4_unbound
 
 DEFAULT_VLM_VERSION = "Qwen3.5-9B-abliterated-Q4_K_M"
 
@@ -112,6 +112,7 @@ BONSAI_HUGGINGFACE_BASE = (
 )
 COMFY_QWEN3VL_4B_FILE = "qwen3vl_4b_fp8_scaled.safetensors"
 VLM_VERSION_ALIASES = {
+    **dict.fromkeys(qwen4_unbound.ALIASES, qwen4_unbound.VERSION),
     "Gemma3-12B-TextEncoder": "Gemma4-12B-it-heretic-Q4_K_XL",
     f"llamacpp:LLM:{BONSAI_MODEL_DIR}/{BONSAI_GGUF}": BONSAI_VLM_VERSION,
 }
@@ -588,6 +589,7 @@ class VLM:
         "Qwen3.5-9B-abliterated-Q4_K_M": _huihui_qwen35_vlm_config("Q4_K_M"),
         "Qwen3.5-9B-abliterated-Q6_K": _huihui_qwen35_vlm_config("Q6_K"),
         "Qwen3.5-9B-abliterated-Q8_0": _huihui_qwen35_vlm_config("Q8_0"),
+        qwen4_unbound.VERSION: qwen4_unbound.vlm_config(),
         BONSAI_VLM_VERSION: _bonsai_vlm_config(),
         "Gemma4-12B-it-heretic-Q4_K_XL": _gemma4_heretic_vlm_config(),
         "Qwen3VL-4B-TextEncoder": _comfy_textgen_vlm_config(
@@ -669,7 +671,7 @@ class VLM:
                 return str(item.get("id") or version)
         except Exception:
             pass
-        if version.startswith(("llamacpp:", "comfy:")):
+        if version.startswith(("llamacpp:", "comfy:", "strata:")):
             return version
         return cls.DEFAULT_VERSION
 
@@ -869,6 +871,9 @@ class VLM:
     @classmethod
     def get_version_config(cls, version, scan_catalog=True):
         version = VLM_VERSION_ALIASES.get(version, version)
+        if str(version).startswith("strata:"):
+            item = cls.get_version_catalog_item(version)
+            return item.get("runtime_config") if item and item.get("backend") == "strata" else None
         if version in cls.VERSIONS:
             return cls.VERSIONS[version]
         if isinstance(version, str) and version.endswith("-Thinking"):
@@ -1092,7 +1097,7 @@ class VLM:
 
         config_data = cls.get_version_config(version, scan_catalog=False)
         if not config_data:
-            if str(version).startswith(("llamacpp:", "comfy:")):
+            if str(version).startswith(("llamacpp:", "comfy:", "strata:")):
                 with cls.lock:
                     cls.current_version = str(version)
                     cls.model = ""
@@ -1135,7 +1140,7 @@ class VLM:
             cls.model_url = config_data.get("model_url")
             cls.model_urls = config_data.get("model_urls", {})
             model_file_name = config_data.get("model_file")
-            if cls.backend in ("llamacpp", "comfy_textgen") and model_file_name:
+            if cls.backend in ("llamacpp", "comfy_textgen", "strata") and model_file_name:
                 cls.model_file = str(model_file_name)
             elif model_file_name:
                 cls.model_file = os.path.join(cls.model, model_file_name)
@@ -1161,7 +1166,7 @@ class VLM:
         config_data = config_data if isinstance(config_data, dict) else {}
         backend = str(config_data.get("backend") or ("llamacpp" if config_data.get("is_llamacpp") else "transformers"))
         capabilities = list(config_data.get("capabilities") or ["text"])
-        if backend != "llamacpp":
+        if backend not in ("llamacpp", "strata"):
             available = "image" in capabilities
             return {
                 "vision_expected": available,
@@ -1179,6 +1184,10 @@ class VLM:
         mmproj_path = find_model_in_dirs(config.paths_LLM, mmproj_file) if mmproj_file else None
         if not mmproj_path and model_name and mmproj_file:
             mmproj_path = find_model_in_dirs(config.paths_LLM, os.path.join(model_name, mmproj_file))
+        if config_data.get("model_sizes"):
+            from modules.vlm_model_catalog import curated_gguf_files
+            mmproj_path = next((path for name, _, path in curated_gguf_files(config_data, config.paths_LLM)
+                                if name == os.path.basename(mmproj_file)), None)
         vision_available = bool(mmproj_path)
         return {
             "vision_expected": vision_expected,
@@ -1206,6 +1215,13 @@ class VLM:
         model_name = config_data.get("model") or version
         missing = []
         backend = str(config_data.get("backend") or ("llamacpp" if config_data.get("is_llamacpp") else "transformers"))
+        if backend == "llamacpp" and config_data.get("model_sizes"):
+            from modules.vlm_model_catalog import curated_gguf_files
+            return [rel for _, rel, path in curated_gguf_files(config_data, config.paths_LLM) if not path]
+        if backend == "strata":
+            return [name for name in [config_data["model_file"], *config_data["strata_shards"],
+                                      config_data.get("mmproj_file"), config_data.get("ple_file")]
+                    if name and not find_model_in_dirs(config.paths_LLM, name)]
         if backend == "comfy_textgen":
             clip_name = str(config_data.get("clip_name") or config_data.get("model_file") or model_name)
             if not find_model_in_dirs(cls._text_encoder_roots(), clip_name):
@@ -1333,6 +1349,11 @@ class VLM:
     def load_model(self, download=False, *, load_mtp=None, n_ctx=None):
         if VLM.is_custom_version():
             return
+        if VLM.backend == "strata":
+            # Strata loads per request under the shared GPU slot.
+            return
+        from modules import strata_runtime
+        strata_runtime.release_gpu()
         if VLM.backend == "comfy_textgen":
             return
         if VLM.is_llamacpp:
@@ -1345,6 +1366,7 @@ class VLM:
 
             # Check for multi-file download (Qwen3-VL style)
             if VLM.model_urls:
+                sizes = (VLM.get_version_config(VLM.current_version) or {}).get("model_sizes") or {}
                 if not model_dir:
                     model_dir = os.path.join(first_model_dir(config.paths_LLM), VLM.model)
                     existing_model_file = next(iter(VLM.model_urls.keys()), "")
@@ -1357,7 +1379,7 @@ class VLM:
                 all_files_exist = True
                 for file_name in VLM.model_urls:
                     file_path = find_model_in_dirs(config.paths_LLM, os.path.join(VLM.model, file_name)) or os.path.join(model_dir, file_name)
-                    if not os.path.exists(file_path):
+                    if not os.path.isfile(file_path) or (file_name in sizes and os.path.getsize(file_path) != sizes[file_name]):
                         all_files_exist = False
                         break
 
@@ -1366,7 +1388,7 @@ class VLM:
                         from modules.model_loader import load_file_from_url
                         logger.info(f"正在为 {VLM.current_version} 下载模型文件...")
                         for file_name, url in VLM.model_urls.items():
-                            load_file_from_url(url, model_dir=model_dir, file_name=file_name)
+                            load_file_from_url(url, model_dir=model_dir, file_name=file_name, size=sizes.get(file_name, 0))
                     else:
                         logger.warning(f"模型文件缺失，自动下载失败: {model_dir}")
                         return
@@ -1429,7 +1451,8 @@ class VLM:
                 n_ctx=VLM.n_ctx if n_ctx is None else n_ctx,
                 image_min_tokens=VLM.image_min_tokens,
                 image_max_tokens=VLM.image_max_tokens,
-                mmproj_name=VLM.mmproj_file or None,
+                mmproj_name=(f"{VLM.model}/{VLM.mmproj_file}" if VLM.current_version == qwen4_unbound.VERSION
+                             else VLM.mmproj_file or None),
                 vram_policy=VLM.vram_policy,
                 kv_cache_type=VLM.kv_cache_type,
                 load_mtp=VLM.mtp_enabled if load_mtp is None else bool(load_mtp),
@@ -1466,6 +1489,8 @@ class VLM:
         )
 
     def free_model(self):
+        from modules import strata_runtime
+        strata_runtime.close()
         llamacpp_vlm.free_model()
         if VLM.backend == "comfy_textgen":
             comfy_textgen_vlm.free_model()
@@ -1862,6 +1887,40 @@ class VLM:
             # 设置处理状态为True
             self.set_processing_status(True)
             logger.debug("VLM inference_local started")
+
+            if VLM.backend == "strata":
+                from modules import strata_runtime
+                from modules.gpu_task_lock import exclusive_gpu_task
+                with exclusive_gpu_task(cancel_check=cancel_check):
+                    cfg = VLM.get_version_config(VLM.current_version)
+                    if not cfg or cfg.get("backend") != "strata":
+                        raise RuntimeError("Selected Strata model is unavailable.")
+                    if image is not None and not cfg.get("mmproj_file"):
+                        raise RuntimeError(f"{VLM.current_version} supports text input only.")
+                    messages = []
+                    if system_prompt:
+                        messages.append({"role": "system", "content": system_prompt})
+                    content = prompt
+                    if image is not None:
+                        images = image if isinstance(image, (list, tuple)) else [image]
+                        content = [{"type": "text", "text": prompt}] + [
+                            {"type": "image_url", "image_url": {"url": strata_runtime.image_url(value)}}
+                            for value in images]
+                    messages.append({"role": "user", "content": content})
+                    options = {"max_tokens": max_tokens, "temperature": temperature, "top_p": top_p,
+                               "top_k": top_k, "repeat_penalty": repetition_penalty}
+                    if seed is not None and seed >= 0:
+                        options["seed"] = seed
+                    if not enable_thinking:
+                        options["reasoning_effort"] = "none"
+                    if response_format is not None:
+                        options["response_format"] = response_format
+                    with strata_runtime.session(cfg, config.paths_LLM, n_ctx=VLM.n_ctx,
+                                                mtp=load_mtp, cancelled=cancel_check) as (client, _):
+                        choice = client.chat(messages, **options)["choices"][0]
+                        if reject_truncated and choice.get("finish_reason") == "length":
+                            raise PromptActionOutputLimitError("Strata output limit reached.")
+                        return choice["message"]["content"]
 
             if VLM.backend == "comfy_textgen":
                 VLM.ensure_model_files_ready(VLM.current_version)

@@ -3734,7 +3734,7 @@
         function vlmChatContextWindowForVersion(version) {
             const id = String(version || '');
             const item = VLM_MODEL_CATALOG.find(entry => entry?.id === id);
-            const defaultContext = item?.backend === 'llamacpp' ? item.runtime_config?.n_ctx : 0;
+            const defaultContext = ['llamacpp', 'strata'].includes(item?.backend) ? item.runtime_config?.n_ctx : 0;
             return Number(defaultContext || VLM_CONTEXT_WINDOWS[id] || 8192) || 8192;
         }
 

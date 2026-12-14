@@ -562,24 +562,9 @@ def _canvas_vlm_prompt_rewrite_skill_excerpt(doc, target_key, target=None, *, ca
     family = _canvas_vlm_prompt_rewrite_target_family(target_key, target)
     if family == "audio":
         return ""
-    family_heading = {
-        "wan": "## Wan / UMT5 Video Encoders",
-        "flux": "## FLUX.1 / T5XXL Encoders",
-        "qwen": "## Z-image / Qwen Text Encoders",
-        "natural": "## Z-image / Qwen Text Encoders",
-        "natural_en": "## Z-image / Qwen Text Encoders",
-        "natural_zh": "## Z-image / Qwen Text Encoders",
-    }.get(family)
-    selected = ["# Image Prompting And Text Encoder Targets"]
-    target_selection = _canvas_vlm_markdown_section(content, "## Target Selection")
-    if target_selection:
-        selected.append(target_selection)
-    target_section = _canvas_vlm_markdown_section(content, family_heading) if family_heading else ""
-    if target_section:
-        selected.append(target_section)
-    excerpt = "\n\n".join(selected)
+    from modules.prompt_targets import image_prompting_excerpt
     return _canvas_vlm_prompt_rewrite_compact_text(
-        excerpt or content,
+        image_prompting_excerpt(content, family),
         VLM_PROMPT_REWRITE_SKILL_EXCERPT_MAX_CHARS,
     )
 

@@ -60,11 +60,16 @@ LABELS = {
 SCOPE_LABELS = {
     "cn": {"read": "读取自己的预置、素材与任务", "assets.write": "上传素材", "runs.submit": "提交生成任务",
            "runs.cancel": "取消自己的任务", "node.read": "查看节点队列与资源",
-           "models.download": "下载预置所需的共享模型", "vlm.infer": "使用本地语言与视觉模型推理"},
+           "models.download": "下载预置所需的共享模型", "vlm.infer": "使用本地语言与视觉模型推理",
+           "roleplay.read": "读取我的角色扮演卡、开场白和世界书",
+           "characters.read": "读取我的视听角色及参考素材信息", "characters.create": "在我的视听角色库中新建角色卡"},
     "en": {"read": "Read owned presets, assets and runs", "assets.write": "Upload assets",
            "runs.submit": "Submit generation runs", "runs.cancel": "Cancel owned runs",
            "node.read": "Read node queue and resources", "models.download": "Download shared models required by presets",
-           "vlm.infer": "Use local language and vision model inference"},
+           "vlm.infer": "Use local language and vision model inference",
+           "roleplay.read": "Read my roleplay characters, greetings and world books",
+           "characters.read": "Read my audiovisual characters and reference metadata",
+           "characters.create": "Create new audiovisual cards in my library"},
 }
 
 

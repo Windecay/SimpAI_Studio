@@ -351,6 +351,7 @@ def javascript_html():
     head += f'<script type="text/javascript" src="{studio_help_content_path}"></script>\n'
     head += f'<script type="text/javascript" src="{studio_help_path}"></script>\n'
     head += f'<script type="text/javascript" src="{agent_connection_path}"></script>\n'
+    head += f'<script defer src="{webpath("javascript/vlm_model_picker.js")}"></script>\n'
     head += f'<script type="text/javascript" src="{context_menus_js_path}"></script>\n'
     head += f'<script type="text/javascript" src="{localization_js_path}"></script>\n'
     head += f'<script type="text/javascript" src="{gradio_media_replacement_js_path}"></script>\n'
@@ -407,6 +408,7 @@ def css_html():
     head += f'<link rel="stylesheet" property="stylesheet" href="{font_awesome_path}">\n'
     head += f'<link rel="stylesheet" property="stylesheet" href="{font_awesome_fix_path}">\n'
     head += f'<link rel="stylesheet" href="{webpath("css/studio_mesh_viewer.css")}">\n'
+    head += f'<link rel="stylesheet" href="{webpath("css/vlm_model_picker.css")}">\n'
     head += f'<link rel="stylesheet" href="{webpath("css/studio_audio_waveform.css")}">\n'
     return head
 

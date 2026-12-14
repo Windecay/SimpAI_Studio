@@ -41,6 +41,7 @@ class ChatStreamSession:
         self.file_owner_binding = ""
         self.file_pending = None
         self.file_receipts = set()
+        self.local_execution = None
 
     def emit(self, event):
         try:
@@ -78,6 +79,15 @@ class ChatStreamSession:
                 if message.get("id"):
                     self.assistant_messages[message["id"]] = message
             elif event_type in {"status", "progress"}:
+                if event.get("phase") in ("command_started", "command_closed"):
+                    # The decision is final. Preserve the stream cursor without keeping
+                    # an expired approval form, executable path or arguments in replay.
+                    for index, (seq, prior, _, old_size) in enumerate(self.events):
+                        if prior.get("phase") == "command_review":
+                            replacement = {"type": "status", "phase": "command_closed"}
+                            payload = json.dumps(replacement, separators=(",", ":"))
+                            self.events[index] = (seq, replacement, payload, len(payload))
+                            self.event_bytes += len(payload) - old_size
                 self.status = event
             elif event_type == "result":
                 self.result_event = entry
@@ -211,7 +221,7 @@ class ChatStreamRegistry:
         self.lock = threading.Lock()
         self.sessions = {}
 
-    def open(self, payload, owner, runner, *, file_owner_binding=""):
+    def open(self, payload, owner, runner, *, file_owner_binding="", local_commands=False):
         resume = payload.get("_stream_resume") is True
         conversation_id = str(payload.get("conversation_id") or "").strip()
         request_id = str(payload.get("request_id") or "").strip()
@@ -261,6 +271,8 @@ class ChatStreamRegistry:
                     raise StreamRequestError("stream_access_denied", 403)
                 if session.file_owner_binding and session.file_owner_binding != file_owner_binding:
                     raise StreamRequestError("stream_access_denied", 403)
+                if session.local_execution and not local_commands:
+                    raise StreamRequestError("stream_access_denied", 403)
                 if not resume and fingerprint != session.fingerprint:
                     raise StreamRequestError("stream_request_conflict", 409)
                 if after > session.sequence:
@@ -285,13 +297,31 @@ class ChatStreamRegistry:
             session.file_owner_binding = file_owner_binding
             self.sessions[key] = session
             worker_payload = dict(payload)
+            worker_payload.pop("_local_execution", None)
             if file_owner_binding:
                 worker_payload["_file_workspace_relay"] = session.relay_file_tool
+                if local_commands and payload.get("workspace_read_only") is not True:
+                    from modules.vlm_local_execution import LocalExecution
+                    session.local_execution = LocalExecution(session)
+                    worker_payload["_local_execution"] = session.local_execution
             threading.Thread(
                 target=session.run, args=(worker_payload, runner),
                 name="describe-vlm-chat-stream", daemon=True,
             ).start()
             return session, after
+
+    def command_decision(self, owner, binding, reply):
+        from modules.vlm_local_execution import runner
+        key = (str(owner or ""), reply.conversation_id, reply.request_id, "chat")
+        with self.lock:
+            session = self.sessions.get(key)
+        if (not session or not session.local_execution or not binding or session.file_owner_binding != binding
+                or not secrets.compare_digest(session.token, reply.stream_token)):
+            raise StreamRequestError("stream_access_denied", 403)
+        issue = runner().decide(dict(chat=reply.conversation_id, request_id=reply.request_id, id=reply.id,
+                                     allow=reply.allow, directory=reply.directory), owner=session.local_execution)
+        if issue:
+            raise StreamRequestError(issue, 409)
 
     def submit_file_result(self, owner, binding, reply):
         key = (str(owner or ""), reply.conversation_id, reply.request_id, "chat")

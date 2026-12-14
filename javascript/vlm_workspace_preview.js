@@ -305,9 +305,12 @@ export async function createPage(path, read, check) {
         if (event.message || event.target?.tagName === 'SCRIPT') top.postMessage('simpai-workspace-preview-error', '*');
     }, true);
     addEventListener('unhandledrejection', () => top.postMessage('simpai-workspace-preview-error', '*'));`;
-    doc.head.prepend(csp, referrer, location, mapping, reporter);
+    // A detached document inherits the host's base-uri restriction. Add the
+    // virtual base to the serialized sandbox only.
+    doc.head.prepend(csp, referrer, doc.createComment('simpai-preview-base'), mapping, reporter);
     check();
-    return { document: '<!doctype html>\n' + doc.documentElement.outerHTML, limited: flags.has('unavailable') };
+    const source = doc.documentElement.outerHTML.replace('<!--simpai-preview-base-->', () => location.outerHTML);
+    return { document: '<!doctype html>\n' + source, limited: flags.has('unavailable') };
 }
 
 async function replaceAsync(source, pattern, replace) {
@@ -319,10 +322,17 @@ async function replaceAsync(source, pattern, replace) {
     return output + source.slice(offset);
 }
 
-export function mountPage(container, source, title) {
+export function mountPage(container, source, title, previewShell) {
     const frame = document.createElement('iframe');
     frame.setAttribute('sandbox', 'allow-scripts allow-pointer-lock');
     frame.setAttribute('referrerpolicy', 'no-referrer');
+    if (previewShell) {
+        frame.title = title;
+        frame.addEventListener('load', () => frame.contentWindow?.postMessage(source, '*'), { once: true });
+        frame.src = previewShell;
+        container.replaceChildren(frame);
+        return frame;
+    }
     const content = document.createElement('iframe');
     content.setAttribute('sandbox', 'allow-scripts allow-pointer-lock');
     content.setAttribute('referrerpolicy', 'no-referrer');

@@ -1,0 +1,17 @@
+{
+  "platform": "linux_x86_64",
+  "revision": "c818965058f875e1297f69ddd7f4baa29a73d744",
+  "online": {
+    "cu130": {
+      "version": "1.0.1+cu130",
+      "size": 759615847,
+      "sha256": "7498dabfa4901a25daf1eb847a9fa2a52894ea17e99db93e2a6f30b8308a0778"
+    },
+    "cu129": {
+      "version": "1.0.1+cu129",
+      "size": 990918022,
+      "sha256": "69da8804aa20f70f248b289c6f5a3c88a9bf08f56975e491b97737ed135531a9"
+    }
+  },
+  "offline": {}
+}

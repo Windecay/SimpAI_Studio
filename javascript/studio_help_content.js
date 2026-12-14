@@ -1471,12 +1471,16 @@
           {"en": "Memory and output length", "cn": "内存与输出长度"},
           [
             {
-              "en": "For local llama.cpp, leave Context blank to use the model default. More context can use more memory. Max output tokens caps the response, not the total context; history, skills, attachments and thinking also consume the available budget.",
-              "cn": "本地 llama.cpp 的上下文留空时使用模型默认值，增大上下文可能增加内存占用。“最大输出 Token”限制回复长度，不代表总上下文；历史、技能、附件和思考也占用可用预算。"
+              "en": "Leave Context blank to use the model default for llama.cpp or 65,536 tokens for local Strata. With a 65,536-token reply limit, Strata automatically requests 131,072 tokens to leave room for input and history, up to the model’s capacity. Longer contexts can use more memory.",
+              "cn": "上下文留空时，llama.cpp 使用模型默认值，本地 Strata 默认使用 65,536 个 Token。若「最大输出 Token」也选了 65,536，Strata 会自动申请 131,072 个 Token，给输入和历史留出空间，最多不超过模型容量。增大上下文可能增加内存占用。"
             },
             {
-              "en": "Choose GPU priority, Balanced VRAM, More free VRAM or CPU according to available resources. KV cache precision also affects memory. A selected policy is a request, not proof that every layer ran on the GPU; inspect the actual runtime status.",
-              "cn": "按资源情况选择 GPU 优先、均衡、多留空余显存或 CPU。KV cache 精度也影响内存。选择策略不代表所有层都已使用 GPU，应查看实际运行状态。"
+              "en": "With llama.cpp, choose GPU priority, Balanced VRAM, More free VRAM or CPU. KV cache precision also affects memory. Check runtime status for actual placement. Strata manages VRAM automatically and uses INT8 KV cache. For API models, Context sets the chat budget but cannot raise the provider limit.",
+              "cn": "llama.cpp 可选 GPU 优先、均衡、多留空余显存或 CPU，KV cache 精度也影响内存。实际分层以运行状态为准。Strata 自动分配显存，使用 INT8 KV。API 的上下文设置控制对话预算，不能提高服务端上限。"
+            },
+            {
+              "en": "Once the local Strata model is loaded and idle, use Sleep GPU beside its name to free VRAM while keeping the model in RAM. Use Wake model or send another message to resume. Unload after reply removes the model completely. In a shared Studio, only an administrator can use these manual controls.",
+              "cn": "本地 Strata 模型加载完成且空闲时，点击模型名旁的「显存休眠」可释放显存，模型保留在内存中。点击「唤醒模型」或直接发送消息即可继续。「回复后卸载模型」会完全卸载模型。多用户模式下仅管理员可手动休眠和唤醒。"
             }
           ]
         ],
@@ -1488,8 +1492,8 @@
               "cn": "思考功能需要模型和后端支持，并与回答共用输出 Token 预算。打开思考不会完成 LLM 配置或开启生成。外部 API 服务可能使用自己的控制方式与限制。"
             },
             {
-              "en": "The MTP switch requests supported speculative decoding for text-only local requests. Image and video requests use standard decoding. MTP is not supported by every model and does not guarantee a speed increase.",
-              "cn": "MTP 开关用于受支持的本地纯文本请求推测解码。图片和视频请求使用普通解码。并非所有模型都支持 MTP，开启后也不保证加速。"
+              "en": "With llama.cpp, MTP requests speculative decoding for text-only requests. Image and video requests use standard decoding. Strata needs compatible MTP weights; if loading fails, turn MTP off and retry. MTP is not supported by every model and does not guarantee a speed increase.",
+              "cn": "llama.cpp 的 MTP 开关用于纯文本请求的推测解码，图片和视频请求使用普通解码。Strata 需要匹配的 MTP 权重，加载失败时可先关闭 MTP 再试。并非所有模型都支持 MTP，开启后也不保证加速。"
             }
           ]
         ]
@@ -1749,12 +1753,20 @@
           },
           [
             {
+              "en": "Click the model name in Studio or at the top of chat. Filter by Strata, llama.cpp, Comfy or API, then select a model to switch. A GGUF can appear under more than one engine. Check the engine shown with the file name.",
+              "cn": "点击 Studio 主界面或聊天顶部的模型名，按 Strata、llama.cpp、Comfy 或 API 筛选，点选具体模型才会切换。同一份 GGUF 可能出现两次，注意核对文件名旁的引擎。"
+            },
+            {
               "en": "API: enter the service address and model name, add a key when required, save the configuration, and use Test API.",
               "cn": "API：填写服务地址和模型名称，按服务要求填写密钥，保存配置后使用“测试 API”。"
             },
             {
               "en": "Local model: install the required files, refresh the model list, and select the model in chat or Canvas Agent.",
               "cn": "本地模型：安装所需文件，刷新模型列表，并在对话或画布 Agent 中选择该模型。"
+            },
+            {
+              "en": "For standalone chat, open Getting started in the Windows launcher, check the Studio installation and choose a local model or API. Start the service and select Open chat. The launcher and Studio Web have separate model and API settings.",
+              "cn": "单独聊天时，在 Windows 启动器打开「新手引导」，检查部署后选择本地模型或 API，启动服务并点「打开聊天」。启动器独立 Agent 与 Studio 网页分别管理模型和 API 设置。"
             },
             {
               "en": "Check text first with a short request. For image understanding, also verify image input support. Tests may load a model or incur API usage.",
@@ -1809,6 +1821,10 @@
             {
               "en": "For the llama.cpp route, place the GGUF model under a configured LLM directory, retaining the required relative subdirectory. Vision models may also require the matching mmproj file.",
               "cn": "使用 llama.cpp 时，将 GGUF 模型放入配置的 LLM 目录，并保留清单要求的相对子目录。视觉模型还可能需要与主模型配套的 mmproj 文件。"
+            },
+            {
+              "en": "On Windows, an administrator can install Strata from the model picker or the launcher’s Agent page. Restart Studio after installation. If the Strata tab has no compatible models, download the recommended Qwen4 RCO-IQ3_XXS there, then select it from the refreshed list. You can also put a compatible Qwen4 or Qwen3.8 GGUF and all its shards in a configured LLM folder and refresh the list.",
+              "cn": "Windows 上，管理员可在模型选择器的「Strata」页或启动器的「Agent」页安装推理组件，安装后需要重启 Studio。「Strata」页没有兼容模型时，可直接下载推荐的 Qwen4 RCO-IQ3_XXS，列表自动刷新后点选模型。也可以把兼容的 Qwen4 或 Qwen3.8 GGUF 和全部分片放入已配置的 LLM 目录，再点击「刷新列表」。"
             },
             {
               "en": "Other backends may require a complete model folder and different directories. Follow the missing-file list for the selected model; do not place every format in the GGUF directory.",

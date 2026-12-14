@@ -1874,11 +1874,16 @@ def _normalize_character_cards(value: Any, primary: dict[str, Any]) -> dict[str,
         entries = [(index, item) for index, item in enumerate(value)]
     else:
         entries = []
-    for key, item in entries[: max(0, MAX_ROLEPLAY_CHARACTERS - 1)]:
+    # A normalized map already includes the primary card. Reserve its slot
+    # only when it is absent, or normalizing a full cast drops the last actor.
+    for key, item in entries[:MAX_ROLEPLAY_CHARACTERS]:
         source = _dict(item)
         if not source.get("id"):
             source["id"] = key
         card = default_character_card(source)
+        if (len(cards) == MAX_ROLEPLAY_CHARACTERS - 1 and primary["id"] not in cards
+                and card["id"] != primary["id"] and card["id"] not in cards):
+            continue
         cards[card["id"]] = _merge_character_card_layers(cards[card["id"]], card) if card["id"] in cards else card
     primary_card = default_character_card(primary)
     cards[primary_card["id"]] = (
@@ -3066,11 +3071,23 @@ def import_tavern_preset(value: Any = None, filename: Any = "") -> dict[str, Any
     return vlm_tavern.import_preset(value, _text(filename, 240))
 
 
-def _parse_tavern_png_metadata(data: bytes) -> dict[str, Any] | None:
+def _parse_tavern_png_metadata(data: bytes, *, max_text_bytes: int | None = None) -> dict[str, Any] | None:
     """Read Tavern card metadata from tEXt, zTXt, or iTXt PNG chunks."""
     if not isinstance(data, (bytes, bytearray)) or bytes(data[:8]) != b"\x89PNG\r\n\x1a\n":
         return None
     payloads: list[tuple[str, bytes]] = []
+
+    def inflate(value):
+        nonlocal max_text_bytes
+        if max_text_bytes is None:
+            return zlib.decompress(value)
+        stream = zlib.decompressobj()
+        text = stream.decompress(value, max_text_bytes + 1)
+        if len(text) > max_text_bytes or not stream.eof:
+            raise ValueError("character_card_metadata_size")
+        max_text_bytes -= len(text)
+        return text
+
     offset = 8
     raw = bytes(data)
     while offset + 12 <= len(raw):
@@ -3097,7 +3114,7 @@ def _parse_tavern_png_metadata(data: bytes) -> dict[str, Any] | None:
                 and compressed[:1] == b"\x00"
             ):
                 try:
-                    payloads.append((key.decode("latin-1", "ignore").strip().lower(), zlib.decompress(compressed[1:])))
+                    payloads.append((key.decode("latin-1", "ignore").strip().lower(), inflate(compressed[1:])))
                 except zlib.error:
                     pass
         elif chunk_type == b"iTXt":
@@ -3112,7 +3129,7 @@ def _parse_tavern_png_metadata(data: bytes) -> dict[str, Any] | None:
                     if translated_separator:
                         if compression_flag == b"\x01":
                             try:
-                                text = zlib.decompress(text)
+                                text = inflate(text)
                             except zlib.error:
                                 text = None
                         if text is not None:
@@ -9053,7 +9070,7 @@ def _synthesize_director_control_updates(
         )
         location_prefix = source[clause_start + 1:location_match.start()]
         location_future_context = bool(re.search(
-            r"(?:下周(?:末)?|下个月|明天|后天|改天|以后|将来|未来|本周末|周末|"
+            r"(?:下周(?:末)?|下个月|明(?:天|日|早|晨|晚|夜)|后天|改天|以后|将来|未来|本周末|周末|"
             r"星期[一二三四五六日天]|礼拜[一二三四五六日天]|计划|打算|约定|约好|答应|准备|想)",
             location_prefix,
             re.IGNORECASE,

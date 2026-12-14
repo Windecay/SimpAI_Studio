@@ -46,6 +46,7 @@
         'Qwen3.5-9B-abliterated-Q4_K_M',
         'Qwen3.5-9B-abliterated-Q6_K',
         'Qwen3.5-9B-abliterated-Q8_0',
+        'Qwen4-35B-A3B-Unbound-RCO-IQ3_XXS',
         'Gemma4-12B-it-heretic-Q4_K_XL',
         'Qwen3VL-4B-TextEncoder',
         'Custom'
@@ -55,6 +56,7 @@
         'Qwen3.5-9B-abliterated-Q4_K_M': 8192,
         'Qwen3.5-9B-abliterated-Q6_K': 8192,
         'Qwen3.5-9B-abliterated-Q8_0': 8192,
+        'Qwen4-35B-A3B-Unbound-RCO-IQ3_XXS': 8192,
         'Gemma4-12B-it-heretic-Q4_K_XL': 8192,
         'Qwen3VL-4B-TextEncoder': 32768,
         'Custom': 32768
@@ -168,6 +170,8 @@
     }
 
     function requestVlmModelCatalogForPicker(event) {
+        // The shared model picker requests the dynamic catalog itself when opened.
+        if (event.target?.closest?.('.sai-vlm-trigger')) return;
         const target = event?.target;
         if (!target?.closest?.([
             'select[data-vlm-param="version"]',

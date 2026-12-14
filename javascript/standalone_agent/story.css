@@ -1,0 +1,57 @@
+#rpNext,#rpPlay{font:inherit;color:var(--accent);background:var(--panel);padding:5px 9px;border-radius:8px;border:0;max-width:160px}
+#rpNext:focus-visible,.story-actions summary:focus-visible{outline:2px solid var(--primary)}
+#rpStrip{gap:6px 10px}
+#rpStrip>div{flex:1 1 140px;gap:8px}
+#rpStrip .rp-shortcuts{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+.rp-shortcuts button{background:var(--panel);color:var(--accent);padding:5px 9px;white-space:nowrap}
+#rpSetup{color:var(--ink);font-weight:600}
+.rp-scene-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px 12px}
+.rp-scene-grid label{margin:4px 0}
+.rp-scene-grid label:nth-child(n+4){grid-column:1/-1}
+.rp-fork,.rp-flags{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.rp-flags label{margin:5px 0}
+.rp-fork label{flex:1;min-width:150px}
+.rp-fork button{align-self:flex-end;margin-bottom:14px}
+#rpFields .rp-restore{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#rpFields .story-tools small{margin:0;align-self:center}
+#rpFields>details>summary,#rpPeople>details>summary{font-size:15px;font-weight:600;line-height:2}
+#rpWorldSettings .prompt-tools input[type=search]{max-width:none}
+#rpWorldEntries>details{padding:8px;border-radius:6px;background:var(--input)}
+#rpWorldEntries>details[open]{background:var(--panel)}
+#rpWorldEntries>details>summary{overflow-wrap:anywhere}
+#rpFields textarea{resize:vertical}
+.story-tools,#rpChoices{display:flex;flex-wrap:wrap;gap:4px}
+#rpChoices{margin:0 auto;width:min(780px,94%)}
+.story-tools button,#rpChoices button,.story-actions button,#rpFields button{font-size:13px;color:var(--accent);padding:6px 9px}
+#rpTools{padding:9px 0;border-bottom:1px solid var(--line)}
+#rpTools button,#rpChoices button,#rpFields button{background:var(--rail)}
+#rpEdit,#rpJournal{width:min(680px,94vw)}
+.rp-body .story-check{display:flex;align-items:center;gap:8px}
+.rp-body .story-check span{margin:0;font-weight:400}
+.rp-body .story-check input{width:16px;height:16px}
+#rpFields details,#rpCompanions details{margin:4px 0;padding:10px 0;overflow-wrap:anywhere}
+#rpFields details[open]>summary,#rpCompanions details[open]>summary{font-weight:600}
+#rpFields details details{margin-left:12px}
+#rpFields input[type=number]{max-width:9em}
+#rpApply{margin-left:auto}
+#rpWarning:not(:empty){font-size:14px;color:var(--accent);padding-top:10px}
+.story-log{border-left:1px solid var(--line);margin:15px 0 0 6px;padding-left:18px}
+.story-log section{position:relative;padding:5px 0}
+.story-log section:before{content:"";position:absolute;left:-23px;top:13px;width:7px;height:7px;border-radius:50%;background:var(--panel);border:1px solid var(--accent)}
+.story-log p{white-space:pre-wrap;overflow-wrap:anywhere}
+#rpFields .story-actions,.turn .story-actions{margin:0;border:0;padding:0;font-size:13px;line-height:1.35}
+.story-actions summary{display:inline-block;list-style:none;letter-spacing:2px;padding:3px 5px;color:var(--muted)}
+.story-actions summary::-webkit-details-marker{display:none}
+.story-actions[open] summary{color:var(--accent)}
+.roleplaying .turn.user{padding-bottom:5px}
+@media(max-width:640px){
+  #rpStrip>div{flex-basis:50%;display:flex;gap:8px}
+  #rpStrip .rp-shortcuts{flex-basis:100%}
+  #rpStrip :is(button,select){font-size:13px;padding:5px 6px}
+  #rpNext{max-width:36vw;min-width:0}
+  #rpWorldSettings .prompt-tools input[type=search]{flex-basis:100%}
+  .rp-scene-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rp-scene-grid label:first-child{grid-column:1/-1}
+  #rpTools button{font-size:13px;padding:6px}
+  #rpJournal .prompt-actions{gap:3px}
+}

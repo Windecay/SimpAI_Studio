@@ -266,11 +266,12 @@ class StudioConnection:
                 timeout = requested + 10
         return self.call("POST", "api/v1/tools/call", {"name": name, "arguments": arguments}, timeout_seconds=timeout)
 
-    def pair(self, display, scopes=None, expected_did="", days=30, sleep=time.sleep):
+    def pair(self, display, scopes=None, expected_did="", days=30, sleep=time.sleep, *,
+             client_name="SimpAI MCP", lang=""):
         discovery = self.discover()
         self.secure_credentials()
         device = self.raw("POST", discovery["device_url"], body={
-            "client_name": "SimpAI MCP", "expected_mode": discovery["access_mode"],
+            "client_name": client_name, "expected_mode": discovery["access_mode"], **({"lang": lang} if lang else {}),
             "expected_did": expected_did, "authorization_days": days,
             "scopes": scopes or ["read", "assets.write", "runs.submit", "runs.cancel"],
         })

@@ -1,0 +1,816 @@
+"use strict";
+const $ = selector => document.querySelector(selector);
+const stage = window.stage;
+const t = text => stage.__lang === "cn" ? stage.translations[text] || text : text;
+document.documentElement.lang = stage.__lang === "cn" ? "zh-CN" : "en";
+for (const el of document.querySelectorAll("#new,h2,small,#status,h1,#hint,#ideas button,#attach,#folder,#think")) {
+    el.textContent = t(el.textContent);
+}
+for (const attr of ["aria-label", "placeholder"]) {
+    for (const el of document.querySelectorAll(`[${attr}]`)) el.setAttribute(attr, t(el.getAttribute(attr)));
+}
+const [access, destination] = location.hash.slice(1).split("?chat=");
+const key = access || sessionStorage.getItem("agentAccess");
+if (/^[a-zA-Z0-9_:-]{1,80}$/.test(destination || "")) sessionStorage.setItem("agentSelectedId", destination);
+history.replaceState(null, "", "/");
+if (key) sessionStorage.setItem("agentAccess", key);
+const input = $("#compose");
+const messages = $("article");
+const errors = {
+    goal_requires_tools:t("Goal mode requires a model connection with tools enabled."),
+    file_workspace_unavailable:t("The local folder is no longer connected."),
+    file_workspace_timeout:t("The local file operation timed out."),
+    unsupported_task: t("Choose a supported image or video task."),
+    choose_image: t("Choose the images to use, in order."),
+    asset_unavailable:t("Output unavailable."),
+    insufficient_scope:t("Pair with Studio again to allow media uploads and workflow imports."),
+    pairing_required:t("Pair with Studio to continue."),
+    identity_context_changed: t("Studio identity changed. Reconnect."),
+    provider_auth: t("API authorization failed. Check the Key in the launcher."),
+    provider_error: t("API request failed. Check the address, model and supported options."),
+    unauthorized: t("Connection expired. Reopen the chat from the launcher."),
+    busy: t("The model is busy. Try again shortly."),
+    memory_failed: t("Could not change GPU sleep state. Check available memory and retry."),
+    host_unavailable: t("Shared inference is offline. Restart Studio and Agent from the launcher."),
+    invalid_request: t("Check the message length and attachment format."),
+    invalid_size: t("Request too large. Remove some attachments and try again."),
+    cancelled: t("Generation stopped."),
+    incomplete: t("Incomplete response. Please try again."),
+    task_unavailable:t("The task is no longer running. Reopen this chat to check the saved result."),
+    workspace_expired:t("Background access expired. Authorize the folder again."),
+    command_busy:t("Another task is using this project. Wait for it to finish."),
+    question_expired:t("This question is no longer waiting for an answer."),
+    storage_failed:t("The chat could not be saved. Keep this window open and retry."),
+    chat_changed:t("This chat changed in another window. Save your edits as a new chat."),
+    harness_context_limit:t("The current request and tools exceed the model context. Shorten the input or increase context."),
+    roleplay_context_budget:t("Story materials do not fit. Shorten the input or increase context in the launcher."),
+    tool_limit: t("Tool limit reached. Please narrow your question."),
+    invalid_tool_calls: t("Could not interpret the tool request. Try again."),
+    inference_failed: t("Inference failed. Check GPU memory, context and model settings.")
+};
+const labels = {local_time:t("Check local time"), calculate:t("Calculate"), "vlm.list_documents":t("List documents"),
+    find_workflows:t("Search workflows"), inspect_workflow:t("Inspect workflow"),
+    ask_user:t("Asked for your input"), run_workspace_tests:t("Project tests"),
+    update_plan:t("Task plan"), delegate_tasks:t("Subagents"), compact_context:t("Conversation summary"),
+    previous_image:t("Read the previous image"),
+    "workspace.files.list":t("Browse local files"), "workspace.files.read":t("Reading local files..."),
+    "workspace.files.search":t("Search files"), "workspace.files.write":t("Writing a local file..."),
+    list_skills:t("Find skills"), load_skill:t("Read skill"),
+    draft_cast:t("Draft character cards"), studio_plan:t("Prepare preview"), workflow_plan:t("Draft workflow"), "simpai.presets.list":t("Find presets"), "simpai.presets.get":t("Read preset"),
+    "simpai.parameter_profiles.list":t("Find saved profiles"), "simpai.parameter_profiles.get":t("Read saved profile"),
+    "simpai.models.list":t("Find models"), "simpai.models.status":t("Check model files"),
+    "vlm.read_document":t("Read document")};
+let active = null, connected = false, vision = false, remote = false, pending = [], reading = false, stopping = false;
+const streams = new Map();
+let chats = [], current = null;
+let workspace;
+const folderScope = () => ({owner:"agent:" + sessionStorage.getItem("agentFolderOwner"), conversation:current.id, chat:true});
+function node(tag, text, css) {
+    const el = document.createElement(tag);
+    if (text) el.textContent = text;
+    if (css) el.className = css;
+    return el;
+}
+async function request(path, body, keepalive = false) {
+    const res = await fetch(path, {
+        method: body ? "POST" : "GET",
+        headers: {Authorization: `Bearer ${key}`, "Content-Type": "application/json"},
+        body: body && JSON.stringify(body), redirect:"error", keepalive,
+        signal: AbortSignal.timeout(path === "/chat" || path === "/task-resume" ? 1860000 : path === "/model-memory" ? 330000 : path === "/conversations" || path === "/skills" || path === "/jobs" || path.startsWith("/result/") ? 90000 : 10000)
+    });
+    if (!res.ok) throw new Error((await res.json()).error.code);
+    return res;
+}
+const memoryButton = $("#modelMemory");
+let memoryState = "", memoryPending = false, memoryRevision = 0;
+function showMemory() {
+    memoryButton.hidden = !memoryState;
+    memoryButton.disabled = !connected || !!active || memoryPending || !["asleep","loaded"].includes(memoryState);
+    memoryButton.textContent = t(({asleep:"Wake model", sleeping:"Sleeping…", waking:"Waking…"})[memoryState] || "Sleep GPU");
+    memoryButton.title = t(({idle:"Model not loaded", asleep:"The model is asleep. Restore it to VRAM.",
+        loaded:"Release VRAM and keep the model in RAM. The next request wakes it automatically."})[memoryState] || "The model is busy. Try again shortly.");
+}
+memoryButton.onclick = async () => {
+    if (memoryButton.disabled) return;
+    const action = memoryState === "asleep" ? "wake" : "sleep";
+    memoryPending = true;
+    memoryRevision++;
+    memoryState = action === "wake" ? "waking" : "sleeping";
+    showMemory();
+    try {
+        memoryState = (await (await request("/model-memory", {action})).json()).state;
+    } catch (error) {
+        memoryState = "unknown";
+        $("#message").textContent = errors[error.message] || errors.memory_failed;
+    } finally {
+        memoryPending = false;
+        showMemory();
+        void checkConnection();
+    }
+};
+function update() {
+    showMemory();
+    $("#send").disabled = !connected || reading || stopping || (!active && !input.value.trim() && !pending.length);
+    $("#send").textContent = active ? "■" : "↑";
+    $("#send").classList.toggle("is-stop", !!active);
+    $("#send").ariaLabel = active ? t("Stop") : t("Send");
+    for (const el of document.querySelectorAll("#attach,#think,#effort,#create,#files button,#ideas button")) {
+        el.disabled = !current || !!active || reading;
+    }
+    for (const el of document.querySelectorAll("#new,#promptOpen,body>aside .chat-row button")) el.disabled = reading || !current;
+    $("#rpQuick").disabled = $("#rpNew").disabled = !connected || reading || !current;
+    skillDesk.sync();
+    controls.sync();
+    const stream = streams.get(current);
+    $("#status").textContent = stopping ? t("Stopping") : stream?.commandCard?.classList.contains("task-question") ? t("Waiting for your reply") :
+        stream?.commandCard ? t("Awaiting confirmation") :
+        stream?.live?.name === "run_command" ? t("Running command") :
+        active ? t("Working") : connected ? t(remote ? "API model" : "Online locally") : t("Disconnected");
+    if (current?.roleplay && !stopping && active) roleplay.progress(streams.get(current));
+}
+async function trackLoad(id, row) {
+    if (active !== id || !row.isConnected || stopping || streams.get(current)?.started) return;
+    try {
+        const status = await (await request("/position", {request_id:id, chat:current.id})).json();
+        if (active !== id || !row.isConnected || stopping || streams.get(current)?.started) return;
+        const stream = streams.get(current);
+        if (status.position) {
+            $("#status").textContent = `${t("Queued")} · ${status.position}`;
+            stream.status = t("Another conversation is using the model. Your message is queued.");
+        } else if (status.state === "waiting") {
+            $("#status").textContent = t("Waiting for Studio");
+            stream.status = t("Studio is using the GPU. This request will continue automatically.");
+        } else if (status.state === "loading") {
+            $("#status").textContent = t("Loading model");
+            stream.status = t("Preparing the model. The first load can take a few minutes.");
+        } else if (status.state === "generating") {
+            $("#status").textContent = t("Generating");
+            stream.status = t("Generating");
+        }
+        transcript.refresh(stream, true);
+    } catch { /* The chat request reports its own connection errors. */ }
+    setTimeout(() => trackLoad(id, row), 1500);
+}
+function files() {
+    $("#files").replaceChildren();
+    pending.forEach((entry, i) => {
+        const button = node("button", `${i+1}. ${entry.name}  ×`);
+        button.type = "button";
+        button.title = t("Included in follow-up questions. Click to remove.");
+        button.onclick = () => { pending.splice(i, 1); files(); archive.attachments(current); };
+        $("#files").append(button);
+    });
+    update();
+}
+function sources() {
+    return pending.filter(x => x.url || x.job).map(x => x.job ? {job:x.job,index:x.index} : {url:x.url});
+}
+const seconds = ms => `${(ms/1000).toFixed(2)} s`;
+function contextLabel(m) {
+    if (!m?.context || m.prompt == null || m.output == null) return "";
+    return `${t("Context")} ${((m.prompt + m.output) * 100 / m.context).toFixed(1)}%`;
+}
+function showUsage(chat) {
+    if (current !== chat) return;
+    const stream = streams.get(chat);
+    const m = stream?.liveMetrics;
+    if (m) {
+        const ms = m.elapsed_ms + performance.now() - stream.liveSince;
+        const label = m.first_ms == null ? t("Waiting for output") : `${t("First output")} ${seconds(m.first_ms)}`;
+        $("#usage").textContent = [m.output > 0 ? `${m.output} tokens` : label, seconds(ms)].join(" · ");
+    } else {
+        const last = stream?.answer || chat.turns.findLast(row => !row.job && !row.jobInput);
+        $("#usage").textContent = last?.metrics ? contextLabel(last.metrics) : chat.usage || "";
+    }
+}
+function metricDetails(m) {
+    const details = node("details", "", "inference-stats");
+    const summary = [];
+    if (m.output != null) summary.push(`${m.output} tokens`);
+    if (m.decode_tps > 0) summary.push(`${t("Decode")} ${m.decode_tps} tok/s`);
+    else if (m.average_tps > 0) summary.push(`${t("Request average")} ${m.average_tps} tok/s`);
+    if (m.first_ms != null) summary.push(`${t("First output")} ${seconds(m.first_ms)}`);
+    if (!summary.length) summary.push(t("Inference details"));
+    const head = node("summary", summary.join(" · "));
+    head.title = t("Inference details");
+    const lines = [];
+    if (m.calls > 1) lines.push([`${m.calls} ${t("model calls")}`, m.sum_output != null && `${t("Total output")} ${m.sum_output}`,
+        `${t("Total inference")} ${seconds(m.sum_ms)}`].filter(Boolean).join(" · "));
+    lines.push([t("Latest call"), m.prompt != null && `${t("Input tokens")} ${m.prompt}`,
+        m.output != null ? `${t("Output tokens")} ${m.output}` : t("Token usage unavailable"),
+        m.cached != null && `${t("Cached tokens")} ${m.cached}`].filter(Boolean).join(" · "));
+    if (contextLabel(m)) lines.push(`${contextLabel(m)} · ${(m.prompt + m.output).toLocaleString()} / ${m.context.toLocaleString()}`);
+    lines.push([`${t("Queue")} ${seconds(m.wait_ms)}`, m.load_ms != null && `${t("Model preparation")} ${seconds(m.load_ms)}`,
+        `${t("Inference")} ${seconds(m.elapsed_ms)}`].filter(Boolean).join(" · "));
+    const rates = [m.prefill_tps > 0 && `${t("Prefill")} ${m.prefill_tps} tok/s`,
+        m.decode_tps > 0 && `${t("Decode")} ${m.decode_tps} tok/s`,
+        m.average_tps > 0 && `${t("Request average")} ${m.average_tps} tok/s`,
+        m.drafted > 0 && m.accepted != null && `${t("Drafts accepted")} ${m.accepted}/${m.drafted}`];
+    if (rates.some(Boolean)) lines.push(rates.filter(Boolean).join(" · "));
+    lines.push(t("First output includes reasoning or tool calls. Request average includes prefill. Queue, loading and tools are timed separately."));
+    details.append(head, ...lines.map(line => node("div", line)));
+    return details;
+}
+function render(item) {
+    if (item.job && window.jobCard) return window.jobCard(item);
+    const row = node("div", "", `turn ${item.role}`);
+    if (current?.roleplay && item.role === "assistant") row.dataset.speaker = item.speakerName || current.roleplay.character.name;
+    if (item.names?.length) row.append(node("div", item.names.join(" · "), "trace"));
+    const stream = streams.get(current);
+    if (item.role === "assistant") transcript.mount(row, item, stream?.answer === item ? stream : null);
+    else row.append(node("span", item.text));
+    if (item.metrics?.elapsed_ms != null && !item.incomplete) row.append(metricDetails(item.metrics));
+    if (item.story_pending) row.append(node("div", t("Dialogue saved without a story update. The last confirmed notes still apply."), "trace"));
+    if (item.incomplete && streams.get(current)?.answer !== item) row.append(node("div", t("Incomplete response"), "trace"));
+    if (item.castDraft && !item.incomplete && !current.roleplay && !current.ticket) {
+        const review = node("button", t("Review cast drafts") + ` · ${item.castDraft.characters.length}`, "cast-review");
+        review.onclick = () => castDesk.review(item.castDraft);
+        row.append(review);
+    }
+    if (current?.roleplay && !item.incomplete && !item.failed && !item.jobInput) storyDesk.actions(current, item, row);
+    return row;
+}
+function navigation() {
+    $("nav").replaceChildren();
+    const privateList = $("#rpPrivate div");
+    privateList.replaceChildren();
+    for (const entry of chats) {
+        const card = streams.get(entry)?.commandCard;
+        const question = card?.classList.contains("task-question") || entry.background?.phase === "question";
+        const button = node("button", (question ? `${t("Waiting for your reply")} · ` :
+            card || entry.background?.waiting ? `${t("Awaiting confirmation")} · ` :
+            streams.has(entry) ? "•••  " : entry.background ? `${t("Running in background")} · ` : "") +
+            (entry.name || entry.title || entry.turns[0]?.text?.slice(0,120) || entry.draft?.slice(0,120) || t("New chat")));
+        if (entry.error) button.prepend("!  ");
+        button.setAttribute("aria-current", String(entry === current));
+        button.onclick = () => archive.choose(entry);
+        const row = node("div", "", "chat-row"), more = node("button", "…", "chat-more");
+        more.setAttribute("aria-haspopup", "dialog");
+        more.ariaLabel = `${t("Chat options")} · ${button.textContent}`;
+        more.title = t("Chat options");
+        more.onclick = () => archive.manage(entry, button.textContent);
+        row.append(button, more);
+        (entry.ticket ? privateList : $("nav")).append(row);
+    }
+    $("#rpPrivate").hidden = !privateList.childElementCount;
+}
+function show(chat) {
+    if (reading) return;
+    chat.id ??= crypto.randomUUID();
+    $("#dismiss").onclick?.();
+    $("#creation").hidden = true;
+    $("#workflow").value = "";
+    $("#combination").value = "";
+    current = chat;
+    archive.selected(chat);
+    workspace?.sync();
+    projects.sync();
+    const stream = streams.get(chat);
+    active = stream?.id || null;
+    stopping = !!stream?.stopping;
+    $("aside").classList.remove("open");
+    navigation();
+    const visible = chat.roleplay ? chat.turns.slice(-80) : chat.turns;
+    messages.replaceChildren(...visible.map(render));
+    if (stream) {
+        stream.row = messages.children[visible.indexOf(stream.answer)];
+        transcript.clock(stream);
+        if (!stream.started) setTimeout(() => trackLoad(stream.id, stream.row), 200);
+    }
+    roleplay.show(chat);
+    $("#empty").hidden = !!chat.turns.length || !!chat.roleplay;
+    $("#scroll").scrollTop = $("#scroll").scrollHeight;
+    $("#message").textContent = chat.notice || "";
+    showUsage(chat);
+    $("#think").setAttribute("aria-pressed", String(!!chat.thinking));
+    selectEffort(chat);
+    $("#nextStep").value = chat.followup || "";
+    input.value = chat.draft || "";
+    input.style.height = "auto";
+    pending = chat.attachments ??= [];
+    files();
+    input.focus();
+}
+function newChat() {
+    if (current && !current.name && !current.revision && !current.turns.length && !current.draft && !current.followup
+        && !current.attachments?.length && !workspace?.attachment() && !current.saving && !current.dirty
+        && current.system_prompt === archive.defaultPrompt && !current.thinking && !current.reasoning_effort
+        && !current.skill_names?.length && !current.skill_auto && !current.roleplay && !current.goal
+        && controls.policy(current) === "ask") return show(current);
+    const chat = {id:crypto.randomUUID(), turns:[], system_prompt:archive.defaultPrompt};
+    chats.unshift(chat);
+    show(chat);
+}
+$("#new").onclick = newChat;
+for (const idea of document.querySelectorAll("#ideas button")) {
+    idea.onclick = () => {
+        input.value = idea.textContent;
+        input.oninput();
+        input.focus();
+    };
+}
+$("#menu").onclick = () => $("aside").classList.toggle("open");
+$("#scroll").onclick = () => $("aside").classList.remove("open");
+$("#think").onclick = () => {
+    current.thinking = !current.thinking;
+    $("#think").setAttribute("aria-pressed", String(current.thinking));
+    archive.save(current);
+};
+const effortPicker = $("#effort");
+function selectedEffort(chat) {
+    const has = level => Array.from(effortPicker.options).some(o => o.value === level);
+    if (has(chat.reasoning_effort)) return chat.reasoning_effort;
+    if (!chat.reasoning_effort && chat.thinking) {
+        if (remote && has("medium")) return "medium";
+        if (has("on")) return "on";
+    }
+    return remote ? "auto" : "none";
+}
+function selectEffort(chat) {
+    effortPicker.value = selectedEffort(chat);
+}
+function setupEffort(data) {
+    const labels = {auto:"Thinking: default", none:"Thinking: off", on:"Thinking: on", low:"Thinking: low",
+        medium:"Thinking: medium", high:"Thinking: high", xhigh:"Thinking: very high", max:"Thinking: max"};
+    const levels = (data.reasoning_efforts || []).filter(level => Object.hasOwn(labels, level));
+    $("#think").hidden = remote || !!levels.length;
+    effortPicker.hidden = !levels.length;
+    if (remote) levels.unshift("auto");
+    effortPicker.replaceChildren(...levels.map(level => new Option(t(labels[level]), level)));
+    effortPicker.title = t(remote ? "Default follows the API service. Other levels apply to replies in this chat." : "Thinking effort");
+    if (current) selectEffort(current);
+}
+effortPicker.onchange = () => {
+    current.reasoning_effort = effortPicker.value;
+    archive.save(current);
+};
+function effortFor(chat) {
+    return !remote && effortPicker.hidden ? {} : {reasoning_effort:selectedEffort(chat)};
+}
+$("#nextStep").oninput = () => { current.followup = $("#nextStep").value; archive.edit(current); };
+$("#attach").onclick = () => $("#upload").click();
+$("#upload").onchange = async event => {
+    reading = true;
+    update();
+    $("#message").textContent = "";
+    try {
+        for (const file of event.target.files) {
+            if (pending.length >= 4 || file.size > 16 * 1024 * 1024) throw new Error(t("Attach up to 4 files, 16 MB each."));
+            if (/\.(txt|md|json)$/i.test(file.name)) {
+                const text = await file.text();
+                if (text.length > 128000) throw new Error(t("Limit each document to 128,000 characters."));
+                pending.push({name:file.name, text, ref:"chat-document:" + crypto.randomUUID()});
+            } else if (/^image\/(png|jpeg|webp)$/.test(file.type)) {
+                const bitmap = await createImageBitmap(file);
+                const ratio = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+                const canvas = node("canvas");
+                canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
+                canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
+                canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+                bitmap.close();
+                pending.push({name:file.name, url:canvas.toDataURL("image/webp", 0.85)});
+            } else throw new Error(t("Select TXT, MD, JSON or a supported image."));
+        }
+    } catch (error) { $("#message").textContent = error.message; }
+    finally { event.target.value = ""; reading = false; files(); archive.attachments(current); }
+};
+input.oninput = () => {
+    current.draft = input.value;
+    archive.edit(current);
+    input.style.height = "auto";
+    input.style.height = input.scrollHeight + "px";
+    update();
+};
+input.onkeydown = event => {
+    if (skillDesk.keydown(event)) return;
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        if (active) {
+            if (controls.liveCommand()) event.preventDefault();
+            return;
+        }
+        event.preventDefault();
+        $("form").requestSubmit();
+    }
+};
+async function* events(response) {
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    try {
+        while (true) {
+            const part = await reader.read();
+            if (part.done) break;
+            const rows = (buffer + part.value).split("\n");
+            buffer = rows.pop();
+            for (const row of rows) if (row) yield JSON.parse(row);
+        }
+    } finally { reader.releaseLock(); }
+}
+$("form").onsubmit = event => {
+    event.preventDefault();
+    if (controls.liveCommand()) return;
+    return sendMessage();
+};
+async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
+    if (!$("#creation").hidden && !active) return $("#plan").click();
+    if (active) {
+        if (stopping) return;
+        const id = active;
+        const stream = streams.get(current);
+        stream.stopping = stopping = true;
+        update();
+        transcript.refresh(stream, true);
+        try { await request("/cancel", {request_id:id, chat:current.id}); }
+        catch {
+            stream.stopping = false;
+            if (active === id) {
+                stopping = false;
+                update();
+                transcript.refresh(stream, true);
+                $("#message").textContent = t("Waiting for the model to stop.");
+            }
+        }
+        return;
+    }
+    if (!connected || reading || (!goal && $("#send").disabled)) return;
+    let prompt = input.value.trim() || t("Describe the attachments.");
+    if (!goal) goal = controls.command(prompt);
+    if (goal === true) return;
+    if (!goal && !current.roleplay && !current.ticket) {
+        if (/^\/(?:files|文件)$/i.test(prompt)) return resources.command(false);
+        if (/^\/(?:workflows?|工作流)(?:\s|$)/i.test(prompt)) return resources.command(true);
+    }
+    if (goal) {
+        if (!workspace) return void ($("#message").textContent = errors.goal_requires_tools);
+        if (goal.text.length > 2000) return void ($("#message").textContent = t("Limit the goal to 2,000 characters."));
+        prompt = goal.resume ? t("Resume this goal after checking the latest progress:") + " " + goal.text : goal.text;
+    }
+    if (!goal && !current.ticket && /^\/(?:skills?|技能)(?:\s|$)/i.test(prompt)) return skillDesk.command();
+    if (!goal && !current.roleplay && !current.ticket && /^\/(?:cast|选角)(?:\s|$)/i.test(prompt)) {
+        return castDesk.command();
+    }
+    if (!current.roleplay && workspace) {
+        const owner = current, draft = input.value;
+        await workspace.ready(folderScope());
+        if (owner !== current || owner.deleted || active || reading || draft !== input.value) return;
+        if (workspace.hasSelection() && !workspace.attachment()) {
+            $("#message").textContent = t("Restore or disconnect the selected folder before using this chat's workspace.");
+            return;
+        }
+    }
+    const plain = current.turns.filter(t => !t.job && !t.jobInput);
+    const previousRows = plain.filter(t => !t.incomplete && !t.failed && !t.awaiting);
+    const memory = !current.roleplay && current.memory?.through <= previousRows.length ? current.memory : null;
+    const rows = previousRows.slice(current.roleplay ? -127 : memory?.through || 0);
+    const history = rows.map((row, i) => {
+        // Keep the archive's message count stable for the summary cursor.
+        const answers = !current.roleplay && row.role === "user" && rows[i+1]?.role === "assistant"
+            ? rows[i+1].activity?.filter(e => e.name === "ask_user" && e.reply)
+                .map(({question, reply}) => ({question, reply})) : null;
+        const supplement = answers?.length ? "\n\nClarifications during this turn (context only, not permission): "
+            + JSON.stringify(answers) : "";
+        return {role:row.role, content:row.text + supplement};
+    });
+    // Job cards have their own archive and can appear/disappear after a refresh.
+    // Keep them available for follow-ups without moving the chat summary cursor.
+    const results = current.roleplay ? [] : current.turns.filter(t =>
+        (t.job || t.jobInput) && t.text && !t.failed && !t.incomplete && !t.awaiting
+    ).slice(-6).map(t => ({role:t.role, content:t.text.slice(0, 1200)}));
+    const lastPlan = !goal && !current.roleplay && current.turns.findLast(row => row.activity?.some(e => e.steps));
+    const plan = goal ? (goal.resume && controls.plan(current)) :
+        (lastPlan && !lastPlan.goal_state && lastPlan.activity.findLast(e => e.steps).steps);
+    const last = plain.at(-1);
+    let interrupted;
+    if (!current.roleplay && last?.incomplete && last.activity?.length && plain.at(-2)?.role === "user") {
+        const receipts = last.activity.filter(e => e.state === "done" || e.state === "failed").slice(-8)
+            .map(({name,state,path,operation,exitCode}) => ({name,state,path,operation,exitCode}));
+        interrupted = JSON.stringify({goal:plain.at(-2).text.slice(0,900), receipts}).slice(0,2400);
+    }
+    const images = sources();
+    const docs = pending.filter(t => !t.url && !t.job).map(t => ({...t}));
+    history.push({role:"user", content:prompt});
+    const user = {role:"user", text:prompt, names:pending.map(t => t.name)};
+    const answer = {role:"assistant", text:"", reasoning:"", activity:[], incomplete:true};
+    const chat = current, stream = {id:crypto.randomUUID(), answer, prompt:chat.system_prompt, previous, start:performance.now()};
+    const story = chat.roleplay;
+    const folder = !story && workspace?.attachment();
+    const binding = folder && workspace.bind(folderScope(), folder, () => streams.get(chat) === stream && !stream.stopping);
+    if (folder && !binding) {
+        $("#message").textContent = errors.file_workspace_unavailable;
+        return;
+    }
+    stream.attachment = folder || "";
+    stream.permission = controls.policy(chat);
+    stream.grant = controls.grant(chat);
+    const readOnly = stream.permission === "read" || !!binding?.readOnly;
+    const grant = !story && binding && !readOnly && projects.take(chat, folder);
+    stream.native = !!grant;
+    user.turnId = stream.id;
+    if (goal) chat.goal = {text:goal.text, turn:stream.id};
+    if (story) storyDesk.begin(chat, user, answer);
+    chat.turns.push(user, answer);
+    chat.draft = goal?.resume && !/^\/(?:goal|目标)\s+(resume|继续)$/i.test(input.value.trim()) ? input.value : "";
+    chat.notice = chat.usage = "";
+    streams.set(chat, stream);
+    show(chat);
+    const saved = archive.save(chat);
+    const body = {messages:history, documents:docs, request_id:stream.id, chat:chat.id,
+        system_prompt:stream.prompt, sources:images, local_file_workspace:!!binding, thinking:!!chat.thinking,
+        ...effortFor(chat), ...skillDesk.options(chat),
+        activity:true, metrics:true, command_review:!story && !readOnly,
+        ...(grant ? {native_grant:grant} : {}),
+        ...(!story ? {coordination:true, workspace_read_only:readOnly, permission:stream.permission,
+            ...(goal ? {goal:goal.text} : {}),
+            ...(results.length ? {recent_jobs:results} : {}),
+            ...(interrupted ? {interrupted} : {}),
+            ...(memory ? {memory} : {}), ...(plan ? {plan} : {})} : {}),
+        ...(story ? {roleplay:story, story_history:rows.map(storyDesk.metadata), turn_intent:user.intent,
+                     autoplay_turn:autoplayTurn} : {}), ...(chat.ticket ? {ticket:chat.ticket} : {})};
+    return followTurn(chat, stream, user, binding, body, saved);
+}
+async function resumeTurn(chat) {
+    const task = chat.background;
+    if (!task || chat.roleplay || streams.has(chat) || chat !== current) return;
+    const plain = chat.turns.filter(t => !t.job && !t.jobInput);
+    const user = plain.at(-2), answer = plain.at(-1);
+    if (user?.turnId !== task.id || !answer?.incomplete) return;
+    const stream = {id:task.id, answer, native:!!task.native, admitted:true, start:performance.now(), status:t("Reconnecting to the task…")};
+    const scope = folderScope();
+    streams.set(chat, stream);
+    show(chat);
+    if (task.folder) await workspace?.ready(scope);
+    if (chat.deleted || streams.get(chat) !== stream) return;
+    const folder = task.folder && workspace?.attachment(scope);
+    const binding = folder && workspace.bind(scope, folder, () => streams.get(chat) === stream && !stream.stopping);
+    stream.attachment = folder || "";
+    void followTurn(chat, stream, user, binding);
+}
+async function* turnEvents(chat, stream, body, saved) {
+    if (chat.roleplay) {
+        yield* events(await request("/chat", body));
+        return;
+    }
+    if (body) {
+        await saved;
+        if (chat.error || !chat.revision) throw new Error(chat.error || "storage_failed");
+        if (stream.stopping) throw new Error("cancelled");
+        Object.assign(body, {background:true, revision:chat.revision, folder_id:stream.attachment});
+    }
+    for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+            const res = body && !attempt ? await request("/chat", body) :
+                await request("/task-resume", {chat:chat.id, request_id:stream.id, folder_id:stream.attachment});
+            for await (const part of events(res)) {
+                if (part.heartbeat) continue;
+                yield part;
+                if (part.done || part.error) return;
+            }
+        } catch (error) {
+            if (!(error instanceof TypeError || error.name === "TimeoutError" || error.name === "AbortError")) throw error;
+        }
+        stream.status = t("Reconnecting to the task…");
+        transcript.refresh(stream, true);
+        await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+    }
+    throw new Error("task_unavailable");
+}
+async function followTurn(chat, stream, user, binding, body, saved) {
+    const {answer} = stream, story = chat.roleplay, prompt = user.text;
+    const clock = setInterval(() => {
+        if (chat === current) {
+            transcript.clock(stream);
+            if (stream.liveMetrics) showUsage(chat);
+        }
+    }, 1000);
+    try {
+        for await (const part of turnEvents(chat, stream, body, saved)) {
+            if (chat.deleted) break;
+            if (stream.native && !stream.admitted && (part.workspace_ready || part.snapshot)) {
+                stream.admitted = true;
+                if (chat === current) projects.sync();
+                if (part.workspace_ready) continue;
+            }
+            if (part.snapshot) {
+                const restored = part.snapshot;
+                stream.commandCard?.remove();
+                stream.commandCard = null;
+                Object.assign(answer, restored.answer);
+                stream.liveMetrics = null;
+                if (restored.memory) chat.memory = restored.memory;
+                stream.live = answer.activity.findLast(row => row.state === "running");
+                if (restored.folder_missing) {
+                    binding = null;
+                    chat.notice = t("This task needs its original folder for file changes and command approval.");
+                }
+                stream.since = performance.now();
+                stream.started = true;
+                stream.status = t("Reconnected to the running task.");
+                delete chat.background;
+                if (chat === current) show(chat);
+                continue;
+            }
+            // The service commits native turns before it sends the terminal frame.
+            // A second tab opened from a notification must not race the first one
+            // for an editor revision just because both saw the same progress.
+            if (stream.native && (part.done || part.error)) stream.archived = !part.storage_failed;
+            if (part.goal_state) answer.goal_state = part.goal_state;
+            if (part.error) throw new Error(part.error);
+            if (part.metrics) {
+                stream.liveMetrics = part.measured ? null : part.metrics;
+                stream.liveSince = performance.now();
+                if (part.measured) answer.metrics = part.metrics;
+                showUsage(chat);
+                continue;
+            }
+            if (part.command_output !== undefined) {
+                commandReview.progress(stream, part);
+                continue;
+            }
+            stream.started = true;
+            stream.status = "";
+            if (part.stage) stream.stage = part.stage;
+            transcript.receive(stream, part);
+            if (chat === current && chat.goal?.turn === stream.id && (part.plan || part.goal_review)) controls.goalProgress();
+            if (part.memory) chat.memory = part.memory;
+            if (!stream.native && (part.memory || part.plan || part.workers || part.user_reply ||
+                part.tool_result?.name === "run_command")) archive.save(chat);
+            if (part.question) projects.ask(stream, chat, part.question);
+            if (part.command_request) commandReview.ask(stream, chat, part.command_request.fixed_directory ? null : binding, part.command_request);
+            if (part.command_started || part.user_reply || part.tool_result?.name === "run_command") {
+                stream.commandCard?.remove();
+                stream.commandCard = null;
+            }
+            if (part.question || part.user_reply || part.command_request || part.command_started || part.tool_result?.name === "run_command") navigation();
+            if (story && part.speaker) {
+                if (answer.text) answer.text += `\n\n${part.speakerName}：`;
+                else Object.assign(answer, {speaker:part.speaker, speakerName:part.speakerName});
+            }
+            if (part.file_workspace_request) {
+                const event = part.file_workspace_request;
+                if (!binding || event.conversation_id !== chat.id || event.request_id !== stream.id) throw new Error("file_workspace_unavailable");
+                transcript.refresh(stream, true);
+                let counts;
+                const result = await binding.run(event, (before, after) => { counts = lineChanges(before, after); });
+                transcript.fileResult(stream, result, counts);
+                transcript.refresh(stream, true);
+                if (result.ok && result.status === "written") archive.save(chat);
+                await request("/file-result", {conversation_id:chat.id, request_id:stream.id, stream_token:event.stream_token,
+                    call_id:event.call_id, result});
+                continue;
+            }
+            if (part.text) answer.text += part.text;
+            if (part.castDraft) answer.castDraft = part.castDraft;
+            if (part.proposal) {
+                answer.text += (answer.text ? "\n\n" : "") + t("Review the plan below before generating.");
+                window.refreshAgentJobs?.();
+            }
+            if (Number.isInteger(part.usage?.completion_tokens)) chat.usage = `${part.usage.completion_tokens} tokens`;
+            if (part.done) {
+                if (story) {
+                    if (stream.stopping || streams.get(chat) !== stream || chat.roleplay !== story) throw new Error("cancelled");
+                    if (part.story_pending) {
+                        answer.story_pending = true;
+                        if (part.dialogue) {
+                            const lines = part.dialogue.map(item => ({role:"assistant", ...item,
+                                before:answer.before, messageId:crypto.randomUUID(), story_pending:true}));
+                            if (lines.length && answer.metrics) lines.at(-1).metrics = answer.metrics;
+                            chat.turns.splice(chat.turns.indexOf(answer), 1, ...lines);
+                        }
+                    } else {
+                        storyDesk.commit(chat, stream, part);
+                        stream.decision = part.decision;
+                    }
+                    if (current === chat) roleplay.show(chat);
+                }
+                answer.incomplete = false;
+                if (part.finish === "length") chat.notice = t("Response length limit reached.");
+            }
+            if (part.done) break;
+            if (current !== chat) continue;
+            if (!stopping) $("#status").textContent = stream.commandCard?.classList.contains("task-question") ? t("Waiting for your reply") :
+                stream.commandCard ? t("Awaiting confirmation") :
+                stream.live?.name === "run_command" ? t("Running command") : t("Generating");
+            if (story && !stopping) {
+                roleplay.progress(stream);
+                stream.status = $("#status").textContent;
+                if (answer.speakerName) stream.row.dataset.speaker = answer.speakerName;
+            }
+            if (part.usage) showUsage(chat);
+            transcript.refresh(stream, !!(part.tool || part.tool_result || part.plan || part.workers || part.stage || part.question || part.user_reply || part.command_request || part.command_started));
+        }
+        if (answer.incomplete) throw new Error("incomplete");
+    } catch (error) {
+        if (chat.ticket && studioStories.denied(error)) studioStories.lock(chat.ticket);
+        if (chat.goal?.turn === stream.id) answer.goal_state ||= "paused";
+        if (stream.live?.name === "ask_user" && error.message === "question_expired") stream.live.issue = error.message;
+        user.failed = true;
+        transcript.complete(stream, stream.stopping || error.message === "cancelled" ? "stopped" : "failed");
+        chat.notice = errors[error.message] || t("Request failed. Check service status in the launcher.");
+        if (!chat.draft && chat.goal?.turn !== stream.id) chat.draft = prompt;
+        if (current === chat && !input.value) input.value = chat.draft;
+    } finally {
+        clearInterval(clock);
+        clearTimeout(stream.timer);
+        if (binding) await binding.finish();
+        delete chat.background;
+        streams.delete(chat);
+        projects.sync();
+        if (current === chat) {
+            active = null;
+            stopping = false;
+            const pane = $("#scroll"), atBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 95;
+            if (story) {
+                messages.replaceChildren(...chat.turns.slice(-80).map(render));
+                roleplay.show(chat);
+            } else {
+                const next = render(answer);
+                const open = [...stream.row.querySelectorAll(".run-step")].map(step => step.open);
+                next.querySelectorAll(".run-step").forEach((step, i) => step.open = !!open[i]);
+                const history = next.querySelector(".run-history");
+                if (history && open.some(Boolean)) history.open = true;
+                stream.row.replaceWith(next);
+            }
+            if (atBottom) pane.scrollTop = pane.scrollHeight;
+            showUsage(chat);
+            $("#message").textContent = chat.notice;
+            archive.status();
+        }
+        navigation();
+        if (!chat.deleted && !stream.archived) await archive.save(chat);
+        update();
+        if (memoryState) void checkConnection();
+    }
+    return stream.decision;
+}
+let connecting = false;
+async function checkConnection() {
+    if (connecting || active || document.hidden) return;
+    connecting = true;
+    try {
+        const revision = memoryRevision;
+        const data = await (await request("/status")).json();
+        if (revision === memoryRevision && !memoryPending) {
+            memoryState = !data.remote && data.engine === "strata" ? data.state : "";
+            showMemory();
+        }
+        let refreshList = false;
+        for (const chat of chats) {
+            if (!chat.unloaded || chat.ticket) continue;
+            const task = data.background?.[chat.id];
+            if (task?.id !== chat.background?.id || task?.phase !== chat.background?.phase) {
+                chat.background = task;
+                refreshList = true;
+            }
+        }
+        if (refreshList) navigation();
+        if (connected || active) return;
+        remote = data.remote;
+        controls.configure(data);
+        skillDesk.configure(data);
+        setupEffort(data);
+        if (!current) await archive.open();
+        if (!workspace && data.tools) {
+            if (!sessionStorage.getItem("agentFolderOwner")) sessionStorage.setItem("agentFolderOwner", crypto.randomUUID());
+            workspace = window.SimpAIVlmFileWorkspace.create($("#folder"), {
+                tr:t, current:folderScope, previewShell:"/preview.html", commandReview:true,
+                onAccess:(scope, folder) => {
+                    if (scope.conversation !== current?.id) return;
+                    controls.sync();
+                    projects.sync();
+                    const running = streams.get(current);
+                    if (running?.native && running.attachment && (running.attachment !== folder || workspace?.readOnly()) && !running.stopping) {
+                        void request("/cancel", {chat:current.id, request_id:running.id}).catch(() => {});
+                    }
+                }
+            });
+            projects.sync();
+        }
+        const backend = {strata:"Strata", llamacpp:"llama.cpp"}[data.engine];
+        const size = data.context === 1048576 ? "1M" : `${data.context / 1024}K`;
+        $("#model").textContent = `${data.model}  ·  ${size} · ${t(data.vision ? "Vision" : "Text")}`;
+        if (backend) $("#model").textContent = `${backend} · ${$("#model").textContent}`;
+        $("#model").title = $("#model").textContent;
+        vision = data.vision;
+        if (vision) $("#hint").textContent = t("Chat locally about text, images and documents.");
+        if (remote) $("#hint").textContent = t(vision
+            ? "The API receives chat, document excerpts, prompts, images and review frames."
+            : "The API receives chat, document excerpts and prompts. Visual review is off.");
+        connected = true;
+        input.disabled = false;
+        resumeTurn(current);
+        window.refreshAgentJobs?.();
+        if ($("#message").textContent === errors.unauthorized) $("#message").textContent = "";
+        update();
+    } catch (error) {
+        if (!active) {
+            connected = false;
+            $("#message").textContent = error.message === "unauthorized" ? errors.unauthorized
+                : t("Could not open local chats. Retrying…");
+            update();
+        }
+    } finally { connecting = false; }
+}
+document.addEventListener("visibilitychange", checkConnection);
+setInterval(checkConnection, 10000);
+setInterval(() => {
+    if (memoryState && connected && !memoryPending) void checkConnection();
+}, 3500);

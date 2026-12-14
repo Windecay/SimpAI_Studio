@@ -2,6 +2,35 @@
 import re
 
 
+def image_prompting_excerpt(content, family):
+    """Select whole sections of the shared multi-encoder guide for prompt writing."""
+    heading = {
+        "wan": "Wan / UMT5 Video Encoders",
+        "flux": "FLUX.1 / T5XXL Encoders",
+        "qwen": "Z-image / Qwen Text Encoders",
+        "natural": "Z-image / Qwen Text Encoders",
+        "natural_en": "Z-image / Qwen Text Encoders",
+        "natural_zh": "Z-image / Qwen Text Encoders",
+    }.get(family)
+    sections = {}
+    for block in re.split(r"(?m)(?=^## )", content):
+        if block.startswith("## "):
+            sections[block.splitlines()[0][3:].strip()] = block.strip()
+    selection = sections.get("Target Selection")
+    if not selection or (heading and heading not in sections):
+        return content
+    parts = [content.splitlines()[0], selection]
+    if heading:
+        parts.append(sections[heading])
+    elif family == "general":
+        # Later paragraphs describe chat actions, not the generator prompt.
+        quality = sections.get("Universal Prompt Quality", "").split("For generation or edit action JSON", 1)[0]
+        if not quality.strip():
+            return content
+        parts.append(quality.strip())
+    return "\n\n".join(parts)
+
+
 def prompt_target_key(backend_engine, task_method, target_text):
     haystack = f"{backend_engine} {task_method} {target_text}".lower()
     if re.search(r"\bideogram[ ._-]?4[._-]?6", haystack):

@@ -1,7 +1,20 @@
+import importlib.util
 import os
 import re
+from pathlib import Path
 
-from modules import ideogram46
+
+if __package__ == "modules":
+    from . import ideogram46
+else:
+    _ideogram46_path = Path(__file__).with_name("ideogram46.py")
+    _ideogram46_spec = importlib.util.spec_from_file_location(
+        "simpai_pe_ideogram46", _ideogram46_path
+    )
+    if _ideogram46_spec is None or _ideogram46_spec.loader is None:
+        raise ImportError(f"Cannot load Ideogram prompt settings from {_ideogram46_path}")
+    ideogram46 = importlib.util.module_from_spec(_ideogram46_spec)
+    _ideogram46_spec.loader.exec_module(ideogram46)
 
 
 PE_CATALOGS = ("clip", "text_encoders", "LLM")

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from inspect import signature
+from modules import strata_shared
 
 
 exclusive_task_lock = threading.Lock()
@@ -24,7 +25,7 @@ def defer_gpu_task_release(check_finished):
         checks.append(check_finished)
 
 
-def _release_when_confirmed(lock, checks):
+def _release_when_confirmed(lock, checks, lease=None):
     delay = threading.Event()
     while checks:
         for check in checks[:]:
@@ -35,6 +36,8 @@ def _release_when_confirmed(lock, checks):
                 logger.debug("Backend task status unavailable; retaining GPU slot", exc_info=True)
         if checks:
             delay.wait(_BACKEND_POLL_INTERVAL)
+    if lease is not None:
+        lease.close()
     lock.release()
 
 
@@ -56,18 +59,25 @@ def exclusive_gpu_task(cancel_check=None, on_wait=None):
     checks = []
     token = None
     owner_token = None
+    lease = lease_token = None
     try:
         if not acquired and callable(on_wait):
             on_wait()
+            on_wait = None
         while not acquired:
             check_cancelled()
             acquired = lock.acquire(timeout=0.1)
+        check_cancelled()
+        lease = strata_shared.acquire(check_cancelled, on_wait)
+        lease_token = strata_shared._lease.set(lease)
         check_cancelled()
         token = _release_checks.set(checks)
         owner = {"thread_id": thread_id, "lock": lock, "active": True}
         owner_token = _task_owner.set(owner)
         yield
     finally:
+        if lease_token is not None:
+            strata_shared._lease.reset(lease_token)
         if owner_token is not None:
             owner["active"] = False
             _task_owner.reset(owner_token)
@@ -76,9 +86,11 @@ def exclusive_gpu_task(cancel_check=None, on_wait=None):
         if acquired:
             if checks:
                 # The request can finish without admitting another GPU task.
-                threading.Thread(target=_release_when_confirmed, args=(lock, checks),
+                threading.Thread(target=_release_when_confirmed, args=(lock, checks, lease),
                                  name="gpu-backend-release", daemon=True).start()
             else:
+                if lease is not None:
+                    lease.close()
                 lock.release()
 
 

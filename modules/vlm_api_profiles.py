@@ -287,7 +287,8 @@ def public_catalog_item(profile):
 
 def resolve_profile_version(value):
     text = str(value or "").strip()
-    if not text:
+    # Explicit engine IDs and the raw API route are never profile display labels.
+    if not text or text == "Custom" or text.startswith(("llamacpp:", "strata:")):
         return ""
     if is_profile_version(text):
         return text

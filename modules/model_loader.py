@@ -1,4 +1,6 @@
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 import anyio
 import httpx
 from tqdm import tqdm
@@ -20,7 +22,7 @@ from torch.hub import download_url_to_file
 
 import logging
 from enhanced.logger import format_name
-from modules import vosr2_model_files, model_download_access
+from modules import vosr2_model_files, model_download_access, qwen4_unbound
 logger = logging.getLogger(format_name(__name__))
 
 thread_pool = ThreadPoolExecutor(max_workers=6)
@@ -29,6 +31,23 @@ download_cancel_requests = set()
 download_progress = {}
 download_task_metadata = {}
 task_lock = threading.Lock()
+_local_models_only = ContextVar("local_models_only", default=False)
+
+
+@contextmanager
+def local_models_only():
+    """A generation request must not implicitly authorize a model download."""
+    token = _local_models_only.set(True)
+    try:
+        yield
+    finally:
+        _local_models_only.reset(token)
+
+
+FOOOCUS_EXPANSION_FILES = (
+    "pytorch_model.bin", "config.json", "tokenizer_config.json", "vocab.json",
+    "merges.txt", "special_tokens_map.json", "positive.txt", "tokenizer.json",
+)
 
 LEGACY_CATEGORY_SEARCH_PATHS = {
     "sams": ("inpaint",),
@@ -153,6 +172,9 @@ def _split_download_urls(url):
 def _apply_hf_mirror(url):
     url = str(url or "")
     if 'HF_MIRROR' in os.environ:
+        # This package already lists the mirror and origin separately. Keep the origin usable on retry.
+        if os.environ["HF_MIRROR"].rstrip("/") == "hf-mirror.com" and qwen4_unbound.checksum(url):
+            return url
         return str.replace(url, "huggingface.co", os.environ["HF_MIRROR"].rstrip('/'), 1)
     return url
 
@@ -413,6 +435,10 @@ async def _download_file_attempt(
                     raise ValueError("VOSR2 VAE 配置校验失败 / Configuration checksum mismatch")
                 if config_match is None and size > 0 and downloaded_size != size:
                     raise ValueError(f"Downloaded file size mismatch: expected {size} bytes, got {downloaded_size} bytes")
+                expected_hash = qwen4_unbound.checksum(url)
+                if expected_hash and _sha256_file(partial_file_path, progress_key) != expected_hash:
+                    os.remove(partial_file_path)
+                    raise ValueError("GGUF SHA256 mismatch")
                 os.replace(partial_file_path, file_path)
                 if refresh_models_info:
                     shared.modelsinfo.refresh_file('add', file_path, url)
@@ -491,6 +517,9 @@ def load_file_from_url(
     if cached_file_exists and not cached_file_size_mismatch:
         _clear_missing_model_list_cache()
         return cached_file
+
+    if _local_models_only.get():
+        raise FileNotFoundError(f"Model unavailable locally: {os.path.basename(file_name)}")
 
     if cached_file_size_mismatch:
         try:
@@ -636,7 +665,7 @@ def load_file_from_url(
                 print(f"启动新的下载任务:{effective_task_id}.")
             thread_pool.submit(_download_task)
         else:
-            if cached_file_size_mismatch:
+            if cached_file_size_mismatch or qwen4_unbound.checksum(primary_url):
                 _download_with_progress_from_urls()
             else:
                 _download_direct_from_urls()
@@ -2080,6 +2109,8 @@ def download_model_entry(cata, path_file, size=0, url=None, user_did=None, async
     fallback_directory = not model_dirs
     if fallback_directory:
         model_dirs = [os.path.join(path_models_root, cata)]
+    if cata == "LLM":
+        model_dirs = qwen4_unbound.package_dirs(model_dirs, file_name)
     targets = {
         base_dir: _model_download_path(
             path_models_root if fallback_directory else base_dir,

@@ -19,7 +19,8 @@ from modules.agent_api_contract import API_PREFIX, RequestModel
 from modules.agent_service import AgentAPIError, AgentContext, _require_context
 
 
-SCOPES = ("read", "assets.write", "runs.submit", "runs.cancel", "node.read", "models.download", "vlm.infer")
+SCOPES = ("read", "assets.write", "runs.submit", "runs.cancel", "node.read", "models.download", "vlm.infer",
+          "roleplay.read", "characters.read", "characters.create")
 DEFAULT_SCOPES = ["read", "assets.write", "runs.submit", "runs.cancel"]
 PAIRING_SECONDS = 600
 TOKEN_SECONDS = 3600
@@ -153,7 +154,7 @@ class StudioIdentity:
                 raise AgentAPIError("identity_unavailable", "The browser identity is unavailable.", 401)
             if hasattr(native, "is_pending") and native.is_pending():
                 status = "pending"
-        scopes = ["read", "assets.write", "runs.cancel"]
+        scopes = ["read", "assets.write", "runs.cancel", "roleplay.read", "characters.read", "characters.create"]
         if user_can_generate(context.user_id):
             scopes.append("runs.submit")
             scopes.append("vlm.infer")

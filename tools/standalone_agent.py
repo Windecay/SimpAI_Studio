@@ -1,0 +1,640 @@
+"""Launcher child. The private control channel is stdin/stdout; the web listener is loopback only."""
+import errno
+from contextlib import nullcontext, suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+WEB = ROOT / "javascript" / "standalone_agent"
+STATIC = {
+    "/": (WEB / "index.html", "text/html"),
+    "/chat.css": (WEB / "chat.css", "text/css"),
+    "/transcript.css": (WEB / "transcript.css", "text/css"),
+    "/markdown-it.js": (WEB.parent / "vendor/markdown-it/markdown-it-15.0.2.min.js", "text/javascript"),
+    "/chat_rich_text.js": (WEB.parent / "chat_rich_text.js", "text/javascript"),
+    "/transcript.js": (WEB / "transcript.js", "text/javascript"),
+    "/commands.js": (WEB / "commands.js", "text/javascript"),
+    "/controls.js": (WEB / "controls.js", "text/javascript"),
+    "/controls.css": (WEB / "controls.css", "text/css"),
+    "/resources.js": (WEB / "resources.js", "text/javascript"),
+    "/workspace.js": (WEB / "workspace.js", "text/javascript"),
+    "/line_changes.js": (WEB / "line_changes.js", "text/javascript"),
+    "/chat.js": (WEB / "chat.js", "text/javascript"),
+    "/skills.js": (WEB / "skills.js", "text/javascript"),
+    "/skills.css": (WEB / "skills.css", "text/css"),
+    "/conversations.js": (WEB / "conversations.js", "text/javascript"),
+    "/roleplay.js": (WEB / "roleplay.js", "text/javascript"),
+    "/story.js": (WEB / "story.js", "text/javascript"),
+    "/story.css": (WEB / "story.css", "text/css"),
+    "/story_archive.js": (WEB / "story_archive.js", "text/javascript"),
+    "/story_codec.js": (WEB.parent / "describe_vlm_chat.js", "text/javascript"),
+    "/studio_stories.js": (WEB / "studio_stories.js", "text/javascript"),
+    "/cast.js": (WEB / "cast.js", "text/javascript"),
+    "/cast_samples.js": (WEB / "cast_samples.js", "text/javascript"),
+    "/jobs.js": (WEB / "jobs.js", "text/javascript"),
+    "/vlm_file_workspace.js": (WEB.parent / "vlm_file_workspace.js", "text/javascript"),
+    "/vlm_workspace_preview.js?v=2": (WEB.parent / "vlm_workspace_preview.js", "text/javascript"),
+    "/vendor/es-module-lexer-1.7.0.js": (WEB.parent / "vendor" / "es-module-lexer-1.7.0.js", "text/javascript"),
+    "/preview.html": (WEB / "preview.html", "text/html"),
+}
+OUTPUT_LOCK = threading.Lock()
+
+
+def notify(**event):
+    with OUTPUT_LOCK:
+        print(json.dumps(event, ensure_ascii=True), flush=True)
+
+
+def install_component(option, value):
+    from tools.strata_install import InstallError, install
+
+    def ready():
+        # Download can be stopped until the launcher commits to the pip phase.
+        notify(stage="verified")
+        return sys.stdin.readline().strip() == "install"
+
+    try:
+        version = (install(None, online_version=value, notify=notify, approve=ready)
+                   if option == "--install-online" else install(Path(value)))
+    except InstallError as exc:
+        error = "install_busy" if str(exc) == "runtime_busy" else str(exc)
+        notify(error=error if option == "--install-online" or error == "install_busy" else "install_failed")
+        return 1
+    except OSError as exc:
+        notify(error="no_space" if exc.errno == errno.ENOSPC else "install_failed")
+        return 1
+    notify(installed=True, version=version)
+    return 0
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 30
+
+    def log_message(self, *args):
+        pass
+
+    def headers_for(self, status, mime):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if self.path == "/preview.html":
+            # Separate opaque sandbox: the page's own srcdoc policy can permit inline scripts here only.
+            self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; "
+                             "sandbox allow-scripts allow-pointer-lock; script-src 'unsafe-inline' data:; "
+                             "style-src 'unsafe-inline' data:; font-src data:; img-src data: blob:; media-src data: blob:; "
+                             "connect-src data: blob:; frame-src 'none'; form-action 'none'")
+        else:
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+                             "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+        self.end_headers()
+
+    def reply(self, data, status=200):
+        # A tab can close while a save commits. Do not try to send a second
+        # error response on the same disconnected socket.
+        with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.headers_for(status, "application/json; charset=utf-8")
+            self.wfile.write(json.dumps(data, ensure_ascii=False).encode())
+
+    def error(self, code, status=400):
+        self.reply({"error": {"message": code, "code": code}}, status)
+
+    def authorized(self):
+        if self.headers.get("Host") != self.server.address or self.headers.get("Origin") not in (
+                None, "http://" + self.server.address):
+            self.error("invalid_origin", 403)
+            return False
+        if self.path in STATIC or self.path == "/language.js":
+            return True
+        key = self.server.api_key if self.path.startswith("/v1/") else self.server.ui_key
+        if not key or not secrets.compare_digest(self.headers.get("Authorization", "").encode(),
+                                                 ("Bearer " + key).encode()):
+            self.error("unauthorized", 401)
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        agent = self.server.agent
+        if self.path == "/v1/models":
+            self.reply({"object": "list", "data": [{"id": agent.model, "object": "model",
+                        "context_window": agent.ctx, "vision": agent.vision, "owned_by": "simpai"}]})
+        elif self.path == "/status":
+            background = getattr(self.server, "background", None)
+            self.reply({"agent_version": "1.0.0", "model": agent.model, "state": agent.state, "vision": agent.vision, "context": agent.ctx,
+                        "engine": agent.engine, "background": background.active() if background else {},
+                        "reasoning_efforts": agent.reasoning_efforts,
+                        "remote": agent.remote, "independent": agent.independent, "tools": not agent.remote or agent.client.tools,
+                        "studio": bool(getattr(self.server, "jobs", None) and self.server.jobs.studio)})
+        elif self.path == "/jobs":
+            items = self.server.jobs.public() + self.server.comfy.public()
+            self.reply({"jobs": sorted(items, key=lambda j: j["created"], reverse=True),
+                        "studio": bool(self.server.jobs.studio), "comfy": bool(self.server.comfy.studio)})
+        elif self.path.startswith("/result/"):
+            try:
+                _, _, job_id, index = self.path.split("/")
+                jobs = self.server.comfy if job_id in self.server.comfy.items else self.server.jobs
+                studio = jobs.studio
+                if not studio or not index.isdecimal():
+                    raise ValueError()
+                jobs.connect(studio)
+                job = jobs.items[job_id]
+                if job["model"] != jobs.model or job["state"] not in ("done", "review", "paused", "assessing"):
+                    raise ValueError()
+                if job.get("sample") and studio.scopes is not None and "characters.read" not in studio.scopes:
+                    raise ValueError()
+                asset = job["assets"][int(index)]
+                if asset["mime"] in ("image/png", "image/jpeg", "image/webp"):
+                    from modules.standalone_jobs import samples, webp_bytes
+                    data, mime = webp_bytes(next(samples(studio, asset)), 2048), "image/webp"
+                elif asset["mime"] in ("video/mp4", "video/webm") or (
+                        job.get("sample") and asset["mime"] in ("audio/wav", "audio/x-wav", "audio/mpeg", "audio/flac")):
+                    data, mime = studio.asset(asset["asset_id"])
+                    if mime != asset["mime"] and {mime, asset["mime"]} != {"audio/wav", "audio/x-wav"}:
+                        raise ValueError()
+                else:
+                    raise ValueError()
+                if jobs.studio is not studio or jobs.items.get(job_id) is not job:
+                    raise ValueError()
+            except (KeyError, IndexError, ValueError, RuntimeError, OSError, StopIteration):
+                return self.error("asset_unavailable", 404)
+            self.headers_for(200, mime)
+            self.wfile.write(data)
+        elif self.path == "/language.js":
+            self.headers_for(200, "text/javascript; charset=utf-8")
+            translations = json.loads((WEB / "cn.json").read_text(encoding="utf-8")) if self.server.lang == "cn" else {}
+            if translations:
+                workspace = (WEB.parent / "vlm_file_workspace.js").read_text(encoding="utf-8")
+                shared = json.loads((ROOT / "language" / "cn.json").read_text(encoding="utf-8-sig"))
+                translations.update({key: value for key, value in shared.items() if f"'{key}'" in workspace})
+            stage = {"__lang": self.server.lang, "translations": translations}
+            self.wfile.write(("window.stage = " + json.dumps(stage) + ";").encode())
+        elif self.path in STATIC:
+            path, mime = STATIC[self.path]
+            self.headers_for(200, mime + "; charset=utf-8")
+            self.wfile.write(path.read_bytes())
+        else:
+            self.error("not_found", 404)
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        from modules.standalone_agent import checked_messages
+        from modules.standalone_workspace import ProjectError
+        from modules.standalone_conversations import RevisionConflict, chat_effort, system_prompt
+        from modules.standalone_stories import PRIVATE_PREFIX
+        from modules import standalone_skills
+        from modules.vlm_harness import HarnessStopped
+        from modules.agent_mcp_client import ConnectionError
+        agent = self.server.agent
+        api = self.path == "/v1/chat/completions"
+        if self.path not in ("/chat", "/task-resume", "/task-reply", "/workspace", "/resources", "/cancel", "/jobs", "/position", "/file-result", "/command-decision", "/conversations", "/roleplay", "/skills", "/model-memory") and not api:
+            return self.error("not_found", 404)
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 < size <= (64 if self.path == "/conversations" else 44 if self.path == "/skills" else 12) * 1024 * 1024:
+                return self.error("invalid_size", 413)
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):
+                raise ValueError()
+            if self.path == "/model-memory":
+                if set(body) != {"action"} or body["action"] not in ("sleep", "wake"):
+                    return self.error("invalid_request")
+                if agent.remote or agent.engine != "strata":
+                    return self.error("unsupported_model", 409)
+                try:
+                    if not agent.control(body["action"]):
+                        return self.error("busy", 409)
+                except Exception:
+                    return self.error("memory_failed", 409)
+                return self.reply({"state": agent.state})
+            if self.path == "/skills":
+                return self.reply(standalone_skills.action(body))
+            if self.path == "/resources":
+                from modules import standalone_resources
+                try:
+                    return self.reply(standalone_resources.action(body, self.server.conversations))
+                except ProjectError as exc:
+                    return self.error(str(exc), 409)
+                except (OSError, sqlite3.Error, RevisionConflict, ConnectionError):
+                    return self.error("resource_unavailable", 409)
+            if self.path == "/workspace":
+                try:
+                    return self.reply(agent.grants.action(body, agent.commands.programs))
+                except ProjectError as exc:
+                    return self.error(str(exc), 409)
+            if self.path == "/command-decision":
+                issue = agent.commands.decide(body)
+                return self.error(issue, 409) if issue else self.reply({"ok": True})
+            if self.path in ("/conversations", "/roleplay"):
+                try:
+                    if self.path == "/roleplay":
+                        result = self.server.stories.action(body)
+                    elif str(body.get("id", "")).startswith(PRIVATE_PREFIX) or "ticket" in body:
+                        result = self.server.stories.conversation(body)
+                    else:
+                        background = getattr(self.server, "background", None)
+                        result = (background.conversation(body, agent.instruction) if background else
+                                  self.server.conversations.action(body, agent.instruction, self.server.lang))
+                except RevisionConflict:
+                    return self.error("chat_changed", 409)
+                except ConnectionError as exc:
+                    return self.error(exc.code, 409)
+                except (sqlite3.Error, OSError):
+                    return self.error("storage_failed", 503)
+                return self.reply(result)
+            if self.path == "/jobs":
+                try:
+                    jobs = self.server.comfy if body.get("backend") == "comfy" else self.server.jobs
+                    return self.reply(jobs.action(body))
+                except ConnectionError as exc:
+                    return self.error(exc.code, 409)
+                except (sqlite3.Error, OSError):
+                    return self.error("storage_failed", 503)
+            rid = body.get("request_id")
+            if not api and (not isinstance(rid, str) or not 1 <= len(rid) <= 100):
+                raise ValueError()
+            if not api and rid.startswith("job:"):
+                raise ValueError()
+            if self.path == "/file-result":
+                if not agent.file_result(body):
+                    return self.error("file_workspace_unavailable", 409)
+                return self.reply({"ok": True})
+            chat = body.get("chat", "")
+            if not api and ("chat" in body and (not isinstance(chat, str) or not 1 <= len(chat) <= 80)):
+                raise ValueError()
+            if self.path == "/position":
+                return self.reply(agent.progress(rid, chat))
+            if self.path == "/task-reply":
+                turn = self.server.background.get(chat, rid)
+                if not turn or not turn.reply(body):
+                    return self.error("question_expired", 409)
+                return self.reply({"ok": True})
+            if self.path == "/task-resume":
+                turn = self.server.background.get(chat, rid)
+                if not turn:
+                    return self.error("task_unavailable", 410)
+                return self.follow(turn, None, body.get("folder_id", ""))
+            if self.path == "/cancel":
+                if not agent.cancel_turn(rid, chat):
+                    return self.error("not_active", 409)
+                return self.reply({"ok": True})
+            if api and body.get("model") != agent.model:
+                return self.error("model_not_found", 404)
+            working = not api and bool(chat) and body.get("coordination") is True and "roleplay" not in body and not body.get("cast_script")
+            checked_messages(body["messages"], agent.vision, working=working)
+            if working:
+                from modules import standalone_context
+                if body["messages"][-1]["role"] != "user":
+                    raise ValueError("history")
+                if "memory" in body:
+                    standalone_context.memory(body["memory"])
+            if "permission" in body or "goal" in body:
+                if not working or body.get("permission", "ask") not in ("read", "ask", "auto", "full"):
+                    raise ValueError("permission")
+                if "goal" in body:
+                    from modules.standalone_goal import objective
+                    objective(body["goal"])
+                    if agent.remote and not agent.client.tools:
+                        return self.error("goal_requires_tools")
+                if "native_grant" in body and body.get("permission") == "read":
+                    raise ValueError("permission")
+            if api:
+                allowed = {"model", "messages", "temperature", "top_p", "top_k", "max_tokens", "stream",
+                           "stream_options", "seed", "stop", "tools", "tool_choice", "reasoning_effort",
+                           "response_format", "repeat_penalty", "presence_penalty", "frequency_penalty"}
+                if set(body) - allowed or not isinstance(body.get("stream", False), bool):
+                    raise ValueError()
+                body.pop("model")
+            else:
+                from modules.vlm_document_runtime import normalize_documents
+                body["system_prompt"] = system_prompt(body, agent.instruction)
+                if not isinstance(body.get("thinking", False), bool):
+                    raise ValueError()
+                chat_effort(body, remote=agent.remote)
+                body["language"] = self.server.lang
+                private = chat.startswith(PRIVATE_PREFIX)
+                if private != ("ticket" in body) or (private and "roleplay" not in body):
+                    raise ValueError("story")
+                if body.get("skill_draft") is True:
+                    if (working or len(body["messages"]) != 1 or body["messages"][0]["role"] != "user"
+                            or not isinstance(body["messages"][0]["content"], str)
+                            or not 1 <= len(body["messages"][0]["content"].strip()) <= 12000
+                            or any(k in body for k in ("roleplay", "cast_script", "sources", "documents", "local_file_workspace"))):
+                        raise ValueError("skill_draft")
+                if body.get("cast_script") is True:
+                    message = body["messages"][-1]
+                    if ("roleplay" in body or message["role"] != "user" or not isinstance(message["content"], str)
+                            or not 1 <= len(message["content"].strip()) <= 16000 or body.get("documents")
+                            or body.get("sources") or body.get("local_file_workspace")):
+                        raise ValueError("script")
+                if "roleplay" in body:
+                    from modules.standalone_roleplay import snapshot
+                    if (body.get("story_action", "") not in ("", "draft", "proxy", "outline")
+                            or type(body.get("autoplay_turn", 0)) is not int
+                            or not 0 <= body.get("autoplay_turn", 0) <= 100):
+                        raise ValueError("story_action")
+                    if (not chat or body.get("sources") or body.get("documents") or body.get("local_file_workspace")
+                            or body["messages"][-1]["role"] != "user" or any(
+                                row["role"] not in ("user", "assistant") or set(row) != {"role", "content"}
+                                or not isinstance(row["content"], str) for row in body["messages"])):
+                        raise ValueError("story")
+                    body["roleplay"] = snapshot(body["roleplay"], chat)
+                normalize_documents(body.get("documents"))
+        except HarnessStopped as exc:
+            return self.error(exc.code)
+        except (ValueError, TypeError, OSError, KeyError, RecursionError, OverflowError):
+            return self.error("invalid_request")
+        if not api:
+            if working and body.get("background") is True:
+                try:
+                    turn = self.server.background.start(body, getattr(self.server, "jobs", None))
+                except ProjectError as exc:
+                    return self.error(str(exc), 409)
+                except RevisionConflict:
+                    return self.error("chat_changed", 409)
+                except (sqlite3.Error, OSError):
+                    return self.error("storage_failed", 503)
+                if not turn:
+                    return self.error("busy", 409)
+                return self.follow(turn, 0, body.get("folder_id", ""))
+            task = agent.begin_chat(rid, chat)
+            if task is None:
+                return self.error("busy", 409)
+            try:
+                if private:
+                    def check_access():
+                        try:
+                            self.server.stories.action({"action": "check", "ticket": body["ticket"]})
+                        except ConnectionError:
+                            task.cancel.set()
+                            raise HarnessStopped("identity_context_changed") from None
+                    task.check_access = check_access
+                    try:
+                        check_access()
+                    except HarnessStopped:
+                        return self.error("identity_context_changed", 409)
+                return self.infer(agent, body, api, task)
+            finally:
+                agent.end_chat(task)
+        admission = agent.wait_turn(None)
+        if admission != "acquired":
+            return self.error(admission, 409)
+        from modules.gpu_task_lock import GpuTaskCancelled
+        try:
+            with agent.gpu_task():
+                return self.infer(agent, body, api)
+        except GpuTaskCancelled:
+            agent.update("idle")
+            return self.error("cancelled", 409)
+        except (RuntimeError, OSError, EOFError):
+            agent.update("offline")
+            return self.error("host_unavailable", 503)
+        finally:
+            agent.release()
+
+    def follow(self, turn, cursor, folder):
+        # Only this subscription ends on socket close; cancellation is an explicit action.
+        with turn.condition:
+            turn.subscribers += 1
+        try:
+            self.headers_for(200, "application/x-ndjson")
+            while True:
+                cursor, frames, done = turn.read(cursor, folder)
+                for frame in frames or [{"heartbeat": True}]:
+                    self.wfile.write(json.dumps(frame, ensure_ascii=False).encode() + b"\n")
+                if done:
+                    return
+        except OSError:
+            pass
+        finally:
+            with turn.condition:
+                turn.subscribers -= 1
+                turn.discard_transient()
+
+    def infer(self, agent, body, api, task=None):
+        streaming = False
+        started = time.monotonic()
+        cancelled = task.cancel if task else agent.cancel
+        try:
+            if api and not agent.remote:
+                agent.update("loading")
+                agent.client.load()
+            if cancelled.is_set():
+                return self.error("cancelled", 409)
+            if api:
+                agent.update("generating")
+            if api and not body.get("stream"):
+                return self.reply(agent.client.chat(**body))
+            self.headers_for(200, "text/event-stream" if api else "application/x-ndjson")
+            streaming = True
+            def emit(event):
+                self.wfile.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
+            events = agent.client.chat(**body) if api else agent.turn(
+                body, jobs=getattr(self.server, "jobs", None), emit=emit, task=task)
+            try:
+                checked_at = time.monotonic()
+                for event in events:
+                    if task and task.check_access and (event.get("done") or time.monotonic() - checked_at >= 5):
+                        task.check_access()
+                        checked_at = time.monotonic()
+                    data = json.dumps(event, ensure_ascii=False).encode()
+                    self.wfile.write(b"data: " + data + b"\n\n" if api else data + b"\n")
+                if api:
+                    self.wfile.write(b"data: [DONE]\n\n")
+            finally:
+                events.close()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            cancelled.set()
+        except Exception as exc:
+            code = "cancelled" if cancelled.is_set() else getattr(exc, "code", None) or "inference_failed"
+            if code != "cancelled":
+                notify(error=code, kind=type(exc).__name__)
+            if not streaming:
+                self.error(code, 503)
+            elif api:
+                data = json.dumps({"error": {"message": code, "code": code}}).encode()
+                self.wfile.write(b"data: " + data + b"\n\n")
+            else:
+                self.wfile.write(json.dumps({"error": code}).encode() + b"\n")
+            if api and not cancelled.is_set() and code == "inference_failed":
+                agent.client.close()
+        finally:
+            if api:
+                agent.report_idle(started)
+
+
+def monitor_resources(agent, stopped, cpu):
+    """Sample the whole device off the inference path, only while its state changes or it is busy."""
+    from modules.standalone_budget import available
+    previous, next_sample = None, 0
+    while not stopped.is_set():
+        state = agent.state
+        active = state in ("loading", "generating", "waiting")
+        if state != previous or (active and time.monotonic() >= next_sample):
+            previous = state
+            resources = available(cpu=cpu)
+            if not stopped.is_set() and resources:
+                notify(resources=resources)
+            next_sample = time.monotonic()+3
+        stopped.wait(.5)
+
+
+def chat_server(port):
+    # Some Windows hosts allocate low ephemeral ports (e.g. 4045, 6668)
+    # on which the browser refuses to open an otherwise healthy chat.
+    if port:
+        return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    for attempt in range(12):
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", 49152 + secrets.randbelow(16384)), Handler)
+        except OSError as exc:
+            if attempt == 11 or exc.errno not in (errno.EADDRINUSE, errno.EACCES, 10048, 10013):
+                raise
+
+
+def serve(options):
+    from modules import strata_shared
+    from modules.standalone_agent import load_agent
+    from modules.standalone_inference import model_key
+    from modules.standalone_conversations import Conversations
+    from modules.standalone_tasks import Background
+    from modules.standalone_jobs import Jobs
+    from modules.standalone_stories import StudioStories
+    shared = options.get("source") != "api" and options.get("scheduling") != "independent"
+    strata_shared.configure(options.pop("channel", "") if shared else "")
+    agent = load_agent(options, notify)
+    stopped = threading.Event()
+    with chat_server(int(options.get("port", 0))) as server:
+        server.agent = agent
+        directory = strata_shared.agent_home() / "data"
+        server.conversations = Conversations(directory)
+        server.lang = "en" if options.get("language") == "en" else "cn"
+        server.background = Background(agent, server.conversations, server.lang)
+        server.jobs = Jobs(agent, options, server.lang)
+        server.stories = StudioStories(server.jobs, directory, server.lang)
+        server.comfy = Jobs(agent, options, server.lang, backend="comfy")
+        server.jobs.peer, server.comfy.peer = server.comfy, server.jobs
+        for jobs in (server.jobs, server.comfy):
+            threading.Thread(target=jobs.run, name="agent-" + jobs.backend, daemon=True).start()
+        server.ui_key, server.api_key = options["ui_key"], "" if agent.remote else options.get("api_key")
+        server.address = f"127.0.0.1:{server.server_port}"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        notify(ready=True, port=server.server_port, model=agent.model, vision=agent.vision, shared=strata_shared.enabled(),
+               independent=agent.independent, engine=agent.engine, context=agent.ctx, memory_controls=True,
+               model_key="" if agent.remote else model_key(options["model"]))
+        if strata_shared.enabled():
+            threading.Thread(target=agent.watch_shared_state, args=(stopped,), daemon=True).start()
+        if not agent.remote and options.get("monitor_resources") is True:
+            cpu = options.get("tuning", {}).get("gpu_layers") == 0
+            threading.Thread(target=monitor_resources, args=(agent, stopped, cpu), daemon=True).start()
+
+        def control(command):
+            try:
+                if not agent.control(command):
+                    notify(error="busy")
+            except Exception:
+                notify(error="memory_failed" if command in ("sleep", "wake") else "control_failed")
+
+        try:
+            for line in sys.stdin:
+                command = line.strip()
+                if command == "stop":
+                    break
+                if command.startswith("{"):
+                    endpoints = json.loads(command)
+                    if "cancel_task" in endpoints:
+                        target = endpoints["cancel_task"]
+                        if isinstance(target, dict):
+                            chat, rid = target.get("chat"), target.get("request")
+                            if isinstance(chat, str) and isinstance(rid, str):
+                                turn = server.background.get(chat, rid)
+                                if turn and not turn.ended:
+                                    agent.cancel_turn(rid, chat)
+                        continue
+                    for jobs in (server.jobs, server.comfy):
+                        if jobs.backend in endpoints:
+                            jobs.set_studio(endpoints[jobs.backend])
+                    continue
+                # Keep stop responsive even while a manual load is queued behind Studio.
+                threading.Thread(target=control, args=(command,), daemon=True).start()
+        finally:
+            stopped.set()
+            server.jobs.stopped.set()
+            server.comfy.stopped.set()
+            agent.stop_tasks()
+            server.shutdown()
+            agent.client.close()
+
+
+def probe_api(options):
+    """Exercise the same streaming path as chat; only a status goes back to Qt."""
+    from modules.standalone_remote import Remote
+    from modules.custom_llm_api import extract_stream_text_delta
+    try:
+        client = Remote(options)
+    except (KeyError, ValueError, TypeError):
+        return "invalid"
+    client.cancel_check = lambda: False
+    try:
+        events = client.chat([{"role": "user", "content": "Reply with OK."}], stream=True, max_tokens=128)
+        try:
+            for event in events:
+                if (extract_stream_text_delta(event) or "").strip():
+                    return "ok"
+        finally:
+            events.close()
+    except Exception as exc:
+        return "provider_auth" if str(exc) == "provider_auth" else "failed"
+    return "failed"
+
+
+if __name__ == "__main__":
+    installing = len(sys.argv) == 3 and sys.argv[1] in ("--install", "--install-online")
+    try:
+        if installing:
+            sys.exit(install_component(*sys.argv[1:]))
+        elif sys.argv[1:] == ["--list-models"]:
+            from modules import qwen4_unbound
+            from modules.standalone_inference import models
+            notify(models=models(json.loads(sys.stdin.readline())["roots"]), qwen4_package=qwen4_unbound.PACKAGE_ID)
+        elif sys.argv[1:] == ["--estimate"]:
+            from modules.standalone_budget import estimate
+            from modules.standalone_inference import model_key
+            options = json.loads(sys.stdin.readline())
+            key = model_key(options["model"])
+            try:
+                budget = estimate(options, benchmark=True)
+            except ValueError as exc:
+                if str(exc) not in ("model_context", "kv_flash", "kv_resident", "invalid_tuning"):
+                    raise
+                notify(model_key=key, error=str(exc))
+            else:
+                notify(model_key=key, budget=budget)
+        elif sys.argv[1:] == ["--test-api"]:
+            notify(probe=probe_api(json.loads(sys.stdin.readline())))
+        else:
+            options = json.loads(sys.stdin.readline())
+            guard = nullcontext()
+            if options.get("source") != "api" and options.get("engine", "strata") == "strata":
+                from tools.strata_install import runtime_access
+                guard = runtime_access()
+            with guard:
+                serve(options)
+    except Exception as exc:
+        known = {"model_component", "missing_shard", "missing_projector", "model_context",
+                 "invalid_tuning", "unsupported_tuning", "kv_flash", "kv_resident", "missing_mtp", "context"}
+        notify(error=str(exc) if isinstance(exc, ValueError) and str(exc) in known else
+               "missing_runtime" if isinstance(exc, ImportError) else
+               "port_busy" if getattr(exc, "errno", None) in (98, 10048) else
+               "install_failed" if installing else "startup_failed", kind=type(exc).__name__)
+        sys.exit(1)

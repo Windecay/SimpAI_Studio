@@ -2682,6 +2682,10 @@ def _queue_prepared_task(record, task, fields, worker):
             return response
         # Publish the task and accept cancellation against it as one transition.
         task.simpleai_canvas_run_id = record["run_id"]
+        task.simpleai_agent_submission = "agent_submission" in record
+        client = record.get("client_context") or {}
+        if client.get("surface") == "agent_api":
+            task.simpleai_agent_request_id = client.get("tool_call_id")
         worker.add_task(task)
         record.update(fields)
     return None

@@ -172,7 +172,7 @@ def migrate_library(source, destination):
     return result
 
 
-def library_root(user_did, root=None):
+def library_root(user_did, root=None, *, read_only=False):
     did = str(user_did or "").strip()
     safe_did = re.sub(r"[^A-Za-z0-9_.:@-]+", "_", did).strip(" ._")
     if not safe_did:
@@ -189,6 +189,9 @@ def library_root(user_did, root=None):
     if not folder:
         raise ValueError("character_storage_error")
     destination = Path(folder)
+    if read_only:
+        # Reading through the Agent must not migrate, back up or rewrite the library.
+        return destination
     legacy = Path(getattr(shared, "path_userhome", None) or "users") / safe_did / "presets" / "characters"
     key = (str(legacy.resolve()), str(destination.resolve()))
     with _LOCK:

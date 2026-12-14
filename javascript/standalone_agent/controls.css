@@ -1,0 +1,50 @@
+.actions{flex-wrap:wrap}
+#resourceDialog{width:min(700px,94vw)}
+#resourceBody{min-height:0;overflow:auto}
+#resourceDialog .prompt-tools{flex-wrap:wrap;margin:10px 0}
+#resourceDialog :is(input,select),#publishName{min-width:0;font:inherit;color:var(--ink);background:var(--input);border-radius:8px;border:1px solid var(--line);padding:7px 9px}
+#resourceQuery{flex:1 1 130px}
+.resource-row{display:flex;align-items:center;gap:6px;padding:9px 2px;font-size:14px;border-bottom:1px solid var(--line)}
+.resource-row>:first-child{min-width:0;flex:1;overflow-wrap:anywhere}
+.resource-row span{display:block;color:var(--muted);font-size:12px}
+.resource-row button,#resourceFolder,#publishSave{color:var(--accent);background:var(--tint);font-size:13px;flex:none}
+#resourceNotice,#publishIssue{margin-top:10px}
+#quickCommands{max-height:35dvh;overflow:auto}
+@media(max-width:540px){.resource-row{flex-wrap:wrap}#resourceList .resource-row bdi{flex-basis:100%}.resource-row button{padding:5px 7px}}
+#permissionOpen{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;padding:6px 8px;color:var(--muted)}
+#permissionOpen svg{width:16px;height:16px;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;fill:none}
+#permissionOpen[aria-expanded=true],#permissionOpen[data-mode=auto]{color:var(--accent);background:var(--tint)}
+#permissionOpen[data-mode=full],#permissionMenu [data-mode=full] strong{color:var(--error)}
+#permissionOpen[data-mode=full]{background:color-mix(in srgb,var(--error) 10%,transparent)}
+#permissionMenu{position:fixed;z-index:10;background:var(--panel);border:1px solid var(--line);border-radius:16px;
+    box-shadow:0 10px 36px #0003;padding:6px;width:min(370px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto}
+#permissionMenu button{display:grid;grid-template-columns:1fr 18px;text-align:left;line-height:1.5;padding:9px 12px;width:100%}
+#permissionMenu [aria-checked=true]::after{content:"✓";grid-column:2;grid-row:1/3;align-self:center;color:var(--accent);font-size:18px}
+#permissionMenu [aria-checked=true]{background:var(--tint)}
+#permissionMenu strong{font-size:14px;font-weight:600}
+#permissionMenu span{grid-column:1;font-size:13px;color:var(--muted)}
+#accessDialog,#goalDialog{width:min(455px,94vw);overflow:auto}
+#accessDialog input,#goalText{font:inherit;width:100%;color:var(--ink);background:var(--input);
+    border-radius:8px;border:1px solid var(--line);padding:9px 12px}
+#accessDialog input{margin:6px 0}
+#goalText:focus{border-color:var(--primary)}
+#goalStart,#accessConfirm{margin-left:auto;font-weight:600;background:var(--action-fill,var(--primary));color:var(--on-primary)}
+#accessConfirm{background:var(--error);color:var(--paper)}
+#goalBar{display:flex;align-items:center;flex-wrap:wrap;gap:3px;border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:6px;font-size:13px}
+#goalBar button{padding:4px 7px;color:var(--accent)}
+#goalInfo{display:flex;align-items:baseline;gap:9px;flex:1;min-width:0;text-align:left}
+#goalInfo strong{white-space:nowrap;font-weight:600}
+#goalInfo span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+#goalSteps{flex-basis:100%;max-height:21vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);padding:2px 7px}
+#goalSteps div:first-child{color:var(--ink);margin-bottom:5px}
+#goalBar #goalClear{font-size:18px;color:var(--muted);line-height:1}
+@media(max-width:850px){.actions{gap:3px}.actions button,#permissionOpen{font-size:13px;padding:6px}#send{margin-left:auto}#usage{display:none}}
+@media(max-width:520px){
+    #goalInfo{align-items:stretch;gap:0;flex-direction:column}
+    #quickCommands{max-height:30dvh;overflow:auto}
+    .actions{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;gap:3px}
+    .actions button,#permissionOpen{padding:6px 3px;font-size:12px}
+    .actions #effort{font-size:12px;width:100%;text-overflow:ellipsis}
+    #permissionOpen{gap:2px}#permissionOpen svg{width:14px}#permissionOpen span:last-child{display:none}
+    #send{grid-column:5;width:33px;height:34px}
+}

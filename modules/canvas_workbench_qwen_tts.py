@@ -146,6 +146,8 @@ def execute_ui_qwen_tts(token, handler, *args, **kwargs):
         token["claimed"] = True
     try:
         with exclusive_gpu_task(cancel_check=canceled):
+            from modules import strata_runtime
+            strata_runtime.release_gpu()
             with QWEN_TTS_RUNS_LOCK:
                 if QWEN_TTS_UI_TASKS.get(token["key"]) is not token or token["cancel"].is_set():
                     raise GpuTaskCancelled("Stopped by user.")
@@ -571,6 +573,8 @@ def _run_worker(run_id, expected_record=None):
     with QWEN_TTS_WORKER_LOCK:
         try:
             with exclusive_gpu_task(cancel_check=canceled):
+                from modules import strata_runtime
+                strata_runtime.release_gpu()
                 with QWEN_TTS_RUNS_LOCK:
                     if QWEN_TTS_RUNS.get(run_id) is not expected_record or expected_record.get("cancel_action") == "stop":
                         raise GpuTaskCancelled("Stopped by user.")
@@ -646,7 +650,15 @@ def _run_worker_locked(run_id, expected_record=None):
             original_handler = handler
             def handler(**handler_kwargs):
                 check_execution(record)
-                return original_handler(**handler_kwargs)
+                # The handler still holds the model in local variables at its internal
+                # cleanup point. Drop those references before releasing CUDA allocations
+                # and handing the shared GPU slot back to the waiting Agent.
+                unload = handler_kwargs.pop("unload_model_after_generate", True)
+                try:
+                    return original_handler(**handler_kwargs)
+                finally:
+                    if unload:
+                        _unload_qwen_tts_models_safe()
         from contextlib import nullcontext
         from modules.qwen_tts_policy import local_models_only
         policy = local_models_only() if record.get("local_files_only") else nullcontext()

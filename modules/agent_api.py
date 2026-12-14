@@ -124,6 +124,8 @@ def create_router(context_resolver, service=None, authorization=None):
     service = service or get_default_service()
     authorization = authorization or AgentAuthorization(context_resolver)
     router = APIRouter(prefix=API_PREFIX, tags=["Studio Agent API"], route_class=AgentRoute)
+    from modules.agent_roleplay_library import add_library_routes
+    add_library_routes(router, authorization, service)
 
     async def call(name, arguments, request, status=200):
         context = authorization.request_context(request)

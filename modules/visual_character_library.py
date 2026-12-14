@@ -58,8 +58,12 @@ def _card_path(card_id, user_did, root=None):
     return _root(user_did, root) / f"{card_id}.json"
 
 
-def _folder_catalog(user_did, root=None):
-    path = _root(user_did, root) / ".folders.json"
+def _folder_catalog(user_did, root=None, *, read_only=False):
+    from modules.character_storage import library_root
+    folder = library_root(user_did, root, read_only=True) if read_only else _root(user_did, root)
+    path = folder / ".folders.json"
+    if read_only and path.is_symlink():
+        raise ValueError("character_folders_unreadable")
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:

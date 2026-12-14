@@ -4,12 +4,14 @@ import hashlib
 import json
 import logging
 import re
+import secrets
+import threading
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 from modules.agent_service import AgentAPIError, AgentContext
-from modules import agent_help, agent_lora_intent, vlm_skill_runtime, vlm_tool_runtime
+from modules import agent_help, agent_lora_intent, vlm_coordination, vlm_skill_runtime, vlm_tool_runtime
 
 
 logger = logging.getLogger(__name__)
@@ -62,6 +64,20 @@ def _normalize_tool_call(call):
     if not isinstance(arguments, dict):
         raise HarnessStopped("invalid_tool_calls")
     return {**call, "arguments": arguments}
+
+
+def plan_tool_batch(calls, completed, round_number):
+    """Check the whole batch before executing anything. Equal IDs may only replay equal calls."""
+    planned, signatures = [], {}
+    for index, call in enumerate(calls):
+        call_id = call.get("id") or f"round-{round_number}-call-{index + 1}"
+        signature = hashlib.sha256(_json([call["name"], call["arguments"]]).encode()).hexdigest()
+        previous = completed[call_id][0] if call_id in completed else signatures.get(call_id)
+        if previous is not None and previous != signature:
+            return [], (call_id, call["name"])
+        signatures[call_id] = signature
+        planned.append((call, call_id, signature))
+    return planned, None
 
 
 def _parse_calls(text, maximum, tool_names=()):
@@ -437,6 +453,9 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
     }
     resolver = payload.get("_agent_context_resolver")
     bound_principal = context["agent_api_context"]
+    coordinate = (payload.get("coordination") is True and payload.get("chat_mode") == "chat"
+                  and isinstance(bound_principal, AgentContext) and bound_principal.user_context.get("role") != "guest")
+    work_status = {}
     tools = _catalog(registry, context)
     registered_tool_names = {tool["name"] for tool in registry.public_tools()}
     context["allowed_tool_names"] = {item["name"] for item in tools}
@@ -466,16 +485,36 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
     native_tools, native_history = [], []
     file_limit_completion = None
     file_writes = []
+    execution = None
+    command_receipts = []
     recent_chat = []
     if file_workspace:
         from modules.vlm_file_workspace import (
-            CONTRACT, NATIVE_NAMES, NATIVE_PROTOCOL, PROVIDER_TOOL_MARKER, TEXT_PROTOCOL,
+            COMBINED_CONTRACT, CONTRACT, NATIVE_NAMES, NATIVE_PROTOCOL, PROVIDER_TOOL_MARKER, READ_CONTRACT,
+            READ_PROTOCOL, TEXT_PROTOCOL,
             native_file_tools, parse_dsml_file_calls, provider_tool_placeholder,
         )
 
         provider_marker = PROVIDER_TOOL_MARKER
         registered_tool_names.update(NATIVE_NAMES)
         native_tools = native_file_tools(original_params, context["allowed_tool_names"])
+        if native_tools and coordinate:
+            native_tools.extend(vlm_coordination.TOOLS)
+        if coordinate and file_stream and payload.get("workspace_read_only") is not True:
+            from modules.vlm_local_execution import LocalExecution, runner
+            from modules import standalone_commands
+            service = payload.get("_local_execution")
+            if (isinstance(service, LocalExecution) and bound_principal.user_context.get("role") == "local"
+                    and not bound_principal.authorization and callable(resolver)
+                    and service.session.file_owner_binding == bound_principal.state.get("_agent_identity_binding")
+                    and service.session.key == (bound_principal.user_id, payload.get("conversation_id"),
+                                                payload.get("request_id"), "chat")):
+                execution = service
+                schema = runner().schema()
+                registered_tool_names.add(standalone_commands.NAME)
+                if native_tools:
+                    native_tools.append(schema)
+                tools.append({"name": standalone_commands.NAME, "input_schema": schema["function"]["parameters"]})
         recent_chat = [
             {"role": item["role"], "content": item["content"][:600]}
             for item in (runtime_payload.get("chat_messages") or [])[-6:]
@@ -495,6 +534,8 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                  continuation_repairs=continuation_repairs, tool_repairs=tool_repairs,
                  elapsed_ms=round(max(0, clock() - started) * 1000, 2))
         return {"rounds": rounds, "tool_calls": trace, "state": state,
+                **({"work": work_status} if work_status else {}),
+                **({"commands": command_receipts} if command_receipts else {}),
                 **({"continuation_repairs": continuation_repairs} if continuation_repairs else {}),
                 **({"tool_repairs": tool_repairs} if tool_repairs else {}),
                 **({"messages": list(messages)} if messages else {}),
@@ -542,6 +583,60 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                 raise HarnessStopped("authorization_context_changed")
             context["agent_api_context"] = current
         context["cancel_check"] = lambda: (callable(cancel_check) and cancel_check()) or clock() >= deadline
+
+    def report_work(kind, rows):
+        work_status[kind] = rows
+        emit("agent_work", work=dict(work_status), round=rounds)
+
+    work = None
+    work_stop = threading.Event()
+    if coordinate:
+        from modules import vlm_api_profiles
+
+        registered_tool_names.update(vlm_coordination.NAMES)
+        tools.extend({"name": definition["function"]["name"],
+                      "description": definition["function"]["description"]}
+                     for definition in vlm_coordination.TOOLS)
+
+        def check_work():
+            check()
+            refresh_context()
+
+        def analyze(assignment):
+            # Keep the selected inference transport, not the parent's attachments,
+            # history, system prompt, skills, tool catalog or generation actions.
+            keys = ("version", "request_id", "conversation_id", "vram_policy", "kv_cache_type", "n_ctx",
+                    "load_mtp", "custom_api_name", "custom_provider", "custom_api_format", "custom_base_url",
+                    "custom_model", "custom_api_key", "custom_supports_images")
+            params = {key: original_params[key] for key in keys if key in original_params}
+            def expired():
+                return work_stop.is_set() or clock() >= deadline or (callable(cancel_check) and cancel_check())
+
+            if expired():
+                raise HarnessStopped("cancelled")
+            child_id = "analysis:" + secrets.token_hex(16)
+            params.update(
+                mode="chat", agent_mode="raw", describe_chat_mode="raw", prompt=assignment,
+                user_system_prompt=vlm_coordination.ANALYST, system_prompt=vlm_coordination.ANALYST,
+                conversation_id=child_id, save_context=False, reset_context=True, max_history=1, max_tokens=800, temperature=.2,
+                enable_thinking=False, disable_thinking=True, disable_llm_draft_retry=True,
+                describe_actions_enabled=False, enable_prompt_review=False, enable_danbooru_review=False,
+                _harness_deadline=deadline, _harness_model_expired=expired,
+            )
+            child = {k: runtime_payload[k] for k in ("project_id", "node_id", "request_id")
+                     if k in runtime_payload}
+            child.update(params=params, conversation_id=child_id, chat_messages=[], chat_messages_full=[])
+            outcome = invoke(child, lambda event: check())
+            if outcome.get("error") == "textgen_stop_unconfirmed":
+                raise HarnessStopped("textgen_stop_unconfirmed")
+            if not outcome.get("ok") or (outcome.get("completion") or {}).get("output_limited"):
+                return ""
+            return outcome.get("text", "")
+
+        version = str(original_params.get("version") or "")
+        work = vlm_coordination.Coordination(
+            payload.get("agent_plan"), analyze, check_work, report_work,
+            parallel=version == "Custom" or vlm_api_profiles.is_profile_version(version))
 
     def model_event(event):
         nonlocal model_idle_until, file_received_chars, last_file_progress
@@ -686,9 +781,11 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
             f'Do not report submission as completion.\n{model_context}Available tools:\n'
         )
     contract += tool_catalog
+    if work:
+        contract += "\n" + vlm_coordination.TEXT_CONTRACT
 
     def prompt(native_messages=()):
-        base = contract + "\n\nCurrent user request:\n" + original_prompt
+        base = contract + (work.note() if work else "") + "\n\nCurrent user request:\n" + original_prompt
         budget = limits.context_chars - len(base) - 180
         if native_messages:
             budget -= len(_json(native_messages))
@@ -723,9 +820,16 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                 stream_callback({"type": "reset"})
             native_messages = []
             if file_workspace:
-                file_contract = CONTRACT + "\n" + (NATIVE_PROTOCOL if native_tools else TEXT_PROTOCOL)
+                read_only = payload.get("workspace_read_only") is True
+                file_contract = (READ_CONTRACT if read_only else COMBINED_CONTRACT if work else CONTRACT) + "\n" + (
+                    (READ_PROTOCOL if read_only else NATIVE_PROTOCOL) if native_tools else TEXT_PROTOCOL)
+                if work:
+                    file_contract += "\n" + vlm_coordination.TEXT_CONTRACT
+                if execution:
+                    file_contract += "\n" + standalone_commands.CONTRACT
                 if native_tools and native_history:
-                    budget = limits.context_chars - len(original_prompt) - len(file_contract) - 1000
+                    budget = limits.context_chars - len(original_prompt) - len(file_contract) - 1000 - (
+                        len(work.note()) if work else 0)
                     for batch in reversed(native_history):
                         combined = batch + native_messages
                         if len(_json(combined)) > budget:
@@ -1029,18 +1133,9 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                 return {**result, "harness": summary("completed")}
             if len(trace) + len(calls) > limits.max_tool_calls or rounds == limits.max_rounds:
                 raise HarnessStopped("harness_step_limit")
-            planned, signatures, conflict = [], {}, None
-            # Validate the whole batch before executing any of it. A corrected
-            # batch must never replay a partially executed conflicting batch.
-            for index, call in enumerate(calls):
-                call_id = call.get("id") or f"round-{rounds}-call-{index + 1}"
-                signature = hashlib.sha256(_json([call["name"], call["arguments"]]).encode()).hexdigest()
-                previous = completed[call_id][0] if call_id in completed else signatures.get(call_id)
-                if previous is not None and previous != signature:
-                    conflict = (call_id, call["name"])
-                    break
-                signatures[call_id] = signature
-                planned.append((call, call_id, signature))
+            planned, conflict = plan_tool_batch(calls, completed, rounds)
+            if execution and len(calls) > 1 and any(call["name"] == standalone_commands.NAME for call in calls):
+                raise HarnessStopped("invalid_tool_calls")
             if conflict is not None:
                 call_id, name = conflict
                 log_step("tool_call_rejected", reason="tool_call_id_conflict", id=call_id, name=name)
@@ -1093,7 +1188,20 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                     file_workspace and name == "workspace.files.write"
                     and tool is not None and tool["side_effect"] == "browser_write"
                 )
-                if tool is not None and not tool["read_only"] and not local_file_write:
+                if execution and name == standalone_commands.NAME:
+                    if cached:
+                        output = completed[call_id][1]
+                    else:
+                        output = execution.execute(arguments, deadline, check_work)
+                        data = output["result"]
+                        program = arguments.get("program")
+                        receipt = {"program": program if isinstance(program, str) and program in runner().programs else "",
+                                   "ok": output["ok"], "code": data.get("code", ""), "exit_code": data.get("exit_code")}
+                        command_receipts.append(receipt)
+                        emit("command_finished", receipt=receipt)
+                elif work and name in vlm_coordination.NAMES:
+                    output = completed[call_id][1] if cached else work.execute(name, arguments)
+                elif tool is not None and not tool["read_only"] and not local_file_write:
                     output = {"ok": False, "result": {"ok": False, "code": "confirmation_required",
                               "error": "Use the existing user-facing action and confirmation flow for this operation."}}
                 elif name not in available:
@@ -1106,7 +1214,7 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                     context["web_result_chars"] = max(600, limits.result_chars - 100)
                     context["document_result_chars"] = max(600, limits.result_chars - 100)
                     output = registry.execute(name, arguments, context=context, tool_call_id=call_id)
-                if not output.get("ok"):
+                if not output.get("ok") and name != "run_command":
                     tool_correction_pending = True
                     pending_argument_fingerprints.add(
                         hashlib.sha256(_json(sorted(arguments)).encode("utf-8")).hexdigest()
@@ -1130,6 +1238,8 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                         discovered_profiles[key] = {"name": str(row["name"]), "preset": str(row["preset_id"]),
                             **{field: row.get(field) or "" for field in ("scene_theme", "task_method", "fingerprint")}}
                 transcript_call = {**call, "id": call_id}
+                if name in (vlm_coordination.DELEGATE, "run_command"):
+                    transcript_call["arguments"] = {}
                 file_receipt = None
                 if file_workspace and name == "workspace.files.write":
                     transcript_call["arguments"] = {"path": arguments.get("path")}
@@ -1160,7 +1270,9 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                             count = data["lines"]
                             lines = f"{count} " + ("line" if count == 1 else "lines")
                             file_receipt = receipt.format(path=data["path"], lines=lines)
-                tool_result = _bounded_result(output.get("result", output), limits.result_chars)
+                tool_result = (standalone_commands.model_result(output["result"], limits.result_chars)
+                               if execution and name == standalone_commands.NAME
+                               else _bounded_result(output.get("result", output), limits.result_chars))
                 if native_round:
                     native_history[-1].append({"role": "tool", "tool_call_id": call_id, "content": _json(tool_result)})
                 transcript.append({"tool_call": transcript_call,
@@ -1220,3 +1332,5 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
                 "details": cn if lang == "cn" else en,
                 **({"completion": file_limit_completion} if code == "file_workspace_output_limit" else {}),
                 "harness": summary(code)}
+    finally:
+        work_stop.set()

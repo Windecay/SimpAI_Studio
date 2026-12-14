@@ -1,0 +1,20 @@
+{
+  "revision": "32ab3aa0295ad73b0a94befbca9a766c3e24c13f",
+  "online": {
+    "cu130": {
+      "version": "1.0.1+cu130",
+      "size": 735108879,
+      "sha256": "d9adce9309a9ccddcd2bd837c644b924fd50423de641480741178f2d952ca940"
+    },
+    "cu129": {
+      "version": "1.0.1+cu129",
+      "size": 961879232,
+      "sha256": "e3fb9a6809df067b87e75578017af5357bae7ac8cc7a3c002d0be8df7d2305bd"
+    }
+  },
+  "offline": {
+    "1.0.0": "3509d2faf7e4e3dbddba6959880066d35aa63f03ae98c88f760a8b6dfecfe757",
+    "1.0.0rc1": "76e0e42f9431ca3ee295459a35299301f99e8d185a3888293e5abf089019b07c",
+    "1.0.0rc2": "ca824b1b9b1f7181e7aa4638da8359e9d58076d85af0c99ca56270ffc93e1939"
+  }
+}

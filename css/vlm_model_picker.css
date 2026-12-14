@@ -1,0 +1,162 @@
+/* Keep Gradio's bound input mounted; the original control is the no-script fallback. */
+#describe_vlm_model_dropdown:has(> .sai-vlm-trigger)::before,
+#describe_vlm_model_dropdown:has(> .sai-vlm-trigger) > :not(.sai-vlm-trigger,.sai-vlm-power,.sai-vlm-power-error),
+.describe-vlm-chat-model-pill:has(> .sai-vlm-trigger) > :not(.sai-vlm-trigger,.sai-vlm-power,.sai-vlm-power-error) {
+  display: none !important;
+}
+#describe_vlm_model_dropdown .sai-vlm-trigger,
+.describe-vlm-chat-panel[data-describe-vlm-mobile-settings="1"] .describe-vlm-chat-head .describe-vlm-chat-title .sai-vlm-trigger,
+.describe-vlm-chat-head .describe-vlm-chat-model-pill .sai-vlm-trigger,
+.describe-vlm-chat-model-pill .sai-vlm-trigger {
+  display: flex !important;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  min-width: 0 !important;
+  width: 100% !important;
+  height: 28px !important;
+  padding: 0 3px !important;
+  background: transparent !important;
+  border: none !important;
+  color: inherit !important;
+  font: inherit;
+  cursor: pointer;
+}
+.describe-vlm-chat-model-pill:has(> .sai-vlm-trigger) { width: min(305px, 100%); }
+.describe-vlm-chat-head .describe-vlm-chat-title > .sai-vlm-trigger,
+.describe-vlm-chat-head .describe-vlm-chat-title > .sai-vlm-power,
+.sai-vlm-power[hidden], .sai-vlm-power-error[hidden],
+.describe-vlm-chat-panel[data-describe-vlm-mobile-settings="1"] .describe-vlm-chat-title:has(.sai-vlm-trigger) > :is(i,.describe-vlm-chat-title-text),
+.describe-vlm-chat-panel .describe-vlm-chat-runtime-status [hidden],
+#describe_vlm_chat_modal .describe-vlm-chat-unload-toggle[hidden] { display: none !important; }
+.describe-vlm-chat-title .sai-vlm-trigger span { font-size: 13px; }
+.sai-vlm-picker [inert], .sai-vlm-picker button:disabled { opacity: .55; }
+.sai-vlm-trigger strong { font-size: 12px; color: var(--describe-chat-accent, var(--color-accent, #f97316)); }
+.sai-vlm-trigger span { min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.sai-vlm-trigger::after { content: ""; margin: 0 3px 3px auto; flex: none; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+:is(#describe_vlm_model_dropdown, .describe-vlm-chat-model-pill, .sai-vlm-picker footer,
+    .describe-vlm-chat-panel[data-describe-vlm-mobile-settings="1"] .describe-vlm-chat-head .describe-vlm-chat-title) > .sai-vlm-power:not([hidden]) {
+  display: inline-flex !important; align-items: center; justify-content: center; flex: none;
+  gap: 5px; padding: 4px 6px !important; width: auto !important; height: 28px !important;
+  min-width: max-content !important; white-space: nowrap; cursor: pointer;
+  font: 600 12px/1.5 var(--font, system-ui); color: var(--describe-chat-accent, var(--color-accent, #dc6800)) !important;
+  background: transparent !important; border: 0 !important; border-radius: 5px;
+}
+:is(#describe_vlm_model_dropdown, .describe-vlm-chat-head, .sai-vlm-picker footer) .sai-vlm-power:disabled { opacity: .55; cursor: default !important; }
+.sai-vlm-power:not(:disabled):hover { text-decoration: underline; }
+.sai-vlm-power-error { color: var(--error-text-color, #c44025); font-size: 12px; }
+.describe-vlm-chat-head .sai-vlm-power-error, #describe_vlm_model_dropdown .sai-vlm-power-error { display: none !important; }
+.sai-vlm-picker footer:has(.sai-vlm-power-error:not([hidden])) { flex-wrap: wrap; }
+.sai-vlm-picker footer .sai-vlm-power-error { flex-basis: 100%; }
+.describe-vlm-chat-panel[data-describe-vlm-mobile-settings="1"] .describe-vlm-chat-head .describe-vlm-chat-title:has(.sai-vlm-trigger) {
+  display: flex; align-items: center; min-width: 0;
+}
+dialog.sai-vlm-picker {
+  --pick-accent: var(--describe-chat-accent, var(--color-accent, #f97316));
+  --pick-bg: var(--block-background-fill, #fff);
+  --pick-fg: var(--body-text-color, #1f2937);
+  --pick-muted: color-mix(in srgb, var(--pick-fg) 72%, var(--pick-bg));
+  --pick-line: var(--border-color-primary, #d1d5db);
+  --pick-hover: var(--background-fill-secondary, #f3f4f6);
+  --pick-input: var(--input-background-fill, var(--pick-bg));
+  --pick-active: color-mix(in srgb, var(--pick-accent) 11%, var(--pick-bg));
+  --pick-link: color-mix(in srgb, var(--pick-accent) 55%, #241508);
+  box-sizing: border-box;
+  width: min(570px, calc(100vw - 24px));
+  max-width: none;
+  max-height: min(670px, calc(100dvh - 32px));
+  margin: auto;
+  padding: 18px 20px 12px;
+  border: 1px solid var(--pick-line);
+  border-radius: 8px;
+  color: var(--pick-fg);
+  background: var(--pick-bg);
+  box-shadow: 0 16px 70px #0003;
+  font: 14px/1.45 var(--font, system-ui, "Microsoft YaHei UI", sans-serif);
+  overflow: auto;
+}
+:is(.dark, [data-theme="dark"]) dialog.sai-vlm-picker {
+  --pick-bg: var(--block-background-fill, #242529);
+  --pick-fg: var(--body-text-color, #f3f4f8);
+  --pick-muted: var(--body-text-color-subdued, #a4a8b4);
+  --pick-line: var(--border-color-primary, #494c56);
+  --pick-hover: var(--background-fill-secondary, #303137);
+  color-scheme: dark;
+}
+/* VLM Chat has its own dark surface, even in a light Studio session. */
+.describe-vlm-chat-panel dialog.sai-vlm-picker {
+  --pick-bg: var(--describe-chat-panel);
+  --pick-fg: var(--describe-chat-text);
+  --pick-muted: var(--describe-chat-muted);
+  --pick-line: var(--describe-chat-line);
+  --pick-hover: var(--describe-chat-assistant);
+  --pick-input: var(--describe-chat-panel-deep);
+  color-scheme: dark;
+}
+:is(.dark, [data-theme="dark"], .describe-vlm-chat-panel) dialog.sai-vlm-picker {
+  --pick-link: color-mix(in srgb, var(--pick-accent) 68%, white);
+}
+dialog.sai-vlm-picker[open] { display: flex; flex-direction: column; gap: 12px; }
+.sai-vlm-picker::backdrop { background: rgb(5 7 12 / 52%); }
+.sai-vlm-picker :is(header,footer,.sai-vlm-filters,label) { display: flex; align-items: center; gap: 6px; }
+.sai-vlm-picker :is(header,footer,.sai-vlm-filters,p,input) { flex-shrink: 0; }
+.sai-vlm-picker h2 { margin: 0 auto 0 0; font: 650 18px/1.3 var(--font, system-ui, "Microsoft YaHei UI", sans-serif); color: inherit; }
+.sai-vlm-picker :is(button,input) { background: transparent; box-shadow: none; font: inherit; color: inherit; border: none; }
+.sai-vlm-picker button { padding: 6px 10px; border-radius: 7px; cursor: pointer; }
+.sai-vlm-picker button:hover { background: var(--pick-hover); }
+.sai-vlm-picker :focus-visible, .sai-vlm-trigger:focus-visible { outline: 2px solid var(--pick-accent, var(--describe-chat-accent, var(--color-accent, #f97316))) !important; outline-offset: -2px; }
+.sai-vlm-picker .sai-vlm-close { font: 22px/1 system-ui; }
+.sai-vlm-picker input[type=search] { width: 100%; padding: 9px 12px; border: 1px solid var(--pick-line); border-radius: 6px; background: var(--pick-input); }
+.sai-vlm-picker input::placeholder { color: var(--pick-muted); }
+.sai-vlm-filters { flex-wrap: wrap; }
+.sai-vlm-filters label { margin-left: auto; cursor: pointer; font-size: 13px; }
+.sai-vlm-picker .sai-vlm-filters input[type=checkbox] {
+  all: revert; width: 15px; height: 15px; margin: 0; cursor: pointer; accent-color: var(--pick-accent);
+}
+.sai-vlm-picker .sai-vlm-filters [aria-pressed=true] { background: var(--pick-active); color: var(--pick-link); box-shadow: inset 0 0 0 1px var(--pick-accent); font-weight: 600; }
+.sai-vlm-picker :is(p,small,footer) { margin: 0; font-size: 12px; color: var(--pick-muted); }
+.sai-vlm-results { overflow: auto; min-height: 0; overscroll-behavior: contain; }
+.sai-vlm-picker .sai-vlm-choice {
+  width: 100%; display: flex; align-items: center; justify-content: space-between;
+  padding: 11px 12px; gap: 12px; text-align: left; min-height: 60px;
+}
+.sai-vlm-choice > span:first-child { display: grid; gap: 3px; overflow-wrap: anywhere; min-width: 0; }
+.sai-vlm-choice > span:last-child { flex-shrink: 0; font-size: 12px; color: var(--pick-muted); }
+.sai-vlm-choice.is-missing > span:last-child { color: var(--pick-fg); }
+.sai-vlm-picker .sai-vlm-choice[aria-pressed=true] { background: var(--pick-active); box-shadow: inset 3px 0 var(--pick-accent); }
+.sai-vlm-choice[aria-pressed=true] > span:last-child, .sai-vlm-picker footer button { color: var(--pick-link); font-weight: 600; }
+.sai-vlm-picker footer { padding-top: 10px; border-top: 1px solid var(--pick-line); }
+.sai-vlm-picker footer span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sai-vlm-picker :is(.sai-strata-runtime, .sai-strata-model):not([hidden]) {
+  display: grid; flex: none; gap: 7px; min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sai-vlm-picker .sai-strata-runtime {
+  padding: 10px 12px; border-left: 3px solid var(--pick-accent);
+  background: var(--pick-hover);
+}
+.sai-vlm-picker .sai-strata-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.sai-vlm-picker .sai-strata-row strong { flex: 1; font-size: 14px; }
+.sai-vlm-picker .sai-strata-row select {
+  flex: 1 1 245px; min-width: 0; max-width: 100%; border: 1px solid var(--pick-line);
+  border-radius: 6px; padding: 6px; background: var(--pick-input); color: var(--pick-fg); font: inherit;
+}
+.sai-vlm-picker .sai-strata-row button { color: var(--pick-link); font-weight: 600; }
+.sai-vlm-picker .sai-strata-row .sai-strata-install { color: #211a15; background: var(--pick-accent); }
+.sai-vlm-picker .sai-strata-install:hover { filter: brightness(.92); }
+.sai-vlm-picker progress { width: 100%; height: 8px; background: var(--pick-line); border: 0; border-radius: 4px; overflow: hidden; }
+.sai-vlm-picker .sai-strata-model button { flex: none; white-space: nowrap; }
+.sai-vlm-picker .sai-strata-model .sai-strata-row strong { flex: 1 1 260px; }
+.sai-vlm-picker .sai-strata-model button i { margin-right: 6px; }
+.sai-vlm-picker progress::-webkit-progress-bar { background: var(--pick-line); }
+.sai-vlm-picker progress::-webkit-progress-value { background: var(--pick-accent); }
+.sai-vlm-picker progress::-moz-progress-bar { background: var(--pick-accent); }
+.sai-vlm-picker progress::after { content: none; }
+@media(max-width: 600px) {
+  dialog.sai-vlm-picker { padding: 12px; gap: 8px; }
+  .sai-vlm-picker .sai-vlm-filters { gap: 3px; }
+  .sai-vlm-picker .sai-vlm-filters button { font-size: 13px; padding: 9px 8px; }
+  .sai-vlm-picker .sai-vlm-filters label { min-height: 32px; }
+  .sai-vlm-picker input[type=search] { font-size: 16px; }
+  .sai-vlm-picker .sai-strata-row .sai-strata-install { flex: 1; min-height: 36px; }
+}

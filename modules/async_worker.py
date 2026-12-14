@@ -1462,6 +1462,8 @@ def worker():
                         }
                     }
                 }
+                if getattr(async_task, "simpleai_return_gpu", False):
+                    extra_data["simpai_return_gpu"] = True
                 logger.info(f'Task Type == {async_task.content_type}')
                 if async_task.content_type == 'video':
                     extra_data['is_vhs'] = True
@@ -2320,6 +2322,8 @@ def worker():
         
         keep_vlm_model_loaded = getattr(async_task, 'keep_vlm_model_loaded', False)
         selected_pe = async_task.params_backend.get("pe_model")
+        from modules import strata_runtime
+        strata_runtime.release_gpu()
         reuse_prompt_encoder = selected_pe not in (None, "", "None") and vlm.can_reuse_prompt_encoder(
             selected_pe, async_task.task_method,
         )
@@ -3446,6 +3450,7 @@ def worker():
                 )
                 prepared_images[index] = prepared
                 comfy_batch.submit(index, prepared[0], {
+                    "simpai_return_gpu": bool(getattr(async_task, "simpleai_return_gpu", False)),
                     "extra_pnginfo": {"workflow": {"extra": {
                         "VHS_latentpreview": True, "VHS_latentpreviewrate": 8,
                     }}},
@@ -3592,6 +3597,8 @@ def worker():
                     enhance_mask_dino_prompt_text = vlm.translate(enhance_mask_dino_prompt_text, async_task.translation_methods)
                     enhance_prompt = vlm.translate(enhance_prompt, async_task.translation_methods)
                     enhance_negative_prompt = vlm.translate(enhance_negative_prompt, async_task.translation_methods)
+                    from modules import strata_runtime
+                    strata_runtime.release_gpu()
                     keep_vlm_model_loaded = getattr(async_task, 'keep_vlm_model_loaded', False)
                     if not keep_vlm_model_loaded and not is_cpu_only_llama_model_loaded(llamacpp_vlm):
                         logger.info(
@@ -3749,6 +3756,10 @@ def worker():
             logger.info(f'Got async_tasks: {task.task_id}')
             try:
                 with exclusive_gpu_task(cancel_check=lambda: task.last_stop in ('stop', 'skip')):
+                    task.simpleai_return_gpu = False
+                    if str(task.task_class).casefold() != "cloud":
+                        from modules import strata_runtime
+                        task.simpleai_return_gpu = bool(strata_runtime.release_gpu(getattr(task, "simpleai_agent_request_id", None)))
                     with execution_control_lock, processing_lock:
                         executing_task_id = task.task_id
                     try:
@@ -3769,7 +3780,12 @@ def worker():
                         else:
                             if task.task_class != 'Cloud':
                                 start_generation_task(task)
-                            handler(task)
+                            if getattr(task, "simpleai_agent_submission", False):
+                                from modules.model_loader import local_models_only
+                                with local_models_only():
+                                    handler(task)
+                            else:
+                                handler(task)
                             if task.task_class != 'Cloud':
                                 finalize_task(task)
                     except GpuTaskCancelled:
@@ -3798,7 +3814,7 @@ def worker():
                                 task.yields.append(['finish', task.results])
                     else:
                         # Preparing the next task cannot change an already published result.
-                        if (task.task_class == 'Fooocus' and task.last_stop not in ('stop', 'skip')
+                        if (task.task_class == 'Fooocus' and not task.simpleai_return_gpu and task.last_stop not in ('stop', 'skip')
                                 and not args_manager.args.disable_backend):
                             try:
                                 pipeline.prepare_text_encoder(async_call=True)
@@ -3808,6 +3824,11 @@ def worker():
                         # Finish any in-flight interrupt before another GPU owner can start.
                         with execution_control_lock, processing_lock:
                             executing_task_id = None
+                        if task.simpleai_return_gpu and task.task_class == "Fooocus":
+                            try:
+                                ldm_patched.modules.model_management.unload_and_free_everything()
+                            except Exception:
+                                logger.exception("Could not return Fooocus GPU memory: task_id=%s", task.task_id)
             except GpuTaskCancelled:
                 task.user_cancel_action = task.last_stop
                 task.processing = False

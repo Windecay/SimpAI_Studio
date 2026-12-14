@@ -1413,6 +1413,10 @@ class PromptServer():
         async def post_prompt(request):
             logging.info("got prompt")
             json_data =  await request.json()
+            if ("simpai_standalone_id" in json_data and
+                    (not getattr(self, "simpai_standalone_id", None)
+                     or json_data["simpai_standalone_id"] != self.simpai_standalone_id)):
+                return web.json_response({"error": "standalone_instance_changed"}, status=409)
             json_data = self.trigger_on_prompt(json_data)
 
             if "number" in json_data:

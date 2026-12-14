@@ -380,22 +380,38 @@ async def prompt_worker_loop(q, server_instance, asset_manager, e):
     gc_collect_interval = 10.0
     background_scan_paused = False
     running = set()
+    return_gpu = False
     changed = asyncio.Event()
     loop = asyncio.get_running_loop()
     q.on_change = lambda: loop.call_soon_threadsafe(changed.set)
 
     async def run_prompt(item, item_id):
+        nonlocal return_gpu
         execution_start_time = time.perf_counter()
         prompt_id = item[1]
         server_instance.workflow_metadata[prompt_id] = item[3].get("workflow_metadata", {})
 
         sensitive = item[5]
         extra_data = item[3].copy()
+        if extra_data.pop("simpai_return_gpu", False) is True:
+            return_gpu = True
         for k in sensitive:
             extra_data[k] = sensitive[k]
 
         try:
-            run = await e.execute_async(item[2], prompt_id, extra_data, item[4])
+            try:
+                run = await e.execute_async(item[2], prompt_id, extra_data, item[4])
+            finally:
+                # Studio owns the GPU reservation. Offload before publishing
+                # history, never while a sibling run still uses these models.
+                if return_gpu and not e.runs:
+                    return_gpu = False
+                    if not getattr(args, "cache_clear_on_finish", False):
+                        try:
+                            comfy.model_management.unload_all_models()
+                            comfy.model_management.soft_empty_cache()
+                        except Exception:
+                            logging.warning("Could not return managed Comfy GPU memory to Studio", exc_info=True)
             try:
                 if torch.cuda.is_available() and torch.backends.cudnn.is_available() and torch.backends.cudnn.benchmark:
                     logging.warning("torch.backends.cudnn.benchmark was re-enabled during prompt execution. Forcing it back to False.")

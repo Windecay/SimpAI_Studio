@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SimpAI Agent 1.0</title>
+  <link rel="stylesheet" href="/chat.css">
+  <link rel="stylesheet" href="/story.css">
+  <link rel="stylesheet" href="/skills.css">
+  <link rel="stylesheet" href="/transcript.css">
+  <link rel="stylesheet" href="/controls.css">
+  <script defer src="/language.js"></script>
+  <script defer src="/markdown-it.js"></script>
+  <script defer src="/chat_rich_text.js"></script>
+  <script defer src="/line_changes.js"></script>
+  <script defer src="/commands.js"></script>
+  <script defer src="/transcript.js"></script>
+  <script defer src="/vlm_file_workspace.js"></script>
+  <script defer src="/chat.js"></script>
+  <script defer src="/workspace.js"></script>
+  <script defer src="/roleplay.js"></script>
+  <script defer src="/story.js"></script>
+  <script defer src="/studio_stories.js"></script>
+  <script defer src="/cast_samples.js"></script>
+  <script defer src="/cast.js"></script>
+  <script defer src="/controls.js"></script>
+  <script defer src="/resources.js"></script>
+  <script defer src="/skills.js"></script>
+  <script defer src="/conversations.js"></script>
+  <script defer src="/jobs.js"></script>
+</head>
+<body>
+  <aside>
+    <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M6 29 19 6l5 9-8 14H6Zm16 0 6-10 6 10H22Z"/></svg>SimpAI <b>Agent</b></div>
+    <button id="new" disabled>＋ New chat</button>
+    <button id="rpNew" disabled aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C8 3 5 3 2 4v15c3-1 6-1 10 2 4-3 7-3 10-2V4c-3-1-6-1-10 2Zm0 0v15"/></svg><span>Roleplay</span></button>
+    <section id="rpPrivate" hidden><h2>Private Studio stories</h2><div></div></section>
+    <h2>Local chats</h2>
+    <nav></nav>
+    <small>Chats are saved in Agent data. Use /files to find your files.</small>
+  </aside>
+  <main class="describe-vlm-chat-panel">
+    <header>
+      <button id="menu" aria-label="Chat list">☰</button>
+      <strong id="model">SimpAI Agent</strong>
+      <button id="modelMemory" type="button" hidden disabled></button>
+      <button id="promptOpen" type="button" aria-haspopup="dialog" disabled>
+        <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 5h5m4 0h5M3 15h8m4 0h2M3 10h2m4 0h8"/><circle cx="10" cy="5" r="2"/><circle cx="7" cy="10" r="2"/><circle cx="13" cy="15" r="2"/></svg>
+        <span>System prompt</span>
+      </button>
+      <button id="skillsOpen" type="button" aria-haspopup="dialog" disabled>
+        <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M2 4l8-3 8 3-8 3zM2 9l8 3 8-3M2 14l8 3 8-3"/></svg>
+        <span>Skills</span><b hidden></b>
+      </button>
+      <button id="create" type="button" hidden>Studio</button>
+      <span id="status" role="status">Connecting</span>
+    </header>
+    <section id="rpStrip" hidden>
+      <div><strong id="rpSpeaker"></strong><span id="rpScene"></span></div>
+      <select id="rpNext" aria-label="Next speaker"></select>
+      <section class="rp-shortcuts" aria-label="Story controls">
+        <button id="rpSetup" type="button" aria-haspopup="dialog">Story settings</button>
+        <button id="rpBranches" type="button" aria-haspopup="dialog">Story branches</button>
+        <button id="rpWorld" type="button" aria-haspopup="dialog">World book</button>
+        <button id="rpPlay" type="button">Autoplay</button>
+        <button id="rpNotes" type="button" aria-haspopup="dialog">Story notes</button>
+      </section>
+      <p id="rpPrivacy" hidden></p>
+    </section>
+    <section id="scroll">
+      <div id="empty">
+        <svg viewBox="0 0 94 80" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3">
+          <path d="M4 69 40 7Q46-2 52 7l13 23-23 39H4Z"/><path d="M14 63 46 9l12 21-19 33H14Z"/>
+          <path d="M25 57 46 21l5 9-15 27H25Z"/><path d="M52 69 70 39l18 30H52Zm10-6 8-13 8 13H62Z"/>
+        </g></svg>
+        <h1>What would you like to discuss?</h1>
+        <p id="hint">Chat locally and explore your documents.</p>
+        <div id="ideas">
+          <button>Help me develop an idea</button><button>What time is it here?</button><button>Calculate 273 × 419</button>
+        </div>
+        <button id="rpQuick" type="button" disabled>Start a roleplay story</button>
+      </div>
+      <div id="rpEmpty" hidden></div>
+      <article aria-live="polite"></article>
+      <div id="rpChoices" hidden></div>
+    </section>
+    <footer>
+      <div id="archiveNotice" role="status" hidden><span></span><button id="archiveRetry" type="button"></button></div>
+      <div id="message" role="alert"></div>
+      <div id="quickCommands" hidden role="listbox" aria-label="Chat commands">
+        <button type="button" id="skillsCommand" role="option" hidden></button>
+        <button type="button" id="castOpen" role="option" hidden aria-haspopup="dialog">Script &amp; cast</button>
+        <button type="button" id="goalCommand" role="option" hidden></button>
+        <button type="button" id="permissionCommand" role="option" hidden></button>
+        <button type="button" id="filesCommand" role="option" hidden></button>
+        <button type="button" id="workflowsCommand" role="option" hidden></button>
+      </div>
+      <section id="creation" hidden>
+        <div class="choices">
+          <select id="medium" aria-label="Output">
+            <option value="text_to_image">Image</option><option value="text_to_video">Video</option>
+            <option value="image_edit">Edit image</option><option value="multi_image_edit">Edit multiple images</option>
+            <option value="image_object_transfer">Transfer from reference</option>
+            <option value="image_to_video">Image to video</option><option value="multi_image_to_video">Images to video</option>
+            <option value="studio_workflow">ComfyD · Studio</option><option value="workflow">ComfyD · Standalone</option>
+          </select>
+          <select id="preset" aria-label="Preset"></select>
+          <select id="combination" aria-label="Model settings"><option value="">Preset defaults</option><option value="profile">Choose saved profile</option><option value="lora">Choose LoRA</option></select>
+          <select id="workflowMode" hidden aria-label="Workflow action"><option value="original">Use original JSON</option><option value="edit">Edit with Agent</option><option value="new">Write with Agent</option></select>
+          <input id="workflow" type="file" hidden accept=".json" aria-label="ComfyD workflow">
+          <button id="pickWorkflow" type="button" hidden>Workflow library</button>
+          <button id="plan" type="button">Preview</button>
+          <button id="dismiss" type="button" aria-label="Close">×</button>
+        </div>
+        <input id="nextStep" maxlength="2000" placeholder="After generation: review the result and suggest improvements">
+        <div id="connection" role="status"></div>
+        <p id="creationHint">Describe the result below. Task history is saved on this computer.</p>
+      </section>
+      <form>
+        <div id="goalBar" hidden>
+          <button type="button" id="goalInfo" aria-expanded="false"><strong></strong><span></span></button>
+          <button type="button" id="goalAction"></button>
+          <button type="button" id="goalClear" aria-label="Clear goal">×</button>
+          <div id="goalSteps" hidden></div>
+        </div>
+        <div id="nativeBar" hidden><span></span><button type="button"></button></div>
+        <div data-file-workspace-indicator hidden>
+          <button type="button" data-file-workspace-browse><span data-file-workspace-name></span></button>
+          <button type="button" data-file-workspace-receipt hidden></button>
+          <button type="button" id="nativeOpen" hidden aria-haspopup="dialog">Background access</button>
+          <button type="button" data-file-workspace-manage>⚙</button>
+        </div>
+        <div id="files"></div>
+        <textarea id="compose" rows="2" maxlength="24000" placeholder="Type a message. Shift + Enter for a new line." aria-label="Message" disabled></textarea>
+        <div class="actions">
+          <input id="upload" type="file" multiple hidden accept=".txt,.md,.json,image/png,image/jpeg,image/webp">
+          <button id="attach" type="button">＋ Attach</button>
+          <button id="folder" type="button" hidden>Local files</button>
+          <button id="think" type="button" aria-pressed="false">Thinking</button>
+          <select id="effort" aria-label="Thinking effort" hidden></select>
+          <button type="button" id="permissionOpen" aria-haspopup="menu" aria-expanded="false" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 5.5v6c0 5.4 5.7 9 8.5 10.5 2.8-1.5 8.5-5.1 8.5-10.5v-6Z"/><path d="m8 12 2.5 2.5L16 9"/></svg>
+            <span></span><span aria-hidden="true">⌄</span>
+          </button>
+          <span id="usage"></span>
+          <button id="send" type="submit" aria-label="Send" disabled>↑</button>
+        </div>
+      </form>
+    </footer>
+  </main>
+  <dialog id="resourceDialog" class="rp-dialog" aria-labelledby="resourceTitle">
+    <div class="prompt-head"><h2 id="resourceTitle">Agent files</h2><button type="button" id="resourceClose" aria-label="Close">×</button></div>
+    <div id="resourceBody" class="rp-body">
+      <div id="locations"></div>
+      <div class="prompt-tools">
+        <select id="resourceKind" aria-label="Workflow location">
+          <option value="library">ComfyD workflow library</option>
+          <option value="drafts">Workflow drafts</option>
+        </select>
+        <input type="search" id="resourceQuery" maxlength="160" placeholder="Search workflows">
+        <button type="button" id="resourceFolder">Open folder</button>
+      </div>
+      <div id="resourceList"></div>
+    </div>
+    <p id="resourceNotice" role="status"></p>
+  </dialog>
+  <dialog id="publishDialog" class="rp-dialog" aria-labelledby="publishTitle">
+    <div class="prompt-head"><h2 id="publishTitle">Save to ComfyD</h2></div>
+    <p id="publishHelp"></p>
+    <input id="publishName" maxlength="80" aria-label="Workflow name">
+    <p id="publishIssue" role="status"></p>
+    <div class="prompt-actions"><button type="button" id="publishCancel">Cancel</button><button type="button" id="publishSave">Save to ComfyD</button></div>
+  </dialog>
+  <div id="permissionMenu" role="menu" aria-label="Agent permissions" hidden></div>
+  <dialog id="accessDialog" class="rp-dialog" aria-labelledby="accessHeading">
+    <div class="prompt-head"><h2 id="accessHeading">Allow full access?</h2></div>
+    <p id="accessRisk"></p>
+    <label><span>Working directory</span><input type="text" id="accessDirectory" dir="ltr" autocomplete="off" spellcheck="false"></label>
+    <p id="accessHelp"></p>
+    <div class="prompt-actions"><button id="accessCancel">Cancel</button><button id="accessConfirm">Allow in this tab</button></div>
+  </dialog>
+  <dialog id="goalDialog" class="rp-dialog" aria-labelledby="goalHeading">
+    <div class="prompt-head"><h2 id="goalHeading">Set a goal</h2></div>
+    <p id="goalHelp"></p>
+    <textarea id="goalText" rows="4" maxlength="2000" placeholder="Describe the result and how to verify it."></textarea>
+    <div class="prompt-actions"><button id="goalCancel">Cancel</button><button id="goalStart">Start goal</button></div>
+  </dialog>
+  <dialog id="skillsDialog" class="rp-dialog" aria-labelledby="skillsTitle">
+    <div class="prompt-head"><h2 id="skillsTitle">Conversation skills</h2><button type="button" id="skillsClose" aria-label="Close">×</button></div>
+    <p id="skillsHint"></p>
+    <div id="skillsBody" class="rp-body">
+      <div class="prompt-tools">
+        <input type="search" id="skillsSearch" aria-label="Search skills" placeholder="Search names and descriptions">
+        <button id="skillsNew">New skill</button>
+        <button id="skillsImport">Import</button>
+        <input type="file" id="skillsFile" accept=".md,.zip" hidden>
+        <button id="skillsRefresh">Refresh</button>
+      </div>
+      <label class="story-check" id="skillsAutoRow"><input id="skillsAuto" type="checkbox"><span>Let the Agent find and read other skills when needed</span></label>
+      <div id="skillsList"></div>
+      <p id="skillsEmpty" hidden></p>
+      <section id="skillEditor" hidden>
+        <div class="prompt-head"><h3 id="skillHeading"></h3><button id="skillBack">Back to list</button></div>
+        <div id="skillAuthor">
+          <label><span>Describe the skill you need</span><textarea id="skillBrief" maxlength="12000" rows="2"></textarea></label>
+          <button id="skillDraft">Draft skill with Agent</button>
+        </div>
+        <label><span>Skill name</span><input id="skillName" maxlength="96" autocomplete="off"></label>
+        <label><span>Skill instructions</span><textarea id="skillText" rows="11" spellcheck="false" placeholder="Write instructions in Markdown or paste a SKILL.md file."></textarea></label>
+        <div class="prompt-tools">
+          <button id="skillDelete">Delete skill</button>
+          <button id="skillExport">Export SKILL.md</button>
+          <button id="skillCopy">Make a local copy</button>
+          <button id="skillSave">Save skill</button>
+        </div>
+      </section>
+    </div>
+    <div id="skillsFeedback" role="status"></div>
+    <div class="prompt-actions"><span id="skillsCount"></span><button id="skillsApply">Apply to this chat</button></div>
+  </dialog>
+  <dialog id="nativeDialog" class="rp-dialog" aria-labelledby="nativeTitle">
+    <div class="prompt-head"><h2 id="nativeTitle">Background access</h2><button type="button" data-close aria-label="Close">×</button></div>
+    <p id="nativeHelp"></p>
+    <label><span>Selected folder on this computer</span><input id="nativePath" autocomplete="off" spellcheck="false" dir="ltr" placeholder="Absolute path on this computer"></label>
+    <label><span>Tests this task may run</span><select id="nativeSuite">
+      <option value="">Ask before running commands</option>
+      <option value="unittest">python -B -m unittest discover -s tests</option>
+      <option value="pytest">python -B -m pytest -q tests</option>
+      <option value="node">node --test</option>
+    </select></label>
+    <p id="nativeRisk" hidden></p>
+    <p id="nativeNotice" role="alert"></p>
+    <div class="prompt-actions"><button type="button" data-close>Cancel</button><button type="button" id="nativeAllow">Authorize next task</button></div>
+  </dialog>
+  <dialog class="rp-dialog" id="rpDialog" aria-labelledby="rpTitle">
+    <div class="prompt-head"><h2 id="rpTitle">New story</h2>
+      <button id="rpWrite">Draft with Agent</button>
+      <button id="rpResume">Import story or story pack</button><input id="rpStoryFile" type="file" hidden accept=".json,application/json">
+      <button type="button" data-close aria-label="Close">×</button></div>
+    <p id="rpScope">Each story uses its own copy of the character and world book.</p>
+    <div class="rp-body">
+      <div class="prompt-tools rp-source">
+        <select id="rpLibrary" aria-label="Local characters"></select>
+        <button id="rpRemove" hidden>Delete card</button>
+        <button id="rpStudio" aria-haspopup="dialog">Studio characters</button>
+        <button id="rpImport">Import card</button>
+        <input id="rpFile" type="file" hidden accept=".json,.png,application/json,image/png">
+      </div>
+      <div class="rp-pair">
+        <label><span>Character name</span><input id="rpName" maxlength="200" placeholder="e.g. Mira" required></label>
+        <label><span>Your name</span><input id="rpPlayer" maxlength="200" placeholder="Player"></label>
+      </div>
+      <label><span>Character description</span><textarea id="rpIdentity" rows="3" maxlength="240000" placeholder="Who are they? What do they want?"></textarea></label>
+      <label><span>Opening message</span><textarea id="rpOpening" rows="2" maxlength="240000" placeholder="Optional. Use {{char}} and {{user}} for names."></textarea></label>
+      <select id="rpGreeting" hidden aria-label="Choose opening"></select>
+      <details id="rpGroup"><summary><span>Other characters</span> · <b id="rpGroupCount">0</b></summary>
+        <div id="rpCompanions"></div>
+        <div class="prompt-tools"><select id="rpExtraLibrary" aria-label="Local characters"></select>
+          <button id="rpExtraAdd">Add character</button></div>
+      </details>
+      <details id="rpMore"><summary>Character, player &amp; setting</summary>
+        <label><span>Appearance</span><textarea id="rpAppearance" rows="2" maxlength="240000"></textarea></label>
+        <label><span>Personality</span><textarea id="rpPersonality" rows="2" maxlength="240000"></textarea></label>
+        <label><span>Speech style</span><textarea id="rpSpeech" rows="2" maxlength="240000"></textarea></label>
+        <label><span>Background</span><textarea id="rpBackground" rows="2" maxlength="240000"></textarea></label>
+        <label><span>Your role</span><textarea id="rpPersona" rows="2" maxlength="4000"></textarea></label>
+        <label><span>Starting location</span><input id="rpLocation" maxlength="500"></label>
+        <label><span>Opening scene</span><textarea id="rpEvent" rows="2" maxlength="1000"></textarea></label>
+        <div class="prompt-tools"><button id="rpPresetImport">Import Tavern preset</button>
+          <input type="file" id="rpPresetFile" hidden accept=".json,application/json">
+          <button id="rpPresetRemove" hidden>Clear preset</button></div>
+      </details>
+      <label id="rpFromChatLabel" class="story-check" hidden><input id="rpFromChat" type="checkbox"><span>Continue this chat as a new story</span></label>
+      <details id="rpBook"><summary><span>World book</span> · <b id="rpCount">0</b></summary>
+        <div id="rpEntries"></div>
+        <div class="prompt-tools">
+          <button id="rpImportBook">Import world book</button>
+          <input id="rpBookFile" type="file" hidden accept=".json,application/json">
+          <button id="rpAddEntry">Add entry</button>
+        </div>
+      </details>
+      <p id="rpApi" hidden></p>
+    </div>
+    <div id="rpFeedback" role="status"></div>
+    <div class="prompt-actions">
+      <button id="rpSave">Save as new character</button>
+      <button id="rpExport">Export card</button>
+      <button id="rpStart">Start story</button>
+    </div>
+  </dialog>
+  <dialog class="rp-dialog" id="rpStudioDialog" aria-labelledby="rpStudioTitle">
+    <div class="prompt-head"><h2 id="rpStudioTitle">Studio characters</h2>
+      <button type="button" data-close aria-label="Close">×</button></div>
+    <p id="rpStudioStatus" role="status"></p>
+    <div class="rp-body">
+      <div id="rpStudioPair" class="prompt-tools"></div>
+      <div class="prompt-tools" id="rpPast" hidden>
+        <select id="rpStories" aria-label="Private Studio stories"></select>
+        <button id="rpContinue">Continue story</button>
+      </div>
+      <div id="rpPicker" hidden>
+        <div class="prompt-tools"><select id="rpCards" aria-label="Studio characters"></select><button id="rpMoreCards" hidden>Load more</button></div>
+        <div id="rpPreview"></div>
+        <label id="rpAlias" hidden><span>Your name</span><input id="rpStudioPlayer" maxlength="200" placeholder="Player"></label>
+        <p id="rpDisclosure" hidden></p>
+      </div>
+    </div>
+    <div class="prompt-actions"><button id="rpReload">Refresh</button><button id="rpUse" hidden></button></div>
+  </dialog>
+  <dialog class="rp-dialog" id="rpJournal" aria-labelledby="rpJournalTitle">
+    <div class="prompt-head"><h2 id="rpJournalTitle">Story notes</h2><button type="button" data-close aria-label="Close">×</button></div>
+    <div id="rpTools" class="story-tools"></div>
+    <div class="rp-body" id="rpRecord"></div>
+    <div id="rpExportStatus" role="status"></div>
+    <div class="prompt-actions"><button id="rpDownload">Export story</button><button id="rpCast">Script &amp; cast</button><button data-close>Back to story</button></div>
+  </dialog>
+  <dialog id="rpEdit" class="rp-dialog" aria-labelledby="rpEditTitle">
+    <div class="prompt-head"><h2 id="rpEditTitle"></h2><button type="button" data-close aria-label="Close">×</button></div>
+    <div class="rp-body" id="rpFields"></div>
+    <div id="rpWarning" role="status"></div>
+    <div class="prompt-actions"><button id="rpApply"></button></div>
+  </dialog>
+  <dialog class="rp-dialog" id="castDialog" aria-labelledby="castTitle">
+    <div class="prompt-head"><h2 id="castTitle">Script &amp; cast</h2><button data-close aria-label="Close">×</button></div>
+    <p id="castHint"></p>
+    <div class="rp-body">
+      <label><span>Script or character brief</span><textarea rows="5" maxlength="16000" id="castScript" placeholder="Paste a scene, dialogue or character brief."></textarea></label>
+      <div class="prompt-tools">
+        <button id="castFileOpen">Open script</button><input type="file" id="castFile" hidden accept=".txt,.md">
+        <button id="castDraft">Draft character cards</button>
+        <button id="castLibrary">Connect to Studio</button>
+      </div>
+      <div id="castConnection" class="prompt-tools"></div>
+      <div id="castRestore" class="prompt-tools" hidden></div>
+      <label id="castProject" hidden><span>Production folder</span><select id="castFolder"></select></label>
+      <div id="castRows"></div>
+    </div>
+    <div id="castFeedback" role="status"></div>
+    <div class="prompt-actions"><button id="castAdd">Add a role</button><button id="castPlan" hidden>Preview video</button></div>
+  </dialog>
+  <dialog id="chatMenu" aria-labelledby="chatMenuTitle">
+    <div class="prompt-head"><h2 id="chatMenuTitle">Chat options</h2><button id="chatClose" aria-label="Close">×</button></div>
+    <label class="prompt-tools prompt-name"><span>Chat name</span><input id="chatName" maxlength="80" placeholder="Use the first message"></label>
+    <p id="chatFeedback" role="alert"></p>
+    <div class="prompt-actions">
+      <button id="deleteChat" type="button">Delete chat</button>
+      <button id="chatFiles" type="button">Agent files</button>
+      <button id="renameChat" type="button">Rename</button>
+    </div>
+  </dialog>
+  <dialog id="promptDialog" aria-labelledby="promptTitle">
+    <div class="prompt-head"><h2 id="promptTitle">System prompt</h2><button id="promptClose" type="button" aria-label="Close">×</button></div>
+    <p id="promptScope">Only this chat, starting with the next message.</p>
+    <div class="prompt-tools">
+      <select id="promptTemplate" aria-label="Choose a template"></select>
+      <button id="removeTemplate" type="button" hidden>Delete template</button>
+      <button id="promptDefault" type="button">Restore launcher default</button>
+    </div>
+    <textarea id="promptText" rows="10" aria-label="System prompt" placeholder="Describe how the assistant should respond in this chat."></textarea>
+    <div class="prompt-tools">
+      <button id="saveTemplate" type="button">Save as template</button>
+      <button id="promptClear" type="button">Clear</button>
+      <span id="promptCount"></span>
+    </div>
+    <div id="templateEditor" class="prompt-tools" hidden>
+      <input id="templateName" maxlength="80" placeholder="Template name" aria-label="Template name">
+      <button id="addTemplate" type="button">Save template</button>
+    </div>
+    <p id="promptFeedback" role="status"></p>
+    <div class="prompt-actions">
+      <button id="promptCancel" type="button">Cancel</button>
+      <button id="promptApply" type="button">Apply to this chat</button>
+    </div>
+  </dialog>
+</body>
+</html>

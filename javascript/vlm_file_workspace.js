@@ -348,9 +348,11 @@
         return count + (/[^\r\n]$/.test(text) ? 1 : 0);
     }
 
-    async function textInfo(file, check) {
+    async function textInfo(file, check, capture = false) {
         let bom = false, lf = false, bareLf = false, last = '', breaks = 0;
+        const chunks = capture && file.size <= 2 * 1024 * 1024 ? [] : null;
         for await (const block of textBlocks(file, check)) {
+            chunks?.push(block.text);
             bom ||= block.bom;
             if (!block.text) continue;
             lf ||= block.text.includes('\n');
@@ -359,7 +361,8 @@
             if (last === '\r' && block.text[0] === '\n') breaks--;
             last = block.text.at(-1);
         }
-        return { bom, eol: lf && !bareLf ? '\r\n' : '\n', lines: breaks + (last && !/[\r\n]/.test(last) ? 1 : 0) };
+        return { bom, eol: lf && !bareLf ? '\r\n' : '\n', lines: breaks + (last && !/[\r\n]/.test(last) ? 1 : 0),
+            content: breaks <= 50000 ? chunks?.join('') : undefined };
     }
 
     async function patchedFile(file, edits, normalize, check) {
@@ -392,7 +395,7 @@
         return new Blob(parts);
     }
 
-    async function inspectWrite(root, args, check) {
+    async function inspectWrite(root, args, check, measure) {
         const parts = pathParts(args.path, true);
         let target;
         try {
@@ -407,7 +410,7 @@
         const original = target.handle ? await fileSnapshot(target.handle, check) : null;
         if (original && await revision(original, check) !== args.revision) fail('file_conflict');
         if (!original && !Object.hasOwn(args, 'content')) fail('invalid_arguments');
-        const { bom, eol } = original ? await textInfo(original, check) : {};
+        const { bom, eol, content: before } = original ? await textInfo(original, check, !!measure) : {};
         const normalize = value => {
             if (value.includes('\0') || (typeof value.isWellFormed === 'function' && !value.isWellFormed())) fail('invalid_text');
             return eol === '\r\n' ? value.replace(/\r?\n/g, '\r\n') : value;
@@ -417,7 +420,11 @@
             : await patchedFile(original, args.edits, normalize, check);
         const expected = await revision(after, check);
         if (original && expected === args.revision) fail('no_changes');
-        const { lines } = await textInfo(after, check);
+        const { lines, content } = await textInfo(after, check, before !== undefined);
+        // Only the initiating UI needs line deltas. Never add snapshots to the tool response.
+        if (typeof measure === 'function' && before !== undefined && content !== undefined) {
+            try { measure(before, content); } catch { /* Display metrics cannot veto a valid write. */ }
+        }
         if (!target.handle && parts.length > 1) {
             target = await locate(root, args.path, check, true);
             if (target.handle) fail('file_conflict');
@@ -485,9 +492,15 @@
         return url.href;
     }
 
-    function create(opener, { tr, current, switchToFreeChat, onRestore }) {
+    function create(opener, { tr, current, switchToFreeChat, onRestore, previewShell, commandReview = false, localCommands, onAccess }) {
         if (!opener) return null;
         const sessions = new Map();
+        // Deliberately never persisted. Re-selecting the folder creates a new binding.
+        const approvedChecks = new WeakMap();
+        const commandGrants = new WeakSet();
+        const commandCards = new Map();
+        const commandDirectories = new WeakMap();
+        let canExecute = false;
         const dialog = document.createElement('dialog');
         const browser = document.createElement('aside');
         browser.id = FILE_BROWSER_ID;
@@ -512,6 +525,7 @@
         const sessionFor = scope => sessions.get(key(scope));
         const loadedSessions = new Set();
         const loadingSessions = new Set();
+        const restores = new Map();
         const persistenceChains = new Map();
         const restoreEpochs = new Map();
         const sessionName = session => session?.name || session?.root?.name || '';
@@ -548,6 +562,7 @@
                 id: session.id,
                 name: sessionName(session),
                 root: session.root,
+                readOnly: session.readOnly === true,
                 lastWrite: session.lastWrite || null,
                 receipts: Array.from(session.receipts.entries()),
             };
@@ -603,6 +618,7 @@
                     id: String(record.id || ''),
                     scope: { ...scope },
                     root,
+                    readOnly: record.readOnly === true,
                     name: String(record.name || root?.name || ''),
                     lastWrite: record.lastWrite && typeof record.lastWrite === 'object' ? record.lastWrite : null,
                     receipts,
@@ -610,7 +626,7 @@
                 };
                 if (!session.id) return;
                 if (root) {
-                    try { session.permission = await root.queryPermission({ mode: 'readwrite' }); }
+                    try { session.permission = await root.queryPermission({ mode: session.readOnly ? 'read' : 'readwrite' }); }
                     catch (error) { session.permission = 'prompt'; }
                 }
                 if (restoreEpoch(id) !== epoch || !sameScope(scope, current()) || !current().chat) return;
@@ -823,7 +839,7 @@
                     check();
                     const display = browserEl('browse-preview-frame');
                     display.hidden = false;
-                    previewFrame = runner.mountPage(display, result.document, displayPath);
+                    previewFrame = runner.mountPage(display, result.document, displayPath, previewShell);
                     browserEl('browse-fullscreen').disabled = false;
                     info.textContent = result.limited ? tr('Some preview resources could not be loaded.') : '';
                 } else if (file) {
@@ -892,6 +908,9 @@
         }
 
         function refresh() {
+            for (const [bound, card] of commandCards) {
+                card.hidden = !current().chat || sessionFor(current()) !== bound || !commandGrants.has(bound);
+            }
             const scope = current();
             const session = scope.chat ? sessionFor(scope) : null;
             const attachmentId = session?.id || '';
@@ -932,6 +951,7 @@
                 receiptNode.textContent = session?.lastWrite?.text || '';
                 receiptNode.title = session?.lastWrite ? `${tr('Open workspace file')}: ${session.lastWrite.path}` : '';
             }
+            onAccess?.(scope, attachment(scope));
         }
 
         function controls() {
@@ -953,6 +973,20 @@
             el('switch-mode').disabled = busy;
             el('disconnect').hidden = !session;
             el('disconnect').disabled = busy || activeWrites > 0;
+            el('access').hidden = !session?.root;
+            el('access').disabled = busy || activeWrites > 0;
+            el('access').textContent = tr(session?.readOnly ? 'Read only · Enable editing' : 'Read and edit · Make read only');
+            el('revoke').hidden = !approvedChecks.get(session)?.size;
+            el('revoke').disabled = busy;
+            el('commands').hidden = !canExecute || !session?.root || session.readOnly || !attachment(scope);
+            el('commands').disabled = busy || activeWrites > 0;
+            el('commands').textContent = tr(commandGrants.has(session) ? 'Disable command requests' : 'Allow command requests');
+            el('commands').setAttribute('aria-pressed', String(commandGrants.has(session)));
+            el('privacy').textContent = tr(session?.readOnly
+                ? 'This chat can only browse and read files in this folder.'
+                : commandReview || commandGrants.has(session)
+                    ? 'The assistant can create and edit supported text files here. Running a local command requires a separate confirmation.'
+                    : 'The assistant can immediately create or edit supported text files here. It cannot delete, move, or run files.');
             const notice = status || unavailableReason() || (!scope.chat
                 ? 'Local folders are available in Free Chat. You can switch modes without starting a new conversation.'
                 : session?.root && session.permission !== 'granted'
@@ -979,16 +1013,28 @@
                     <button type="button" data-file-workspace="select"><i class="fa-solid fa-folder-open" aria-hidden="true"></i>${text('Choose local folder')}</button>
                     <button type="button" data-file-workspace="restore" hidden><i class="fa-solid fa-link" aria-hidden="true"></i>${text('Restore folder access')}</button>
                     <button type="button" data-file-workspace="browse" hidden><i class="fa-solid fa-bars" aria-hidden="true"></i>${text('Browse local files')}</button>
+                    <button type="button" data-file-workspace="access" hidden></button>
+                    <button type="button" data-file-workspace="revoke" hidden>${text('Forget approved checks')}</button>
+                    <button type="button" data-file-workspace="commands" hidden></button>
                     <button type="button" data-file-workspace="switch-mode"><i class="fa-solid fa-comments" aria-hidden="true"></i>${text('Switch to Free Chat')}</button>
                     ${focusButton('disconnect', 'Disconnect folder', 'fa-link-slash')}
                     <a data-file-workspace="local-entry" target="_blank" rel="noopener" hidden>${text('Open Studio at the local address')}</a>
                   </div>
                   <p class="describe-vlm-file-workspace-privacy">${text('File excerpts used in chat are sent to the selected model, including API models.')}</p>
-                  <p class="describe-vlm-file-workspace-privacy">${text('The assistant can immediately create or edit supported text files here. It cannot delete, move, or run files.')}</p>
+                  <p class="describe-vlm-file-workspace-privacy" data-file-workspace="privacy"></p>
                   <div class="describe-vlm-workspace-status" data-file-workspace="status" role="status" aria-live="polite"></div>
                 </div>`;
             dialog.showModal();
             controls();
+            if (localCommands && scope.chat && window.isSecureContext) {
+                canExecute = false;
+                localCommands().then(available => {
+                    if (dialog.open && viewing === scope && sameScope(scope, current())) {
+                        canExecute = available;
+                        controls();
+                    }
+                }).catch(() => {});
+            }
             if (scope.chat && !unavailableReason() && !sessionFor(scope) && !loadingSessions.has(key(scope))) {
                 void action('select');
             } else if (loadingSessions.has(key(scope))) {
@@ -1020,7 +1066,12 @@
             if (browserView && !browserIsCurrent(browserView)) closeBrowser();
             refresh();
             controls();
-            if (scope.chat && !sessionFor(scope)) void restoreSession(scope);
+            if (scope.chat && !sessionFor(scope) && !restores.has(key(scope))) {
+                const id = key(scope);
+                const restore = restoreSession(scope);
+                restores.set(id, restore);
+                restore.finally(() => restores.delete(id)).catch(() => {});
+            }
         }
 
         async function action(kind) {
@@ -1040,6 +1091,25 @@
                 return;
             }
             const session = sessionFor(scope);
+            if (kind === 'commands' && canExecute && session && !session.readOnly && attachment(scope)) {
+                if (commandGrants.has(session)) {
+                    commandGrants.delete(session);
+                    commandCards.get(session)?.remove();
+                    commandCards.delete(session);
+                    status = 'Command requests disabled.';
+                } else {
+                    commandGrants.add(session);
+                    status = 'Every command needs your approval. This setting resets when you refresh.';
+                }
+                controls();
+                return;
+            }
+            if (kind === 'revoke' && session) {
+                approvedChecks.delete(session);
+                status = 'Approved checks cleared.';
+                controls();
+                return;
+            }
             if (kind === 'browse' && session) {
                 dialog.close();
                 void browse('', false, browseButton || opener);
@@ -1058,7 +1128,20 @@
             status = '';
             controls();
             try {
-                if (kind === 'select') {
+                if (kind === 'access' && session?.root && !activeWrites) {
+                    const readOnly = !session.readOnly;
+                    const mode = readOnly ? 'read' : 'readwrite';
+                    const permission = await session.root.requestPermission({mode});
+                    if (permission !== 'granted') fail('permission_denied');
+                    if (!dialog.open || !sameScope(scope, current()) || sessionFor(scope) !== session || activeWrites) return;
+                    const updated = {...session, readOnly, permission, id:crypto.randomUUID()};
+                    sessions.set(key(scope), updated);
+                    try { await persistSession(updated); }
+                    catch {
+                        updated.persistenceFailed = true;
+                        status = 'Folder connected, but the browser could not save it for this conversation.';
+                    }
+                } else if (kind === 'select') {
                     const root = await window.showDirectoryPicker({ mode: 'readwrite' });
                     if (!dialog.open || viewing !== scope || !sameScope(scope, current())) return;
                     if (!current().chat) {
@@ -1094,7 +1177,7 @@
                     }
                 } else if (kind === 'restore' && session?.root) {
                     if (typeof session.root.requestPermission !== 'function') fail('permission_denied');
-                    const permission = await session.root.requestPermission({ mode: 'readwrite' });
+                    const permission = await session.root.requestPermission({ mode: session.readOnly ? 'read' : 'readwrite' });
                     if (permission !== 'granted') fail('permission_denied');
                     session.permission = permission;
                     session.persistenceFailed = false;
@@ -1190,13 +1273,132 @@
             const seen = new Map();
             let finished = false;
             const writes = [];
+            const commands = commandGrants.has(session) && !session.readOnly;
+            let currentCard = null;
+            const closeCommand = () => {
+                if (commandCards.get(session) === currentCard) commandCards.delete(session);
+                currentCard?.remove();
+                currentCard = null;
+            };
             const check = () => {
                 if (finished || signal?.aborted || !active() || current().owner !== scope.owner || sessionFor(scope) !== session) {
                     fail('file_workspace_unavailable');
                 }
             };
             return {
-                async run(event) {
+                // The browser does not disclose the native path. Prove a user-entered
+                // directory matches this exact grant without exposing its handle.
+                folderName: session.root.name,
+                readOnly: !!session.readOnly,
+                commands,
+                closeCommand,
+                reviewCommand(proposal, decide) {
+                    if (!commands || !commandGrants.has(session) || !indicator) return;
+                    check();
+                    if (currentCard?.dataset.review === proposal.id) return;
+                    closeCommand();
+                    const card = document.createElement('section');
+                    card.className = 'describe-vlm-command-review';
+                    card.dataset.review = proposal.id;
+                    card.setAttribute('aria-label', tr('Review local command'));
+                    const add = (tag, label) => {
+                        const element = document.createElement(tag);
+                        element.textContent = label;
+                        card.append(element);
+                        return element;
+                    };
+                    add('strong', proposal.purpose);
+                    add('pre', proposal.argv.map(item => item && !/[\s"'`|;&<>]/u.test(item) ? item : JSON.stringify(item)).join(' ')).dir = 'ltr';
+                    add('small', tr('Runs as your OS user, outside the browser sandbox. Output goes to the selected model.'));
+                    const label = add('label', `${tr('Working directory')} · ${session.root.name}`);
+                    const directory = document.createElement('input');
+                    directory.placeholder = tr('Absolute path on this computer');
+                    directory.value = commandDirectories.get(session) || '';
+                    directory.dir = 'ltr';
+                    directory.autocomplete = 'off';
+                    label.append(directory);
+                    const issue = add('small', '');
+                    issue.setAttribute('role', 'alert');
+                    const actions = add('div', `${proposal.timeout}s`);
+                    directory.oninput = () => { issue.textContent = ''; };
+                    const reject = add('button', tr('Decline'));
+                    const allow = add('button', tr('Run once'));
+                    allow.type = reject.type = 'button';
+                    actions.append(reject, allow);
+                    const valid = () => currentCard === card && commandGrants.has(session) && !card.hidden &&
+                        sameScope(scope, current()) && card.isConnected;
+                    const submit = async yes => {
+                        if (!valid() || directory.disabled) return;
+                        const path = directory.value.trim();
+                        if (yes && !path) { directory.focus(); return; }
+                        allow.disabled = reject.disabled = directory.disabled = true;
+                        try {
+                            check();
+                            const send = () => {
+                                if (!valid()) fail('file_workspace_unavailable');
+                                return decide(yes, path);
+                            };
+                            if (yes) await this.confirmDirectory(proposal.id, proposal.proof, send);
+                            else await send();
+                            if (yes) commandDirectories.set(session, path);
+                            if (currentCard === card) closeCommand();
+                        } catch (error) {
+                            issue.textContent = tr(error.message === 'command_directory'
+                                ? 'Enter the absolute path of the selected folder.'
+                                : 'Could not confirm this request. Check the folder and try again.');
+                            allow.disabled = reject.disabled = directory.disabled = false;
+                        }
+                    };
+                    allow.onclick = () => submit(true);
+                    reject.onclick = () => submit(false);
+                    currentCard = card;
+                    commandCards.set(session, card);
+                    indicator.before(card);
+                    refresh();
+                },
+                approved(key) { return !session.readOnly && approvedChecks.get(session)?.has(key); },
+                remember(key) {
+                    if (session.readOnly || sessionFor(scope) !== session) return;
+                    if (!approvedChecks.has(session)) approvedChecks.set(session, new Set());
+                    approvedChecks.get(session).add(key);
+                    controls();
+                },
+                async confirmDirectory(id, proof, approve) {
+                    if (session.readOnly) fail('permission_denied');
+                    if (!/^[a-f0-9]{32}$/.test(id) || !/^[a-f0-9]{32}$/.test(proof)) fail('invalid_arguments');
+                    const root = session.root, name = `.simpai-check-${id}`;
+                    check();
+                    if (await root.queryPermission({mode:'readwrite'}) !== 'granted') fail('write_permission_required');
+                    try {
+                        await root.getFileHandle(name);
+                        fail('file_exists');
+                    } catch (error) { if (error.name !== 'NotFoundError') throw error; }
+                    check();
+                    const handle = await root.getFileHandle(name, {create:true});
+                    try {
+                        const writer = await handle.createWritable({mode:'exclusive'});
+                        try {
+                            check();
+                            await writer.write(proof);
+                            await writer.close();
+                        } catch (error) {
+                            await writer.abort().catch(() => {});
+                            throw error;
+                        }
+                        check();
+                        if (!sameScope(current(), scope)) fail('file_workspace_unavailable');
+                        return await approve();
+                    } finally {
+                        try {
+                            const live = await root.getFileHandle(name);
+                            const file = await live.getFile();
+                            if (await live.isSameEntry(handle) && file.size === 32 && await file.text() === proof) {
+                                await root.removeEntry(name);
+                            }
+                        } catch { /* Never retry the operation because receipt cleanup failed. */ }
+                    }
+                },
+                async run(event, measure) {
                     const id = event.call_id;
                     if (!seen.has(id)) {
                         seen.set(id, (async () => {
@@ -1210,6 +1412,7 @@
                                 const args = event.arguments;
                                 if (!args || typeof args !== 'object') fail('invalid_arguments');
                                 const writing = event.name === 'workspace.files.write';
+                                if (writing && session.readOnly) fail('permission_denied');
                                 if (await session.root.queryPermission({ mode: writing ? 'readwrite' : 'read' }) !== 'granted') {
                                     fail(writing ? 'write_permission_required' : 'permission_denied');
                                 }
@@ -1224,7 +1427,7 @@
                                 activeWrites++;
                                 controls();
                                 try {
-                                    const proposal = await inspectWrite(session.root, args, checkRequest);
+                                    const proposal = await inspectWrite(session.root, args, checkRequest, measure);
                                     const checkCommitted = () => {
                                         if (current().owner !== scope.owner || sessionFor(scope) !== session) {
                                             fail('file_workspace_unavailable');
@@ -1284,6 +1487,7 @@
                 },
                 async finish() {
                     finished = true;
+                    closeCommand();
                     refresh();
                     controls();
                     await Promise.all(Array.from(persistenceChains.values(), task => task.catch(() => {})));
@@ -1293,9 +1497,12 @@
 
         return {
             attachment, bind, sync, forget, renderReceipt,
+            hasSelection: (scope = current()) => !!sessionFor(scope),
+            readOnly: (scope = current()) => !!sessionFor(scope)?.readOnly,
+            ready: (scope = current()) => restores.get(key(scope)) || Promise.resolve(),
             close: () => { if (dialog.open) dialog.close(); closeBrowser(); },
         };
     }
 
-    window.SimpAIVlmFileWorkspace = { create };
+    window.SimpAIVlmFileWorkspace = { create, errorMessage: code => Object.hasOwn(errors, code) ? errors[code] : "" };
 })();

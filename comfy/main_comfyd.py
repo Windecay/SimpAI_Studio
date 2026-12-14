@@ -7,6 +7,16 @@ sys.path.append(root)
 script_dir = os.path.dirname(os.path.abspath(__file__))
 target_dir = os.path.abspath(os.path.join(script_dir, '..'))
 os.chdir(target_dir)
+_gpu_channel = os.environ.pop("SIMPAI_COMFYD_GPU_CHANNEL", "")
+_gpu_host = None
+if _gpu_channel:
+    import importlib.util
+    _gpu_spec = importlib.util.spec_from_file_location(
+        "simpai_comfyd_gpu", os.path.join(target_dir, "modules", "strata_shared.py"))
+    _gpu_host = importlib.util.module_from_spec(_gpu_spec)
+    _gpu_spec.loader.exec_module(_gpu_host)
+    _gpu_host.configure(_gpu_channel)
+del _gpu_channel
 import warnings
 warnings.filterwarnings("ignore", category=FutureWarning)
 
@@ -971,6 +981,11 @@ async def prompt_worker_loop(q, server_instance, asset_manager, e):
     gc_collect_interval = 10.0
     background_scan_paused = False
     running = set()
+    gpu_lease = None
+    gpu_host = getattr(server_instance, "simpai_gpu_host", None)
+    displaced_engine = False
+    returning = set()
+    server_instance.simpai_returning_gpu = returning
     changed = asyncio.Event()
     loop = asyncio.get_running_loop()
     q.on_change = lambda: loop.call_soon_threadsafe(changed.set)
@@ -1029,12 +1044,37 @@ async def prompt_worker_loop(q, server_instance, asset_manager, e):
                 need_gc = True
                 task.result()
 
+            # Returning the reservation alone leaves the diffusion weights on
+            # the device, blocking the sleeping LLM's wake. Keep graph caches,
+            # and only offload after the last concurrent workflow has finished.
+            if not running and (displaced_engine or returning):
+                try:
+                    if not getattr(args, "cache_clear_on_finish", False):
+                        comfy.model_management.unload_all_models()
+                        comfy.model_management.soft_empty_cache()
+                except Exception:
+                    logging.warning("Could not release ComfyD GPU memory for local inference", exc_info=True)
+                finally:
+                    returning.clear()
+                    displaced_engine = False
+            if gpu_lease is not None and not running:
+                gpu_lease.close()
+                gpu_lease = None
             queue_item = None
             if len(running) < args.max_concurrent_workflows:
                 await e.wait_for_start()
-                queue_item = q.get(timeout=0)
+                if gpu_host and gpu_lease is None and q.get_tasks_remaining():
+                    gpu_lease, displaced_engine = await asyncio.to_thread(gpu_host.reserve_backend)
+                if not gpu_host or gpu_lease is not None:
+                    queue_item = q.get(timeout=0)
+                if queue_item is None and not running and gpu_lease is not None:
+                    gpu_lease.close()
+                    gpu_lease = None
+                    displaced_engine = False
             if queue_item is not None:
                 item, item_id = queue_item
+                if item[3].get("simpai_return_gpu") is True:
+                    returning.add(item[1])
                 asset_manager.pause_background_scan()
                 background_scan_paused = True
                 task = asyncio.create_task(run_prompt(item, item_id))
@@ -1084,6 +1124,9 @@ async def prompt_worker_loop(q, server_instance, asset_manager, e):
             changed.clear()
         # Resume also when the worker exits before its delayed garbage collection.
         except BaseException:
+            returning.clear()
+            if gpu_lease is not None:
+                gpu_lease.close()
             if background_scan_paused:
                 try:
                     asset_manager.resume_background_scan()
@@ -1227,7 +1270,7 @@ def warn_if_database_in_use():
         "如需独立数据库，请使用 --database-url sqlite:///path/to/another.db"
     )
 
-def start_comfyui(asyncio_loop=None):
+def start_comfyui(asyncio_loop=None, *, gpu_host=None):
     """
     Starts the ComfyUI server using the provided asyncio event loop or creates a new one.
     Returns the event loop, server instance, and a function to start the server asynchronously.
@@ -1278,6 +1321,49 @@ def start_comfyui(asyncio_loop=None):
     cuda_malloc_warning()
     setup_database(asset_manager)
 
+    # Only this standalone entry point offers direct Agent access. Studio's
+    # managed backend uses main.py and its own identity / queue contract.
+    from aiohttp import web
+    import uuid
+    import importlib.util
+    diagnostics_spec = importlib.util.spec_from_file_location(
+        "simpai_workflow_diagnostics", os.path.join(target_dir, "modules", "agent_workflow_diagnostics.py"))
+    diagnostics = importlib.util.module_from_spec(diagnostics_spec)
+    diagnostics_spec.loader.exec_module(diagnostics)
+    prompt_server.simpai_standalone_id = uuid.uuid4().hex
+    prompt_server.simpai_gpu_host = gpu_host
+
+    @prompt_server.routes.get("/simpai/standalone")
+    async def standalone_info(request):
+        info = {"service": "SimpAI ComfyD", "instance": prompt_server.simpai_standalone_id, "pid": os.getpid(),
+                "gpu_group": gpu_host.group_id() if gpu_host else ""}
+        prompt_id = request.query.get("prompt_id")
+        if prompt_id:
+            queue = prompt_server.prompt_queue
+            running, pending = queue.get_current_queue_volatile()
+            history = queue.get_history(prompt_id=prompt_id).get(prompt_id)
+            if prompt_id in getattr(prompt_server, "simpai_returning_gpu", ()):
+                # Manual ComfyD has no broker lease: the Agent uses this status
+                # to decide when it is safe to start local inference again.
+                info["state"] = "running"
+            elif history is not None:
+                status = history.get("status") or {}
+                success = status.get("completed") is True and status.get("status_str") == "success"
+                info.update(state="finished" if success else "failed", outputs=history.get("outputs", {}))
+                if not success:
+                    events = [item for item in status.get("messages") or []
+                              if isinstance(item, (list, tuple)) and len(item) == 2]
+                    if not any(name == "execution_interrupted" for name, _ in events):
+                        for name, event in reversed(events):
+                            if name == "execution_error":
+                                info["workflow_issue"] = diagnostics.execution_issue(event)
+                                break
+            else:
+                info["state"] = ("running" if any(item[1] == prompt_id for item in running) else
+                                 "queued" if any(item[1] == prompt_id for item in pending) else "unknown")
+            info["prompt_id"] = prompt_id
+        return web.json_response(info)
+
     prompt_server.add_routes()
     hijack_progress(prompt_server)
 
@@ -1307,6 +1393,14 @@ def start_comfyui(asyncio_loop=None):
             app.agent_host.start(prompt_server, scheme, address, port)
         call_on_start = start_agent
 
+    def announce_endpoint(scheme, address, port):
+        local = {"0.0.0.0": "127.0.0.1", "127.0.0.1": "127.0.0.1", "localhost": "localhost",
+                 "::": "[::1]", "::1": "[::1]"}.get(address)
+        if local and port:
+            print(f"SIMPAI_COMFYD_ENDPOINT {scheme}://{local}:{port}", flush=True)
+        if call_on_start:
+            call_on_start(scheme, address, port)
+
     async def start_all():
         await prompt_server.setup()
 
@@ -1330,7 +1424,7 @@ def start_comfyui(asyncio_loop=None):
         if args.port != original_port:
              logging.info(f"Port automatically switched from {original_port} to {args.port}")
 
-        await run(prompt_server, address=args.listen, port=args.port, verbose=not args.dont_print_server, call_on_start=call_on_start)
+        await run(prompt_server, address=args.listen, port=args.port, verbose=not args.dont_print_server, call_on_start=announce_endpoint)
 
     # Returning these so that other code can integrate with the ComfyUI loop and server
     return asyncio_loop, prompt_server, start_all
@@ -1365,7 +1459,7 @@ if __name__ == "__main__":
             "ComfyUI native formats like fp8, int8 and w4a8 will be faster even if they are larger than your memory."
         )
 
-    event_loop, prompt_server, start_all_func = start_comfyui()
+    event_loop, prompt_server, start_all_func = start_comfyui(gpu_host=_gpu_host)
     try:
         x = start_all_func()
         comfy.model_management.cuda_version_warning()

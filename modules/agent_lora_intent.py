@@ -41,4 +41,8 @@ def requests_lora(text):
 
 
 def requests_saved_profiles(text):
-    return requests_lora(text) and bool(_SAVED_PROFILES.search(str(text or "")))
+    return requests_lora(text) and mentions_saved_profiles(text)
+
+
+def mentions_saved_profiles(text):
+    return bool(_SAVED_PROFILES.search(str(text or "")))

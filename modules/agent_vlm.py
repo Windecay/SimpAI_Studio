@@ -134,6 +134,8 @@ def native_tool_history(messages, handler_name):
 
 def local_events(spec, request, messages, check):
     from enhanced.llamacpp_vlm import llamacpp_vlm
+    from modules import strata_runtime
+    strata_runtime.release_gpu()
     config = spec["_config"]
     # Do not use VLM.set_version or the UI inference wrapper: they can change
     # another user's settings, select remote providers or unload other models.

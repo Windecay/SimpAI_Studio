@@ -18,6 +18,8 @@ modelDir = os.path.join(config.paths_llms[0], "superprompt-v1" )
 @serialize_gpu_task
 def answer(input_text="", max_new_tokens=256, repetition_penalty=1.2, temperature=0.5, top_p=1, top_k = 1 , seed=-1):
     global tokenizer, model, modelDir
+    from modules import strata_runtime
+    strata_runtime.release_gpu()
 
     if 'tokenizer' not in globals() or 'model' not in globals():
         globals()['tokenizer'] = None

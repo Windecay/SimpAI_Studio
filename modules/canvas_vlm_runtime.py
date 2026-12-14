@@ -305,6 +305,8 @@ def _canvas_vlm_cancelled_response(project_id="", node_id="", conversation_id=""
 
 def _canvas_vlm_resolve_version(value):
     text = str(value or "").strip()
+    if text.startswith("strata:"):
+        return text
     profile_version = vlm_api_profiles.resolve_profile_version(text)
     if profile_version:
         return profile_version
@@ -485,6 +487,12 @@ def canvas_vlm_model_status(payload):
             "vision_file": "",
         }
     config_data = VLM.get_version_config(version_name, scan_catalog=False)
+    if version_name.startswith("strata:") and not config_data:
+        state = payload.get("state") or {}
+        return {"ok": False, "ready": False, "state": "missing", "version": version_name,
+                "backend": "strata", "error": "strata_unavailable", "can_download": False,
+                "message": "请检查 Strata 推理组件和所选模型是否已安装。" if state.get("__lang") == "cn"
+                else "Check that the Strata runtime and selected model are installed."}
     if not config_data:
         return {
             "ok": False,
@@ -511,7 +519,10 @@ def canvas_vlm_model_status(payload):
         })
 
     model_urls = config_data.get("model_urls") or {}
-    if backend == "comfy_textgen":
+    if backend == "strata":
+        for name in VLM.get_version_missing_files(version_name):
+            add_missing("LLM", name)
+    elif backend == "comfy_textgen":
         clip_name = str(config_data.get("clip_name") or config_data.get("model_file") or model_name)
         if not find_model_in_dirs(VLM._text_encoder_roots(), clip_name):
             add_missing(
@@ -520,6 +531,11 @@ def canvas_vlm_model_status(payload):
                 url=config_data.get("model_url") or "",
                 size=config_data.get("model_size") or 0,
             )
+    elif model_urls and config_data.get("model_sizes"):
+        from modules.vlm_model_catalog import curated_gguf_files
+        for name, rel, path in curated_gguf_files(config_data, modules.config.paths_LLM):
+            if not path:
+                add_missing("LLM", rel, url=model_urls[name], size=config_data["model_sizes"][name])
     elif model_urls:
         for file_name, url in model_urls.items():
             rel = os.path.join(model_name, file_name)
@@ -550,6 +566,8 @@ def canvas_vlm_model_status(payload):
     )
     ready = len(missing) == 0
     runtime_status = None
+    if backend == "strata":
+        runtime_status = {"kv_cache_type": "int8", "policy": "auto"}
     if backend == "llamacpp":
         requested_n_ctx = normalize_llama_cpp_n_ctx(
             params.get("n_ctx"),
@@ -930,7 +948,7 @@ def canvas_custom_llm_models(payload):
 
 def canvas_custom_llm_run(
     payload, params, prompt, asset_refs, conversation_id, mode,
-    stream_callback=None, request_id="",
+    stream_callback=None, request_id="", *, local_client=None,
 ):
     custom_started = time.monotonic()
     base_url = str(params.get("custom_base_url") or "").strip()
@@ -945,8 +963,15 @@ def canvas_custom_llm_run(
         h3_visual_reference_max_side = 0
     if not api_format_supported(api_format):
         return {"ok": False, "error": f"Unsupported Custom API format: {api_format}"}
-    if not base_url or not model:
+    if local_client is not None:
+        base_url, api_key = "", ""
+    elif not base_url or not model:
         return {"ok": False, "error": "Custom API settings are incomplete.", "details": "API Base URL and Model are required."}
+
+    def completion_request(base_url, api_key, api_format, body, timeout):
+        if local_client is not None:
+            return local_client.chat(**{k: v for k, v in body.items() if k != "model"})
+        return canvas_custom_llm_completion_request(base_url, api_key, api_format, body, timeout=timeout)
 
     def prepare_custom_request(request, *, cacheable=True):
         request = apply_sampling_settings(
@@ -994,7 +1019,7 @@ def canvas_custom_llm_run(
             }, cacheable=False)
             if int(params.get("seed", -1)) >= 0:
                 intent_request["seed"] = int(params.get("seed"))
-            intent_response = canvas_custom_llm_completion_request(
+            intent_response = completion_request(
                 base_url,
                 api_key,
                 api_format,
@@ -1014,7 +1039,8 @@ def canvas_custom_llm_run(
         messages.append({"role": "system", "content": system_prompt})
     history_stats = {"omitted": 0, "chars": 0, "max_history": 0, "budget": 0}
     if mode == "chat":
-        history, history_stats = canvas_vlm_agent.vlm_rolling_history(payload, params, "Custom")
+        history, history_stats = canvas_vlm_agent.vlm_rolling_history(
+            payload, params, params["version"] if local_client is not None else "Custom")
         for item in history:
             role = "assistant" if item.get("role") == "assistant" else "user"
             content = str(item.get("content") or "").strip()
@@ -1032,6 +1058,19 @@ def canvas_custom_llm_run(
             if not path or not os.path.exists(path):
                 continue
             try:
+                if local_client is not None:
+                    from modules.strata_runtime import image_url
+                    if mime.startswith("video/") or describe_media.media_type(path) == "video":
+                        sheet, _ = describe_media.prepare_visual_input(
+                            path, use_multi_frame=False, max_frames=requested_video_frames)
+                        url = image_url(sheet, h3_visual_reference_max_side)
+                    elif mime and not mime.startswith("image/"):
+                        continue
+                    else:
+                        with Image.open(path) as image:
+                            url = image_url(image, h3_visual_reference_max_side)
+                    image_parts.append({"type": "image_url", "image_url": {"url": url}})
+                    continue
                 if mime.startswith("video/") or describe_media.media_type(path) == "video":
                     contact_sheet, _ = describe_media.prepare_visual_input(
                         path,
@@ -1061,6 +1100,8 @@ def canvas_custom_llm_run(
                     )}
                 })
             except Exception as exc:
+                if local_client is not None:
+                    raise
                 logger.warning("Custom VLM image encode skipped: %s", exc)
 
     if image_parts:
@@ -1130,14 +1171,17 @@ def canvas_custom_llm_run(
             )
 
         try:
-            stream_url, stream_request_payload = prepare_completion_request(base_url, api_format, request_payload)
-            for event in request_stream(
-                stream_url,
-                stream_request_payload,
-                api_key=api_key,
-                timeout=180 if file_workspace else _canvas_vlm_request_timeout(params, 180),
-                cancel_check=stream_cancelled,
-            ):
+            if local_client is not None:
+                from modules.strata_runtime import stream_events
+                events = stream_events(local_client, request_payload, stream_cancelled)
+            else:
+                stream_url, stream_request_payload = prepare_completion_request(base_url, api_format, request_payload)
+                events = request_stream(
+                    stream_url, stream_request_payload, api_key=api_key,
+                    timeout=180 if file_workspace else _canvas_vlm_request_timeout(params, 180),
+                    cancel_check=stream_cancelled,
+                )
+            for event in events:
                 if stream_cancelled():
                     raise CustomLLMRequestCancelled("Stopped.")
                 if not isinstance(event, dict):
@@ -1268,7 +1312,7 @@ def canvas_custom_llm_run(
             }
     else:
         try:
-            response = canvas_custom_llm_completion_request(
+            response = completion_request(
                 base_url,
                 api_key,
                 api_format,
@@ -1327,7 +1371,7 @@ def canvas_custom_llm_run(
             "top_p": 0.8,
             "max_tokens": int(params.get("danbooru_review_max_tokens") or 800),
         }, cacheable=False)
-        review_response = canvas_custom_llm_completion_request(
+        review_response = completion_request(
             base_url,
             api_key,
             api_format,
@@ -1361,7 +1405,7 @@ def canvas_custom_llm_run(
             "top_p": 0.8,
             "max_tokens": retry_max_tokens,
         }, cacheable=False)
-        retry_response = canvas_custom_llm_completion_request(
+        retry_response = completion_request(
             base_url,
             api_key,
             api_format,
@@ -1430,7 +1474,9 @@ def canvas_custom_llm_run(
         "max_tokens": max_tokens,
         "rolling_context": history_stats,
     }
-    if params.get("custom_profile_id"):
+    if local_client is not None:
+        response_params["backend"] = "strata"
+    elif params.get("custom_profile_id"):
         response_params["profile_id"] = str(params.get("custom_profile_id") or "")
         response_params["profile_name"] = str(params.get("custom_api_name") or "")
     else:
@@ -1571,7 +1617,8 @@ def canvas_vlm_run(payload, stream_callback=None):
             "error": "Unknown VLM API profile",
             "details": "The selected VLM API profile no longer exists.",
         }
-    is_custom_api = version_name == "Custom" or bool(profile)
+    is_strata = version_name.startswith("strata:")
+    is_custom_api = version_name == "Custom" or bool(profile) or is_strata
     version_config = VLM.get_version_config(version_name, scan_catalog=False) or {}
     model_status = canvas_vlm_model_status(payload)
     _canvas_vlm_add_timing(params, "model_status_gate", time.monotonic() - stage_started)
@@ -1714,7 +1761,12 @@ def canvas_vlm_run(payload, stream_callback=None):
     visual_reference_manifest = []
     video_decode_warnings = []
     reference_input_warnings = []
-    custom_supports_images = bool(params.get("custom_supports_images", True))
+    custom_supports_images = (bool(model_status.get("vision_available")) if is_strata
+                              else bool(params.get("custom_supports_images", True)))
+    if is_strata and sources and not custom_supports_images:
+        return {"ok": False, "error": "vlm_vision_unavailable",
+                "details": "此 Strata 模型缺少视觉组件。" if (payload.get("state") or {}).get("__lang") == "cn"
+                else "The selected Strata model has no vision projector."}
     requested_video_frames = clamp_int(params.get("video_frames", 8), 8, 1, 32)
     hinted_video_sources = [
         {
@@ -1932,16 +1984,35 @@ def canvas_vlm_run(payload, stream_callback=None):
     if is_custom_api:
         if is_canvas_vlm_cancelled(project_id, node_id, conversation_id, request_id):
             return _canvas_vlm_cancelled_response(project_id, node_id, conversation_id, request_id, mode)
-        result = canvas_custom_llm_run(
-            payload,
-            params,
-            prompt,
-            asset_refs,
-            conversation_id,
-            mode,
-            stream_callback=stream_callback,
-            request_id=request_id,
-        )
+        if is_strata:
+            from modules import strata_runtime
+            try:
+                with strata_runtime.session(
+                    version_config, modules.config.paths_LLM, n_ctx=model_status["n_ctx"],
+                    mtp=mtp_requested if "load_mtp" in params else None,
+                    keep=params.get("keep_model_loaded", not params.get("free_after")),
+                    cancelled=cancel_local_inference,
+                ) as (client, status):
+                    local_params = dict(params, version=version_name, custom_profile_version=version_name,
+                                        custom_model=status["model"], custom_api_format="openai_compatible",
+                                        custom_provider="strata", custom_supports_images=custom_supports_images,
+                                        custom_base_url="", custom_api_key="")
+                    result = canvas_custom_llm_run(
+                        payload, local_params, prompt, asset_refs, conversation_id, mode,
+                        stream_callback=stream_callback, request_id=request_id, local_client=client)
+                    if not result.get("ok"):
+                        strata_runtime.close()
+            except GpuTaskCancelled:
+                return _canvas_vlm_cancelled_response(project_id, node_id, conversation_id, request_id, mode)
+            except Exception:
+                logger.exception("Strata inference failed")
+                return {"ok": False, "error": "strata_inference_failed",
+                        "details": "Strata 推理失败，请查看服务日志。" if (payload.get("state") or {}).get("__lang") == "cn"
+                        else "Strata inference failed. Check the service log."}
+        else:
+            result = canvas_custom_llm_run(
+                payload, params, prompt, asset_refs, conversation_id, mode,
+                stream_callback=stream_callback, request_id=request_id)
         if isinstance(result, dict):
             result_params = result.setdefault("params", {})
             if visual_reference_manifest:
@@ -1958,6 +2029,8 @@ def canvas_vlm_run(payload, stream_callback=None):
         return result
 
     stage_started = time.monotonic()
+    from modules import strata_runtime
+    strata_runtime.release_gpu()
     VLM.set_version(version_name)
     params["n_ctx"] = VLM.set_n_ctx(params.get("n_ctx"))
     params["vram_policy"] = VLM.set_vram_policy(params.get("vram_policy"))

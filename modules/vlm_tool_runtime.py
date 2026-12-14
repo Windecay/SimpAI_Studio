@@ -193,7 +193,28 @@ def _tool_load_skill(arguments, context):
     )
 
 
-def _tool_select_image_context(arguments, context):
+def normalize_image_context_catalog(value):
+    """The selector sees metadata only, never client file paths or image bytes."""
+    catalog = []
+    seen = set()
+    for item in value[-48:] if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        ref = str(item.get("ref") or "")[:160]
+        if not _IMAGE_REF_RE.fullmatch(ref) or ref in seen:
+            continue
+        seen.add(ref)
+        catalog.append({
+            "ref": ref,
+            "name": str(item.get("name") or "")[:96],
+            "message": str(item.get("message") or "")[:160],
+            "origin": "generated" if item.get("origin") == "generated" else "attachment",
+            "resolution": "thumbnail" if item.get("resolution") == "thumbnail" else "image",
+        })
+    return catalog
+
+
+def select_image_context(arguments, context):
     allowed = [
         ref for ref in arguments.get("allowed_refs", [])
         if isinstance(ref, str) and _IMAGE_REF_RE.fullmatch(ref)
@@ -239,9 +260,7 @@ def register_tool_schema(registry):
     )
 
 
-def create_default_registry():
-    registry = ToolRegistry()
-    from modules import vlm_web_runtime
+def register_document_tools(registry):
     from modules import vlm_document_runtime
 
     registry.register(
@@ -257,6 +276,29 @@ def create_default_registry():
         vlm_document_runtime.read_document, read_only=True, side_effect="read_session",
     )
 
+
+def register_studio_tools(registry, execute, *, names=None, read_only_only=False):
+    """Use the same operation contracts with an in-process or authenticated HTTP dispatcher."""
+    from modules.agent_api_contract import OPERATIONS
+
+    for name, (schema, description, read_only, _) in OPERATIONS.items():
+        if (names is not None and name not in names) or (read_only_only and not read_only):
+            continue
+        registry.register(
+            name, description, schema.model_json_schema(),
+            lambda arguments, context, tool_name=name: execute(tool_name, arguments, context),
+            read_only=read_only, side_effect="none" if read_only else "studio_task_or_asset",
+            timeout_ms=600_000 if name in {"simpai.vlm.chat", "simpai.vlm.analyze"} else 30_000,
+            concurrent_safe=read_only,
+        )
+
+
+def create_default_registry():
+    from modules import vlm_web_runtime
+    from modules.agent_service import execute_registered_tool
+
+    registry = ToolRegistry()
+    register_document_tools(registry)
     registry.register(
         "web.read",
         "Read a public URL without keys or login; cite its URL. Use next_offset for more.",
@@ -325,20 +367,11 @@ def create_default_registry():
             },
             "additionalProperties": False,
         },
-        _tool_select_image_context,
+        select_image_context,
         read_only=True,
         side_effect="none",
     )
-    from modules.agent_api_contract import OPERATIONS
-    from modules.agent_service import execute_registered_tool
-    for name, (schema, description, read_only, _) in OPERATIONS.items():
-        registry.register(
-            name, description, schema.model_json_schema(),
-            lambda arguments, context, tool_name=name: execute_registered_tool(tool_name, arguments, context),
-            read_only=read_only, side_effect="none" if read_only else "studio_task_or_asset",
-            timeout_ms=600_000 if name in {"simpai.vlm.chat", "simpai.vlm.analyze"} else 30_000,
-            concurrent_safe=read_only,
-        )
+    register_studio_tools(registry, execute_registered_tool)
     return registry
 
 

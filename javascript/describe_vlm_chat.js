@@ -1,7 +1,7 @@
 (function () {
     'use strict';
 
-    const UTILS = window.SimpAICanvasWorkbenchUtils || {};
+    const UTILS = typeof window === 'undefined' ? {} : window.SimpAICanvasWorkbenchUtils || {};
     const t = UTILS.t || ((en, cn) => cn || en);
     const escapeHtml = UTILS.escapeHtml || ((value) => String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -92,6 +92,7 @@
         'Qwen3.5-9B-abliterated-Q4_K_M',
         'Qwen3.5-9B-abliterated-Q6_K',
         'Qwen3.5-9B-abliterated-Q8_0',
+        'Qwen4-35B-A3B-Unbound-RCO-IQ3_XXS',
         'Gemma4-12B-it-heretic-Q4_K_XL',
         'Qwen3VL-4B-TextEncoder'
     ];
@@ -157,6 +158,15 @@
     const ROLEPLAY_HISTORY_MAX_CHANGES = 100000;
     const roleplayHistoryCache = new Map();
     const roleplayHistoryValidatedNodes = new WeakSet();
+    // The independent Agent imports this script in a dedicated archive worker.
+    // Share the exact Studio decoder without initializing UI or browser storage.
+    if (typeof window === 'undefined' && typeof importScripts === 'function') {
+        self.SimpAIStoryCodec = {
+            expand: expandConversationArchivePayload, pack: buildConversationArchivePayload,
+            resolve: resolveRoleplayHistoryReference, isRef: isRoleplayHistoryReference
+        };
+        return;
+    }
     const conversationArchiveWorkerTasks = new Map();
     let conversationArchiveWorkerUrl = '';
     let activeConversationImport = null;
@@ -5697,7 +5707,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 || maximum
                 || VLM_API_CONTEXT_DEFAULT;
         }
-        if (backend !== 'llamacpp') {
+        if (backend !== 'llamacpp' && backend !== 'strata') {
             return maximum || Math.max(VLM_LOCAL_CONTEXT_DEFAULT, normalizeVlmNctx(state.nCtx));
         }
         const defaultContext = Number(vlmModelCatalogItemForVersion(version)?.runtime_config?.n_ctx)
@@ -5717,7 +5727,10 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
     function vlmBackendForVersion(version) {
         const cleanVersion = resolveVlmVersion(version);
         const item = vlmModelCatalogItemForVersion(cleanVersion);
-        return String(item?.backend || (cleanVersion === 'Custom' || cleanVersion.startsWith('custom_api:') ? 'custom_api' : 'llamacpp')).trim();
+        if (item?.backend) return String(item.backend).trim();
+        if (cleanVersion.startsWith('strata:')) return 'strata';
+        if (cleanVersion.startsWith('comfy:')) return 'comfy_textgen';
+        return cleanVersion === 'Custom' || cleanVersion.startsWith('custom_api:') ? 'custom_api' : 'llamacpp';
     }
 
     function normalizeVlmNctx(value, fallback = 0, maximum = VLM_N_CTX_MAX) {
@@ -5729,8 +5742,14 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
     }
 
     function currentVlmNctx(version = readSelectedVlmVersion()) {
-        if (vlmBackendForVersion(version) === 'custom_api') return vlmContextWindowForVersion(version);
-        return normalizeVlmNctx(state.nCtx, 0, knownVlmContextWindowForVersion(version) || VLM_N_CTX_MAX);
+        const backend = vlmBackendForVersion(version);
+        if (backend === 'custom_api') return vlmContextWindowForVersion(version);
+        const maximum = knownVlmContextWindowForVersion(version) || VLM_N_CTX_MAX;
+        // Resolve Auto for Strata before budgeting history and auxiliary requests. Keep the preference empty.
+        if (backend !== 'strata' || state.nCtx) return normalizeVlmNctx(state.nCtx, 0, maximum);
+        const modelDefault = Number(vlmModelCatalogItemForVersion(version)?.runtime_config?.n_ctx) || 0;
+        // The RP planner reserves the full reply limit before fitting the story and history.
+        return normalizeVlmNctx(Math.max(modelDefault, 2 * state.maxTokens), 0, maximum);
     }
 
     const VLM_REASONING_LABELS = Object.freeze({
@@ -5807,13 +5826,14 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         input.min = String(VLM_N_CTX_MIN);
         input.max = String(api ? VLM_N_CTX_MAX : Math.max(preferred, knownVlmContextWindowForVersion(version) || VLM_N_CTX_MAX));
         input.step = String(VLM_N_CTX_STEP);
-        input.disabled = backend !== 'llamacpp' && !api;
+        input.disabled = backend !== 'llamacpp' && backend !== 'strata' && !api;
         input.placeholder = localText('Auto', '自动');
         if (document.activeElement !== input) {
             const value = preferred > 0 ? String(preferred) : '';
             if (input.value !== value) input.value = value;
         }
-        const hint = roleplayDictionaryText(api
+        const hint = backend === 'strata' ? localText('Strata context length. Leave empty for the model default.',
+            'Strata 上下文长度。留空使用模型默认值。') : roleplayDictionaryText(api
             ? 'API context budget for history and roleplay. Empty uses the app default; the server limit is unchanged.'
             : 'Context length for local llama.cpp. Empty uses the model default.');
         input.title = hint;
@@ -8619,7 +8639,9 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         const outputValue = configuredMaxTokens > 0
             ? localText(`${configuredMaxTokens} tokens`, `${configuredMaxTokens} Token`)
             : localText(`Auto (${effectiveChatMaxTokens(state.chatMode)} tokens)`, `自动（${effectiveChatMaxTokens(state.chatMode)} Token）`);
-        const configuredNctx = vlmBackendForVersion(selectedVersion) === 'custom_api'
+        const backend = vlmBackendForVersion(selectedVersion);
+        const local = backend === 'llamacpp' || backend === 'strata';
+        const configuredNctx = backend === 'custom_api'
             ? normalizeVlmNctx(state.apiContextWindow)
             : currentVlmNctx(selectedVersion);
         const contextValue = configuredNctx > 0
@@ -8630,17 +8652,17 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             `${localText('Model', '模型')} ${currentAnswerModelLabel()}`,
             `${localText('Mode', '模式')} ${chatModeLabel(state.chatMode)}`,
             `${localText('Output', '输出')} ${outputValue}`,
-            `${localText('VRAM', '显存')} ${vlmVramPolicyLabel(state.vramPolicy)}`,
-            `${localText('KV', 'KV')} ${vlmKvCacheTypeLabel(state.kvCacheType)}`,
+            backend === 'llamacpp' && `${localText('VRAM', '显存')} ${vlmVramPolicyLabel(state.vramPolicy)}`,
+            backend === 'llamacpp' && `KV ${vlmKvCacheTypeLabel(state.kvCacheType)}`,
             `${localText('Context', '上下文')} ${contextValue}`,
             effort ? roleplayDictionaryText(VLM_REASONING_LABELS[effort])
                 : state.thinkingEnabled ? localText('Thinking on', '思考模式开启') : localText('Thinking off', '思考模式关闭'),
-            state.mtpEnabled
-                ? localText('MTP on', 'MTP 开启')
-                : localText('MTP off', 'MTP 关闭'),
-            state.unloadAfterChat
+            local && (state.mtpEnabled
+                ? localText('MTP requested', '已请求 MTP')
+                : localText('MTP off', 'MTP 关闭')),
+            backend !== 'custom_api' && (state.unloadAfterChat
                 ? localText('Unload after reply', '回复后卸载')
-                : localText('Keep model loaded', '保持模型加载'),
+                : localText('Keep model loaded', '保持模型加载')),
             state.autoAttachPreviousImage
                 ? localText('Previous image on', '附带上一张图')
                 : localText('Previous image off', '不附带上一张图'),
@@ -8648,7 +8670,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 `Conversation skills ${normalizeVlmSkillNames(state.customSkillNames).length}`,
                 `本对话技能 ${normalizeVlmSkillNames(state.customSkillNames).length}`
             )
-        ].join(' · ');
+        ].filter(Boolean).join(' · ');
         if (settingsValue && settingsValue.textContent !== settingsText) settingsValue.textContent = settingsText;
         const runtimeText = formatVlmRuntimeStatus();
         if (runtimeValue && runtimeValue.textContent !== runtimeText) runtimeValue.textContent = runtimeText;
@@ -8663,6 +8685,24 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         summary.classList.toggle('is-warning', (visionMissing && state.vlmRuntimeStatusResponse?.state !== 'missing') || mtpWarning);
         const title = `${settingsText} · ${localText('Runtime', '运行状态')}: ${runtimeText}`;
         if (summary.getAttribute('title') !== title) summary.setAttribute('title', title);
+    }
+
+    function syncVlmBackendControls(policy, kv, mtp) {
+        const backend = vlmBackendForVersion(readSelectedVlmVersion());
+        for (const control of [policy, kv]) {
+            if (control) control.hidden = control.disabled = backend !== 'llamacpp';
+        }
+        if (!mtp) return;
+        mtp.checked = !!state.mtpEnabled;
+        mtp.disabled = backend !== 'llamacpp' && backend !== 'strata';
+        mtp.parentElement.hidden = mtp.disabled;
+        const hint = backend === 'strata'
+            ? localText('Requires compatible MTP weights. Turn off if loading fails.',
+                '需要匹配的 MTP 权重。如果模型加载失败，请关闭 MTP。')
+            : localText('Use MTP speculative decoding for text-only requests. Image and video requests automatically use standard decoding.',
+                '纯文本请求使用 MTP 推测解码；图片和视频请求会自动使用普通解码。');
+        mtp.title = mtp.parentElement.title = hint;
+        mtp.setAttribute('aria-label', hint);
     }
 
     function syncChatSettingsControls(modal) {
@@ -8716,21 +8756,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             kvCacheType.value = normalizeVlmKvCacheType(state.kvCacheType);
         }
         syncVlmContextInput(nCtx);
-        if (mtp) {
-            const version = resolveVlmVersion(readSelectedVlmVersion());
-            const llamaCpp = vlmBackendForVersion(version) === 'llamacpp';
-            mtp.checked = !!state.mtpEnabled;
-            mtp.disabled = !llamaCpp;
-            const label = llamaCpp
-                ? localText(
-                    'Use MTP speculative decoding for text-only requests. Image and video requests automatically use standard decoding.',
-                    '纯文本请求使用 MTP 推测解码；图片和视频请求会自动使用普通解码。'
-                )
-                : localText('MTP is available only for local llama.cpp models.', 'MTP 仅适用于本地 llama.cpp 模型。');
-            mtp.title = label;
-            mtp.setAttribute('aria-label', label);
-            if (mtp.parentElement) mtp.parentElement.title = label;
-        }
+        syncVlmBackendControls(vramPolicy, kvCacheType, mtp);
         syncSystemPromptTemplateControls(modal);
         if (system && system.value !== state.customSystemPrompt) system.value = state.customSystemPrompt;
         if (thinking) {
@@ -8743,7 +8769,10 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             thinking.title = label;
             thinking.setAttribute('aria-label', label);
         }
-        if (unload) unload.checked = !!state.unloadAfterChat;
+        if (unload) {
+            unload.checked = !!state.unloadAfterChat;
+            unload.parentElement.hidden = vlmBackendForVersion(readSelectedVlmVersion()) === 'custom_api';
+        }
         if (autoImage) autoImage.checked = !!state.autoAttachPreviousImage;
         if (roleplayVisualDraft) roleplayVisualDraft.hidden = state.chatMode !== 'roleplay';
         if (memoryMentionTrigger) memoryMentionTrigger.hidden = state.chatMode !== 'roleplay';
@@ -15738,6 +15767,24 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 await resendFileResult(body);
             })().catch(() => { fileReplies.delete(event.call_id); }));
         };
+        const commandStatus = event => {
+            if (!fileWorkspace?.commands) return;
+            if (event?.phase === 'command_review' && event.proposal) {
+                fileWorkspace.reviewCommand(event.proposal, async (allow, directory) => {
+                    const target = sameOriginEndpoint('/describe-image/vlm-chat-command-decision');
+                    const signal = AbortSignal.any([AbortSignal.timeout(8000), ...(options.signal ? [options.signal] : [])]);
+                    const response = await fetch(target, {
+                        method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+                        headers: {'Content-Type':'application/json'},
+                        body: JSON.stringify({conversation_id:payload.conversation_id, request_id:payload.request_id,
+                            id:event.proposal.id, stream_token:token, allow, directory:allow ? directory : ''})
+                    });
+                    if (!response.ok) throw new Error((await response.json()).error?.code || 'command_expired');
+                });
+            } else if (['command_closed', 'command_started', 'command_finished'].includes(event?.phase)) {
+                fileWorkspace.closeCommand();
+            }
+        };
         const page = typeof document === 'object' ? document : null;
         const abortConnection = () => {
             connection?.abort();
@@ -15780,6 +15827,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                                 _stream_resume: true,
                                 _stream_after: cursor,
                                 _stream_stage: streamStage,
+                                ...(fileWorkspace?.commands ? {command_review:true} : {}),
                                 ...(fileWorkspace ? { local_file_workspace: true } : {})
                             }
                             : Object.assign({}, payload, { _stream_token: token })
@@ -15849,6 +15897,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                             cursor = sequence;
                         }
                         if (event?.type === 'snapshot') {
+                            commandStatus(event.status);
                             if (event.file_workspace_request) handleFileRequest(event.file_workspace_request);
                             forward({ type: 'reset' });
                             for (const message of Array.isArray(event.messages) ? event.messages : []) {
@@ -15859,6 +15908,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                             if (event.status) forward(event.status);
                             return;
                         }
+                        if (event?.type === 'status') commandStatus(event);
                         if (event?.type === 'delta' || event?.type === 'reasoning_delta' || event?.type === 'reset'
                             || event?.type === 'status' || event?.type === 'progress'
                             || event?.type === 'assistant_message') {
@@ -16898,6 +16948,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
     }
 
     function readSelectedVlmVersion() {
+        const confirmed = window.SimpAIVlmPicker?.current?.();
+        if (confirmed) return confirmed;
         const raw = readComponentValue('describe_vlm_model_dropdown') || readComponentValue('describe_vlm_model');
         return resolveVlmVersion(raw);
     }
@@ -17393,7 +17445,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
 
     function formatVlmRuntimeStatus(response = state.vlmRuntimeStatusResponse) {
         const selectedVersion = resolveVlmVersion(readSelectedVlmVersion());
-        if (vlmBackendForVersion(selectedVersion) === 'custom_api') {
+        const backend = vlmBackendForVersion(selectedVersion);
+        if (backend === 'custom_api') {
             return roleplayDictionaryText('API context budget: {tokens} tokens')
                 .replace('{tokens}', String(currentVlmNctx(selectedVersion)));
         }
@@ -17403,8 +17456,13 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         if (response?.vision_status === 'missing') {
             return t('Vision model missing (mmproj)', '缺少视觉模型（mmproj）');
         }
-        if (response?.backend && response.backend !== 'llamacpp' && response.backend !== 'custom_api') {
-            return t('This model does not use llama.cpp', '当前模型不使用 llama.cpp');
+        if (backend === 'strata') {
+            const context = Number(response?.n_ctx) || vlmContextWindowForVersion(selectedVersion);
+            return localText(`Strata · Auto VRAM · INT8 KV · Requested context ${context}`,
+                `Strata · 自动显存 · INT8 KV · 请求上下文 ${context}`);
+        }
+        if (backend === 'comfy_textgen') {
+            return localText('Managed by Comfy', '由 Comfy 管理推理资源');
         }
         const runtime = response?.runtime_status || state.vlmRuntimeStatus;
         if (!runtime) {
@@ -17505,13 +17563,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             const nextValue = normalizeVlmKvCacheType(state.kvCacheType);
             if (kvCacheType.value !== nextValue) kvCacheType.value = nextValue;
         }
-        if (mtp) {
-            const version = resolveVlmVersion(readSelectedVlmVersion());
-            const checked = !!state.mtpEnabled;
-            const disabled = vlmBackendForVersion(version) !== 'llamacpp';
-            if (mtp.checked !== checked) mtp.checked = checked;
-            if (mtp.disabled !== disabled) mtp.disabled = disabled;
-        }
+        syncVlmBackendControls(policy, kvCacheType, mtp);
         const nCtx = status.querySelector('[data-describe-vlm-chat-n-ctx]');
         syncVlmContextInput(nCtx);
         const runtimeText = formatVlmRuntimeStatus();
@@ -17557,7 +17609,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         syncChatSettingsSummary(modal);
     }
 
-    function applyVlmRunRuntimeStatus(response, modal = document.getElementById('describe_vlm_chat_modal')) {
+    function applyVlmRunRuntimeStatus(response, modal, version) {
+        if (version !== readSelectedVlmVersion()) return;
         const runtime = response?.params?.mtp_runtime;
         if (!runtime || typeof runtime !== 'object') return;
         const nextRuntime = Object.assign({}, runtime, {
@@ -17582,10 +17635,11 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         state.vlmRuntimeStatusRequest = request;
         try {
             const response = await request;
+            if (state.vlmRuntimeStatusRequest !== request || version !== resolveVlmVersion(readSelectedVlmVersion())) return null;
             updateVlmRuntimeStatus(modal, response);
             return response;
         } catch (err) {
-            updateVlmRuntimeStatus(modal, null);
+            if (state.vlmRuntimeStatusRequest === request) updateVlmRuntimeStatus(modal, null);
             return null;
         } finally {
             if (state.vlmRuntimeStatusRequest === request) state.vlmRuntimeStatusRequest = null;
@@ -17630,6 +17684,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         const value = indicator?.querySelector?.('[data-describe-vlm-chat-model-value]');
         const select = indicator?.querySelector?.('[data-describe-vlm-chat-model-select]');
         if (!indicator) return;
+        window.SimpAIVlmPicker?.sync?.();
         const label = currentAnswerModelLabel();
         const title = `${t('Answering model', '当前应答模型')}: ${label}`;
         if (value && value.textContent !== label) value.textContent = label;
@@ -19022,6 +19077,15 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             {
                 tr: roleplayDictionaryText,
                 current: () => describeVlmFileWorkspaceScope(state.conversationId, normalizeChatMode(state.chatMode) === 'chat'),
+                localCommands: async () => {
+                    if (!['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) return false;
+                    const path = '/describe-image/vlm-chat-command-access';
+                    const url = new URL(UTILS.studioEndpointUrl?.(path) || path, location.href);
+                    if (url.origin !== location.origin) return false;
+                    const res = await fetch(url, {method:'POST', credentials:'same-origin', cache:'no-store',
+                        redirect:'error', signal:AbortSignal.timeout(4000)});
+                    return res.ok && (await res.json()).available === true;
+                },
                 onRestore: () => renderMessages(),
                 switchToFreeChat: () => {
                     const runtime = currentConversationRuntime();
@@ -19823,6 +19887,57 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         return t('No visible reply was returned.', '没有返回可显示正文。');
     }
 
+    function normalizeAgentWork(value, live = false) {
+        if (!value || typeof value !== 'object') return null;
+        const work = {};
+        if (Array.isArray(value.plan)) {
+            work.plan = value.plan.slice(0, 8).filter(row => typeof row?.step === 'string'
+                && ['pending', 'in_progress', 'blocked', 'completed'].includes(row.status))
+                .map(row => ({ step: row.step.slice(0, 120), status: row.status }));
+        }
+        if (Array.isArray(value.workers)) {
+            work.workers = value.workers.slice(0, 3).filter(row => typeof row?.title === 'string')
+                .map(row => ({ title: row.title.slice(0, 64),
+                    state: ['done', 'failed'].includes(row.state) || (live && ['queued', 'running'].includes(row.state))
+                        ? row.state : 'stopped' }));
+        }
+        if (Array.isArray(value.commands)) {
+            work.commands = value.commands.slice(-16).map(item => ({
+                program: String(item?.program || '').slice(0, 64),
+                exit_code: Number.isInteger(item?.exit_code) ? item.exit_code : null,
+                code: String(item?.code || '').slice(0, 64)
+            }));
+        }
+        return work.plan?.length || work.workers?.length || work.commands?.length ? work : null;
+    }
+
+    function renderAgentWork(message) {
+        const work = normalizeAgentWork(message.agent_work, message.pending);
+        if (!work) return '';
+        const labels = {
+            pending: localText('Pending', '待处理'), in_progress: localText('In progress', '进行中'),
+            completed: localText('Completed', '已完成'), blocked: localText('Blocked', '受阻'),
+            running: localText('Running', '运行中'), done: localText('Completed', '已完成'),
+            queued: localText('Queued', '排队中'), failed: localText('Failed', '失败'), stopped: localText('Interrupted', '已中断')
+        };
+        const group = (title, rows) => {
+            if (!rows?.length) return '';
+            const count = rows.filter(row => row.status === 'completed' || row.state === 'done').length;
+            return `<details class="describe-vlm-agent-work" ${message.pending ? 'open' : ''}>
+                <summary>${escapeHtml(title)} · ${count}/${rows.length}</summary>
+                ${rows.map(row => `<div><span>${escapeHtml(labels[row.status || row.state])}</span>
+                    <bdi>${escapeHtml(row.step || row.title)}</bdi></div>`).join('')}</details>`;
+        };
+        const commands = (work.commands || []).map(item => {
+            const status = item.exit_code != null ? `${localText('Exit', '退出码')} ${item.exit_code}`
+                : item.code === 'command_declined' ? localText('Declined', '已拒绝')
+                : item.code === 'command_timeout' ? localText('Timed out', '已超时')
+                : localText('Not completed', '未完成');
+            return `<div class="describe-vlm-chat-reasoning-status">${escapeHtml(localText('Local command', '本机命令'))} · ${escapeHtml(item.program)} · ${escapeHtml(status)}</div>`;
+        }).join('');
+        return group(localText('Task plan', '任务计划'), work.plan) + group(localText('Subagents', '子代理'), work.workers) + commands;
+    }
+
     function normalizePersistedMessage(message, options = {}) {
         if (!message || typeof message !== 'object') return null;
         const role = message.role === 'assistant' ? 'assistant' : message.role === 'system' ? 'system' : 'user';
@@ -19892,6 +20007,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             };
         }
         if (message.text_edited_at) normalized.text_edited_at = String(message.text_edited_at).slice(0, 80);
+        if (role === 'assistant' && message.agent_work) normalized.agent_work = normalizeAgentWork(message.agent_work);
         if (roleplayContext) normalized.roleplay_context = roleplayContext;
         if (message.roleplay_memory_selection || roleplayContext) {
             normalized.roleplay_memory_selection = normalizeRoleplayMemorySelection(
@@ -24417,6 +24533,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         const pendingIndex = messages.findIndex((item) => item.pending);
         if (pendingIndex < 0) return false;
         const assistant = { role: 'assistant', content };
+        if (messages[pendingIndex].agent_work) assistant.agent_work = normalizeAgentWork(messages[pendingIndex].agent_work);
         messages[pendingIndex] = assistant;
         return true;
     }
@@ -30025,6 +30142,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
   ${renderMessageImages(message.images, message.media_assets)}
   ${renderDocumentAttachments(message.documents)}
   ${renderConversationImageReads(message.image_context_reads)}
+  ${role === 'assistant' && message.agent_work ? renderAgentWork(message) : ''}
   ${role === 'assistant' && (!pending || completion?.reasoning_text) ? completionReasoningHtml(completion, variants.length > 1 && activeVariant?.id ? `${message.id}:${activeVariant.id}` : message.id) : ''}
   ${message.content || pending ? `<div class="describe-vlm-chat-rich-text" data-describe-vlm-message-body>${modal.__simpaiFileWorkspace?.renderReceipt?.(message) ?? renderChatMessageText(message.content, runtime)}</div>` : ''}
   ${memoryUsageHtml}
@@ -31635,7 +31753,16 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 abortController.signal,
             )
             : null;
-        if (fileWorkspace) payload.local_file_workspace = true;
+        if (fileWorkspace) {
+            payload.local_file_workspace = true;
+            if (fileWorkspace.readOnly) payload.workspace_read_only = true;
+            if (fileWorkspace.commands) payload.command_review = true;
+        }
+        if (selectedMode === 'chat' && !isDirectRun) {
+            payload.coordination = true;
+            const plan = messages.findLast(row => row.role === 'assistant' && row.agent_work?.plan?.length)?.agent_work.plan;
+            if (plan) payload.agent_plan = plan;
+        }
         let streamedReplyText = '';
         let streamedReasoningText = '';
         let streamRenderTimer = null;
@@ -31649,6 +31776,30 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             }
             if (event?.type === 'status') {
                 const phase = String(event.phase || '').trim();
+                if (phase === 'command_review' || phase === 'command_started') {
+                    const label = phase === 'command_review'
+                        ? localText('Awaiting command confirmation', '等待确认本机命令')
+                        : localText('Running local command', '正在运行本机命令');
+                    setConversationStatus(runtime, label);
+                    if (!streamedReplyText) updatePendingAssistantStream(label, runtime);
+                    return;
+                }
+                if (phase === 'command_finished') {
+                    const prior = pendingAssistant.agent_work || {};
+                    pendingAssistant.agent_work = normalizeAgentWork({...prior, commands:[...(prior.commands || []), event.receipt]}, true);
+                    if (isCurrentConversationRuntime(runtime)) renderMessages();
+                    return;
+                }
+                if (phase === 'agent_work') {
+                    pendingAssistant.agent_work = normalizeAgentWork({...pendingAssistant.agent_work, ...event.work}, true);
+                    const workers = pendingAssistant.agent_work?.workers || [];
+                    const running = workers.filter(row => row.state === 'running').length;
+                    setConversationStatus(runtime, running
+                        ? `${localText('Subagents running', '子代理运行中')} · ${running}/${workers.length}`
+                        : localText('Reviewing progress…', '正在核对进度……'));
+                    if (isCurrentConversationRuntime(runtime)) renderMessages();
+                    return;
+                }
                 if (phase === 'agent_model') {
                     setConversationStatus(runtime, localText('Considering the next step...', '正在判断下一步……'));
                     return;
@@ -31814,7 +31965,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             }
         }
         if (requestToken !== runtime.requestToken) return;
-        applyVlmRunRuntimeStatus(response, modal);
+        applyVlmRunRuntimeStatus(response, modal, version);
         if (response?.ok && Array.isArray(response?.harness?.parameter_profiles) && isCurrentConversationRuntime(runtime)) {
             state.creativeParameterProfiles = normalizeCreativeParameterProfiles([
                 ...response.harness.parameter_profiles, ...state.creativeParameterProfiles
@@ -31913,6 +32064,9 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         const suggested = assistantReplyOptions(reply, response?.ok ? response.reply_options : []);
         const assistant = {
             id: pendingMessageId || uid('describe_vlm_chat_assistant'),
+            ...(response?.harness?.work || response?.harness?.commands || pendingAssistant.agent_work
+                ? { agent_work: normalizeAgentWork({...pendingAssistant.agent_work, ...response?.harness?.work,
+                    commands:response?.harness?.commands || pendingAssistant.agent_work?.commands}) } : {}),
             revision: Math.max(1, Math.round(Number(pendingIndex >= 0 ? messages[pendingIndex]?.revision : 1) || 1)),
             role: 'assistant',
             content: suggested.text,
@@ -34346,8 +34500,15 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             return;
         }
         if (evt.target?.matches?.('[data-describe-vlm-chat-max-tokens]')) {
+            const version = readSelectedVlmVersion();
+            const previousContext = currentVlmNctx(version);
             state.maxTokens = normalizeChatMaxTokens(evt.target.value, 0);
             saveChatSettings();
+            if (vlmBackendForVersion(version) === 'strata' && previousContext !== currentVlmNctx(version)) {
+                state.vlmRuntimeStatusRequest = null;
+                updateVlmRuntimeStatus(document.getElementById('describe_vlm_chat_modal'), null);
+                refreshVlmRuntimeStatus().catch(() => {});
+            }
             syncChatSettingsSummary(document.getElementById('describe_vlm_chat_modal'));
             return;
         }
@@ -34606,11 +34767,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         if (evt.target?.matches?.('[data-describe-vlm-chat-model-select]')) {
             const previousVersion = readSelectedVlmVersion();
             setDescribeVlmVersionFromHeader(evt.target.value);
-            state.vlmRuntimeStatus = null;
-            state.vlmRuntimeStatusResponse = null;
-            syncChatSettingsControls(document.getElementById('describe_vlm_chat_modal'));
-            refreshVlmRuntimeStatus().catch(() => {});
-            applyPeModelDefaults(document.getElementById('describe_vlm_chat_modal'), previousVersion).catch(() => {});
+            if (!window.SimpAIVlmPicker?.current?.()) onVlmSelectionChanged(previousVersion);
             return;
         }
         if (evt.target?.matches?.('[data-describe-vlm-chat-conversation-select]')) {
@@ -34959,6 +35116,18 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
     window.addEventListener('simpai:system-params-updated', () => {
         document.getElementById('describe_vlm_chat_modal')?.__simpaiFileWorkspace?.sync();
     });
+    function onVlmSelectionChanged(previousVersion) {
+        state.vlmRuntimeStatusRequest = null;
+        state.vlmRuntimeStatus = null;
+        state.vlmRuntimeStatusResponse = null;
+        if (!modalIsOpen()) return;
+        const modal = document.getElementById('describe_vlm_chat_modal');
+        updateAnswerModelIndicator(modal);
+        syncChatSettingsControls(modal);
+        refreshVlmRuntimeStatus().catch(() => {});
+        applyPeModelDefaults(modal, previousVersion).catch(() => {});
+    }
+    window.addEventListener('simpai:vlm-selection', evt => onVlmSelectionChanged(evt.detail.previous));
     window.addEventListener('simpai:vlm-model-catalog', (evt) => {
         applyDescribeVlmModelCatalog(evt?.detail);
         updateAnswerModelIndicator();

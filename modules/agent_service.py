@@ -20,6 +20,7 @@ from urllib.parse import quote, urlencode
 
 from pydantic import ValidationError
 
+from modules import vlm_creative_planner as planner
 from modules.agent_api_contract import API_PREFIX, API_VERSION, MAX_ASSET_BYTES, OPERATIONS
 from modules.pe_models import pe_supported_task
 from modules.preset_name_aliases import h3_preset_id_for_name, h3_search_names
@@ -144,7 +145,20 @@ class StudioBackend:
 
     def model_status(self, node, context):
         from modules import canvas_workbench_models
-        return canvas_workbench_models.get_preset_model_status({"preset_node": node, "user_context": context.user_context})
+        status = canvas_workbench_models.get_preset_model_status({"preset_node": node, "user_context": context.user_context})
+        styles = node.get("styles_config") or {}
+        selected = {**styles.get("defaults", {}), **styles.get("overrides", {})}.get("style_selections") or []
+        if status.get("ok") and "Fooocus V2" in selected:
+            from modules.config import path_fooocus_expansion
+            from modules.model_loader import FOOOCUS_EXPANSION_FILES
+            missing = [{"cata": "fooocus_expansion", "path_file": name}
+                       for name in FOOOCUS_EXPANSION_FILES if not (Path(path_fooocus_expansion) / name).is_file()]
+            if missing:
+                missing = [*(status.get("missing_models") or []), *missing]
+                return {**status, "ready": False, "state": "missing", "can_download": False,
+                        "missing_models": missing, "missing_count": len(missing),
+                        "message": "Fooocus V2 expansion files are missing."}
+        return status
 
     def download_models(self, node, context):
         from modules import canvas_workbench_models
@@ -431,7 +445,6 @@ class AgentService:
         return {"ok": True, "api_version": API_VERSION, "data": data}
 
     def capabilities(self, request, context):
-        from modules import describe_vlm_chat as chat
         return {"service": "SimpAI Studio", "api_version": API_VERSION, "api_base": API_PREFIX,
                 "openapi_url": f"{API_PREFIX}/openapi.json", "tools_url": f"{API_PREFIX}/tools",
                 "tool_index_url": f"{API_PREFIX}/tools/index",
@@ -445,6 +458,12 @@ class AgentService:
                 "asset_storage_url": f"{API_PREFIX}/assets/storage",
                 "asset_management_url": f"{API_PREFIX}/assets/manage",
                 "parameter_profiles_url": f"{API_PREFIX}/parameter-profiles",
+                "roleplay_library": {"scope": "roleplay.read", "characters_url": f"{API_PREFIX}/roleplay/characters",
+                                     "character_url": f"{API_PREFIX}/roleplay/characters/detail"},
+                "visual_library": {"scope": "characters.read", "characters_url": f"{API_PREFIX}/characters/visual",
+                                   "character_url": f"{API_PREFIX}/characters/visual/detail",
+                                   "create_url": f"{API_PREFIX}/characters/visual", "create_scope": "characters.create",
+                                   "sample_runs": True},
                 "workflows_url": f"{API_PREFIX}/workflows",
                 "tts_url": f"{API_PREFIX}/tts/capabilities",
                 "speech": {"engine": "qwen_tts", "preset_required": False, "output_type": "audio",
@@ -472,7 +491,7 @@ class AgentService:
                 "connection_guide_url": f"{API_PREFIX}/connect",
                 "auth_discovery_url": f"{API_PREFIX}/auth/discovery",
                 "limits": {"upload_bytes": MAX_ASSET_BYTES, "inputs": 18, "output_count": 4},
-                "supported_tasks": sorted(chat.GENERATION_TASKS),
+                "supported_tasks": sorted(planner.GENERATION_TASKS),
                 "media_types": sorted(MEDIA_MIMES), "operations": list(OPERATIONS)}
 
     def session(self, request, context):
@@ -604,11 +623,10 @@ class AgentService:
                 "details_url": f"{API_PREFIX}/presets/{quote(entry['name'], safe='')}"}
 
     def presets(self, request, context):
-        from modules import describe_vlm_chat as chat
         rows = [self._summary(entry) for entry in self._catalog(context).values()]
         query = request.query.casefold()
         exact_h3_name = h3_preset_id_for_name(query)
-        inferred_task = chat._infer_specialized_generation_task(query) if query else ""
+        inferred_task = planner._infer_specialized_generation_task(query) if query else ""
 
         def matches_query(row):
             if not query:
@@ -703,13 +721,12 @@ class AgentService:
             parameters.append({"id": key, "label": field["title"], "type": kind, "default": value,
                                "group": "generation", "interactive": not field.get("readOnly", False)})
         method = info.get("task_method") or entry.get("task_method") or ""
-        from modules import describe_vlm_chat as chat
         from modules import yue2_music
         parameter_schema = {"type": "object", "properties": properties, "additionalProperties": False}
         if yue2_music.method_key(method) == yue2_music.REARRANGE and "scene_additional_prompt_2" in properties:
             properties["scene_additional_prompt_2"].update(minLength=1, maxLength=yue2_music.MAX_ABC_LENGTH)
             parameter_schema["required"] = ["scene_additional_prompt_2"]
-        qwen21 = chat._task_method_key(method) in chat._QWEN21_EDIT_METHODS
+        qwen21 = planner._task_method_key(method) in planner._QWEN21_EDIT_METHODS
         spec = {**self._summary(entry), "theme": theme, "task_method": method,
                 "inputs": {key: copy.deepcopy(value) for key, value in capability.items() if key not in {"supported_tasks", "output_type", "prompt_mode"}},
                 "mask": "required" if "mask" in capability.get("interaction_requirements", []) else "unavailable" if schema.get("disable_canvas_mask", True) else "optional",
@@ -1267,19 +1284,18 @@ class AgentService:
         )
 
     def _prepare(self, request, context):
-        from modules import describe_vlm_chat as chat
         from modules.agent_prompting import check_encoding
         for field in ("instruction", "prompt", "parameters", "negative_prompt"):
             check_encoding(getattr(request, field), field)
         if not (request.instruction.strip() or request.task.strip() or request.preset_id.strip()):
             raise AgentAPIError("task_required", "Supply an instruction, task or explicit preset.", 422)
         task_key = request.task.strip().lower().replace("-", "_").replace(" ", "_")
-        task_key = chat.GENERATION_TASK_ALIASES.get(task_key, task_key)
+        task_key = planner.GENERATION_TASK_ALIASES.get(task_key, task_key)
         if task_key == "image_to_svg":
             self._require_studio_generation(context, "svg")
         if task_key == "image_to_3d":
             self._require_studio_generation(context, "mesh")
-        if request.task and task_key not in chat.GENERATION_TASKS:
+        if request.task and task_key not in planner.GENERATION_TASKS:
             raise AgentAPIError("invalid_task", "Use a task ID returned by capabilities or the preset catalog.", 422)
         if request.parameters and not request.preset_id:
             raise AgentAPIError("preset_required", "Select a preset before supplying preset-specific parameters.", 422)
@@ -1318,10 +1334,10 @@ class AgentService:
             if effective_theme:
                 theme_info = (selected.get("schema", {}).get("per_theme") or {}).get(effective_theme) or {}
                 declared_tasks = theme_info.get("supported_tasks") or declared_tasks
-            inferred = chat._normalize_generation_task("", task_request["media_refs"], request.instruction, manifest)
+            inferred = planner._normalize_generation_task("", task_request["media_refs"], request.instruction, manifest)
             if declared_tasks and inferred not in declared_tasks:
                 task_request["task"] = declared_tasks[0]
-        plan = chat.compile_creative_execution_plan(task_request, capabilities, manifest, preferred_preset=request.preset_id,
+        plan = planner.compile_creative_execution_plan(task_request, capabilities, manifest, preferred_preset=request.preset_id,
                                                     user_message=request.instruction, infer_task=not bool(request.task),
                                                     honor_user_preset_selection=not bool(request.preset_id),
                                                     honor_lora_intent=False)
@@ -1371,7 +1387,7 @@ class AgentService:
             for capability in capabilities:
                 if capability["name"] == entry["name"]:
                     capability["model_status"] = "missing"
-            next_plan = chat.compile_creative_execution_plan(task_request, capabilities, manifest,
+            next_plan = planner.compile_creative_execution_plan(task_request, capabilities, manifest,
                                                              user_message=request.instruction, infer_task=not bool(request.task),
                                                              honor_lora_intent=False)
             if next_plan.get("preset") in checked or not next_plan.get("preset"):
@@ -1409,7 +1425,7 @@ class AgentService:
             node["params"].update(prompt="", negative_prompt="")
             node["params"].pop("pe_applied_prompt", None)
         else:
-            node["params"]["prompt"] = chat._normalize_creative_qwen21_image_references(node["params"]["prompt"], plan, manifest)
+            node["params"]["prompt"] = planner._normalize_creative_qwen21_image_references(node["params"]["prompt"], plan, manifest)
             if request.prompt and pe_supported_task(spec["task_method"]):
                 node["params"]["pe_applied_prompt"] = node["params"]["prompt"]
         from modules.agent_prompting import validate

@@ -6551,6 +6551,26 @@ html.describe-vlm-chat-resizing * {
   .describe-vlm-history-dialog [data-history-list] { padding-inline: 10px; }
 }
 
+.describe-vlm-agent-work {
+  font-size: 13px;
+  line-height: 1.6;
+  margin-block: 6px;
+  overflow-wrap: anywhere;
+}
+
+.describe-vlm-agent-work summary {
+  cursor: pointer;
+  opacity: .8;
+}
+
+.describe-vlm-agent-work > div {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr);
+  padding-inline-start: 14px;
+}
+
+.describe-vlm-agent-work > div span { opacity: .7; }
+
 .describe-vlm-chat-reasoning {
   min-width: 0;
   margin: 6px 0;
@@ -29672,6 +29692,52 @@ html.simpai-gallery-browser-overlay-active #preview_generating .simpleai-welcome
 .describe-vlm-chat-chat-area:has(> .describe-vlm-chat-file-context:not([hidden])) > .describe-vlm-chat-scroll-latest {
   bottom: 46px;
 }
+
+.describe-vlm-command-review {
+  flex: 0 1 auto;
+  margin: 4px 12px 10px;
+  border-inline-start: 2px solid var(--describe-chat-accent, #f97316);
+  padding: 4px 12px;
+  max-height: min(44dvh, 360px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--describe-chat-text);
+}
+
+.describe-vlm-command-review[hidden] { display: none !important; }
+.describe-vlm-command-review pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 6px 0;
+  padding: 6px 8px;
+  background: var(--describe-chat-panel-deep);
+  font: 12px/1.55 Consolas, monospace;
+}
+.describe-vlm-command-review :is(small,label) { display: block; color: var(--describe-chat-muted); }
+.describe-vlm-command-review label { margin-block: 5px; }
+.describe-vlm-command-review input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--describe-chat-line-soft);
+  border-radius: 6px;
+  padding: 5px 7px;
+  background: var(--describe-chat-panel-deep);
+  color: inherit;
+}
+.describe-vlm-command-review > div { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.describe-vlm-command-review button {
+  padding: 5px 10px;
+  border: 1px solid var(--describe-chat-line-soft);
+  border-radius: 6px;
+  background: var(--describe-chat-panel-deep);
+  color: var(--describe-chat-text);
+  cursor: pointer;
+}
+.describe-vlm-command-review button:first-child { margin-inline-start: auto; }
+.describe-vlm-command-review button:last-child { background: var(--describe-chat-accent, #f97316); color: #191a1d; }
+.describe-vlm-command-review :focus-visible { outline: 2px solid var(--describe-chat-accent, #f97316); }
 
 .describe-vlm-chat-file-context {
   display: flex;

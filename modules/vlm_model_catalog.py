@@ -8,11 +8,12 @@ import time
 
 from modules.llama_cpp_runtime import LLAMA_CPP_N_CTX_MAX, normalize_llama_cpp_n_ctx
 from modules.pe_models import prompt_expander_template, prompt_expander_vlm_task
-from modules.vlm_reasoning_settings import local_efforts
+from modules.vlm_reasoning_settings import STRATA_CHAT_EFFORTS, local_efforts
 
 
 CATALOG_SCHEMA = "simpai.vlm-model-catalog.v1"
 GGUF_RUNTIME_CONTEXT_DEFAULT = 8192
+STRATA_RUNTIME_CONTEXT_DEFAULT = 65536
 GGUF_RUNTIME_CONTEXT_MAX = LLAMA_CPP_N_CTX_MAX
 CHAT_CATALOG_TEXT_ENCODER_ARCHITECTURES = frozenset({"qwen3vl_4b", "qwen3vl_8b", "qwen35_9b"})
 GGUF_SUPPORTED_VERSIONS = frozenset({2, 3})
@@ -705,6 +706,22 @@ def _display_label(group, label):
     return f"[{group}] {label}"
 
 
+def curated_gguf_files(config, roots):
+    """Resolve a numbered GGUF next to its first shard, including during partial downloads."""
+    from modules import qwen4_unbound
+    folder = config["model"]
+    sizes = config["model_sizes"]
+    roots = qwen4_unbound.package_dirs(_paths(roots), config["model_file"])
+    for name, size in sizes.items():
+        rel = f"{folder}/{name}"
+        path = _find_file(roots, rel)
+        try:
+            complete = bool(path and os.path.isfile(path) and os.path.getsize(path) == size)
+        except OSError:
+            complete = False
+        yield name, rel, path if complete else None
+
+
 def _curated_item(version, config, llm_roots, text_encoder_roots):
     backend = str(config.get("backend") or ("llamacpp" if config.get("is_llamacpp") else "transformers"))
     source_catalog = str(config.get("source_catalog") or ("LLM" if backend == "llamacpp" else "llms"))
@@ -724,10 +741,11 @@ def _curated_item(version, config, llm_roots, text_encoder_roots):
             names.append(config["mmproj_file"])
         gguf_name = str(config.get("gguf_file") or "").replace("\\", "/")
         mmproj_name = str(config.get("mmproj_file") or "").replace("\\", "/")
+        checked = {name: path for name, _, path in curated_gguf_files(config, llm_roots)} if config.get("model_sizes") else None
         for name in names:
             relative_path = os.path.join(model_name, str(name)).replace("\\", "/")
             expected_files.append(relative_path)
-            found = _find_file(llm_roots, relative_path)
+            found = checked.get(name) if checked is not None else _find_file(llm_roots, relative_path)
             if found:
                 resolved_files.append(found)
                 normalized_name = str(name).replace("\\", "/")
@@ -1019,6 +1037,10 @@ def build_model_catalog(
     llm_roots = _paths(llm_roots)
     text_encoder_roots = _paths(text_encoder_roots)
     curated_configs = curated_configs if isinstance(curated_configs, dict) else {}
+    strata_installed = None
+    if include_dynamic:
+        from modules import strata_runtime
+        strata_installed = strata_runtime.available()
     cache_key = (
         tuple(curated_configs.keys()),
         tuple(os.path.normcase(path) for path in llm_roots),
@@ -1026,6 +1048,7 @@ def build_model_catalog(
         str(default_version),
         str(custom_version),
         bool(include_dynamic),
+        strata_installed,
     )
     now = time.monotonic()
     with _CACHE_LOCK:
@@ -1048,7 +1071,34 @@ def build_model_catalog(
                 for item in items
                 for path in item.get("resolved_files") or []
             }
-            items.extend(_scan_gguf_items(llm_roots, claimed_paths))
+            curated_ggufs = [row for row in items if row["backend"] == "llamacpp"
+                             and row["architecture"] in ("Qwen3.8", "Qwen4") and row["runtime_config"].get("model_file")]
+            for row in curated_ggufs:
+                # Also claim incomplete files so a truncated shard is not offered as a second, installed model.
+                claimed_paths.update(os.path.normcase(os.path.join(root, row["runtime_config"]["model_file"]))
+                                     for root in llm_roots)
+            gguf_items = _scan_gguf_items(llm_roots, claimed_paths)
+            items.extend(gguf_items)
+            if strata_installed:
+                for row in [*curated_ggufs, *gguf_items]:
+                    if not row["installed"] or row["architecture"] not in ("Qwen3.8", "Qwen4"):
+                        continue
+                    meta = _cached_gguf_metadata(row["resolved_files"][0])
+                    if meta.get("general.architecture") != "qwen4exp":
+                        continue
+                    variant = copy.deepcopy(row)
+                    cfg = variant["runtime_config"]
+                    if cfg.get("model_sizes"):
+                        cfg["mmproj_file"] = f"{cfg['model']}/{cfg['mmproj_file']}"
+                        cfg.pop("model_urls", None)
+                        variant.update(downloadable=False, recommended=False)
+                    cfg.update(backend="strata", is_llamacpp=False, strata_family=row["architecture"],
+                               n_ctx=min(STRATA_RUNTIME_CONTEXT_DEFAULT, row["context_window"]),
+                               strata_shards=[p for p in row["expected_files"]
+                                              if p not in (cfg["model_file"], cfg.get("mmproj_file"), cfg.get("ple_file"))])
+                    variant.update(id=strata_runtime.PREFIX + cfg["model_file"], aliases=[], group="Strata",
+                                   backend="strata", display_label=_display_label("Strata", row["label"]))
+                    items.append(variant)
             claimed_paths.update(
                 path
                 for item in items
@@ -1093,7 +1143,9 @@ def build_model_catalog(
         for item in items:
             public_item = copy.deepcopy(item)
             public_item.pop("resolved_files", None)
-            if item["backend"] == "llamacpp" and item.get("vision_available"):
+            if item["backend"] == "strata":
+                public_item["reasoning_efforts"] = list(STRATA_CHAT_EFFORTS)
+            elif item["backend"] == "llamacpp" and item.get("vision_available"):
                 public_item["reasoning_efforts"] = list(local_efforts(item["runtime_config"].get("chat_handler")))
             public_items.append(public_item)
         payload = {
@@ -1106,6 +1158,7 @@ def build_model_catalog(
             "labels": {item["id"]: item["display_label"] for item in public_items},
             "context_windows": {item["id"]: int(item["context_window"]) for item in public_items},
             "include_dynamic": bool(include_dynamic),
+            "strata_installed": strata_installed if include_dynamic else None,
             "generated_at": time.time(),
         }
         with _CACHE_LOCK:

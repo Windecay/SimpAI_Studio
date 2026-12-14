@@ -295,6 +295,8 @@ def _main_vlm_custom_help_html(state=None):
 
 def _vlm_resolve_version(value):
     value = str(value or "").strip()
+    if value.startswith("strata:"):
+        return value
     profile_version = vlm_api_profiles.resolve_profile_version(value)
     if profile_version:
         return profile_version
@@ -390,7 +392,7 @@ def _vlm_model_status_html(version, state=None, scan_catalog=True):
         label = str(vlm_api_profiles.public_catalog_item(profile).get("label") or profile.get("name") or version)
         title = _main_vlm_text(state, "API configuration complete; use Test API to verify the connection.", "API 配置完整，请使用“测试 API”验证连接。") if ready else _main_vlm_text(state, "API configuration is incomplete.", "API 配置不完整。")
         return (
-            f'<div class="describe-vlm-model-state {"ready" if ready else "missing"}" title="{html.escape(title)}">'
+            f'<div class="describe-vlm-model-state {"ready" if ready else "missing"}" data-vlm-version="{html.escape(version)}" title="{html.escape(title)}">'
             f'<span class="describe-vlm-model-state-icon">{"✓" if ready else "⚠"}</span>'
             f'<span>{html.escape(label)}</span>'
             '</div>' + vlm_help_marker({"exists": ready}, version, api=True)
@@ -427,7 +429,7 @@ def _vlm_model_status_html(version, state=None, scan_catalog=True):
         title = _main_vlm_text(state, f"Missing model files: {missing}", f"缺少模型文件：{missing}")
         visible_label = _main_vlm_text(state, "Files missing", "文件缺失")
     return (
-        f'<div class="describe-vlm-model-state {state_class}" title="{html.escape(title)}">'
+        f'<div class="describe-vlm-model-state {state_class}" data-vlm-version="{html.escape(version)}" title="{html.escape(title)}">'
         f'<span class="describe-vlm-model-state-icon">{status["icon"]}</span>'
         f'<span>{html.escape(visible_label)}</span>'
         f'</div>' + vlm_help_marker(status, version, api=version == VLM.CUSTOM_VERSION)
@@ -8572,7 +8574,7 @@ with shared.gradio_root:
                                             elem_id='describe_vlm_api_settings_btn',
                                             elem_classes=['describe-vlm-api-settings-button'],
                                         )
-                                        vlm_status_info = gr.HTML(value=_vlm_model_status_html(VLM.current_version, _initial_main_vlm_lang_state, scan_catalog=False), visible=True, elem_id='describe_vlm_model_status')
+                                        vlm_status_info = gr.HTML(value=_vlm_model_status_html(_initial_main_vlm_version, _initial_main_vlm_lang_state, scan_catalog=False), visible=True, elem_id='describe_vlm_model_status')
                                     describe_vlm_api_settings_open_bridge = gr.Textbox(
                                         value='',
                                         visible='hidden',
@@ -15200,6 +15202,7 @@ def _canvas_workbench_standalone_html(request: Request):
         webpath("css/video_region_selector.css"),
         webpath("css/style.css"),
         webpath("css/chat_documents.css"),
+        webpath("css/vlm_model_picker.css"),
         webpath("css/studio_help.css"),
         webpath("css/fa_all.min_6.5.2.css"),
         webpath("css/font_awesome_fix.css"),
@@ -15219,6 +15222,7 @@ def _canvas_workbench_standalone_html(request: Request):
         webpath("javascript/chat_rich_text.js"),
         webpath("javascript/chat_documents.js"),
         webpath("javascript/vlm_file_workspace.js"),
+        webpath("javascript/vlm_model_picker.js"),
         webpath("javascript/describe_vlm_chat.js"),
         webpath("javascript/webui_danbooru_autocomplete.js"),
         webpath("javascript/papaparse.min_5.4.1.js"),
@@ -15760,7 +15764,7 @@ app.include_router(vlm_file_workspace.create_router(_agent_authorization))
 def _describe_vlm_chat_payload_for_request(request, payload):
     from modules import vlm_skill_runtime
 
-    payload = {key: value for key, value in payload.items() if key != "_file_workspace_relay"}
+    payload = {key: value for key, value in payload.items() if key not in ("_file_workspace_relay", "_local_execution")}
     lang = payload.get("lang") or ""
     principal = _agent_authorization.chat_context(request, lang)
     def resolver():
@@ -17436,6 +17440,9 @@ _canvas_cancel_vlm_model_download = canvas_vlm_runtime.canvas_cancel_vlm_model_d
 _canvas_vlm_status_log_signatures = {}
 _missing_model_vlm_check_log_signatures = {}
 
+from modules import strata_web
+strata_web.add_routes(app, _get_request_identity_did)
+
 @app.get("/vlm-model-catalog")
 async def vlm_model_catalog_endpoint(request: Request, refresh: bool = False, include_dynamic: bool = False):
     try:
@@ -18848,19 +18855,24 @@ async def describe_image_vlm_chat_stream_endpoint(request: Request, payload: dic
     payload = payload if isinstance(payload, dict) else {}
     try:
         binding = ""
+        local_commands = False
         if payload.get("local_file_workspace") is True:
             if not (vlm_file_workspace.requested(payload) or (
                 payload.get("_stream_resume") is True and payload.get("_stream_stage") == "chat"
             )):
                 raise StreamRequestError("file_workspace_mode_required", 422)
-            _, identity = vlm_file_workspace.authorize_browser(request, _agent_authorization)
+            principal, identity = vlm_file_workspace.authorize_browser(request, _agent_authorization)
             binding = identity["binding_id"]
+            if payload.get("command_review") is True and payload.get("workspace_read_only") is not True:
+                from modules.vlm_local_execution import local_browser
+                local_browser(request, principal, identity)
+                local_commands = True
         payload = _describe_vlm_chat_payload_for_request(request, payload)
         session, after = await run_in_threadpool(
             STREAMS.open,
             payload, payload["_agent_api_context"].user_id,
             describe_vlm_chat.run_describe_vlm_chat,
-            file_owner_binding=binding,
+            file_owner_binding=binding, local_commands=local_commands,
         )
     except agent_api.AgentAPIError as exc:
         return JSONResponse(exc.payload(), status_code=exc.status)

@@ -23,8 +23,9 @@ OUTPUT_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
 
 
 class ComfyWorkflowTransport:
-    def __init__(self):
+    def __init__(self, *, return_gpu=False):
         from enhanced.simpleai import comfyd, comfyclient_pipeline
+        self.return_gpu = return_gpu
         with ExitStack() as resources:
             resources.enter_context(comfyd.task_session())
             self.process = comfyd.comfyd_process
@@ -73,11 +74,13 @@ class ComfyWorkflowTransport:
 
     def submit(self, prompt, prompt_id):
         prompt = restrict_studio_model_downloads(prompt)
+        body = {"prompt": prompt, "prompt_id": prompt_id, "simpai_require_all_outputs": True}
+        if getattr(self, "return_gpu", False):
+            body["extra_data"] = {"simpai_return_gpu": True}
         # Resolve ambiguous network failures by querying this ID. Reposting a
         # task after it left Comfy's queue could otherwise execute it twice.
         try:
-            result = self.json("POST", "prompt", json={"prompt": prompt, "prompt_id": prompt_id,
-                                                     "simpai_require_all_outputs": True})
+            result = self.json("POST", "prompt", json=body)
         except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError):
             return
         if result.get("prompt_id") != prompt_id or result.get("node_errors"):
@@ -199,7 +202,7 @@ def execute(task, *, backend=None, transport=None, context=None, output_root=Non
     backend_pending = False
     task.processing = True
     try:
-        transport = transport or ComfyWorkflowTransport()
+        transport = transport or ComfyWorkflowTransport(return_gpu=getattr(task, "simpleai_return_gpu", False))
         from modules.access_mode import user_can_generate
         from modules.agent_auth import StudioIdentity
         if context is None:
