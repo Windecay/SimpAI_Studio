@@ -5,12 +5,11 @@
   --code-bg: #f6f7f9;
   --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
 }
-@media (prefers-color-scheme: dark) {
-  :root { --added: #78dba0; --removed: #ff9298; --code-bg: #1f2024; }
-}
+:root[data-theme=dark] { --added: #78dba0; --removed: #ff9298; --code-bg: #1f2024; }
 .turn.assistant:not(.job) { white-space: normal; line-height: 1.75; min-width: 0; }
 .turn.user { font-size: 15px; line-height: 1.65; }
 .run-log:not(:empty) { margin: 0 0 14px; }
+.run-range { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .run-step, .run-status, .run-history {
   padding: 0; margin: 0; border: 0; color: var(--muted);
   font-size: 13px; line-height: 1.55; font-weight: 400;
@@ -32,7 +31,7 @@
 .run-history { margin-bottom: 12px; }
 .run-history > summary { flex-wrap: wrap; }
 .run-history > .run-log { margin: 4px 0 0 7px; padding-left: 12px; border-left: 1px solid var(--line); }
-.run-step svg, .run-history > summary svg, .run-status svg, .turn-copy svg {
+.run-step svg, .run-history > summary svg, .run-status svg, :is(.turn-copy,.message-action) svg {
   width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
   stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round;
 }
@@ -115,11 +114,31 @@
 .reply-markdown table { width: 100%; border-collapse: collapse; font-size: .92em; overflow-wrap: normal; text-align: left; }
 .reply-markdown :is(td,th) { border-bottom: 1px solid var(--line); padding: 7px 12px; vertical-align: top; }
 .reply-markdown th { background: var(--rail); font-weight: 600; }
-.turn-copy {
+.turn-copy, .message-action {
   display: inline-flex; gap: 5px; align-items: center; color: var(--muted); flex: none;
   border-radius: 5px; padding: 6px; font: 13px/1.3 "Segoe UI","Microsoft YaHei UI",sans-serif;
 }
-.assistant > .turn-copy { margin: 6px 0 0 -6px; }
+.assistant > :is(.turn-copy,.message-action) { margin: 6px 0 0 -6px; }
+.assistant > :is(.turn-copy,.message-action) ~ .message-action { margin-left: 1px; }
+.turn.user.with-actions { position: relative; margin-bottom: 52px; }
+.turn.user .user-actions {
+  position: absolute; right: 0; top: calc(100% + 5px); display: flex; gap: 1px;
+  align-items: center; white-space: nowrap; line-height: normal; color: var(--muted);
+}
+.turn :is(.turn-copy,.message-action) { vertical-align: middle; }
+.turn .message-edited { font-size: 12px; color: var(--muted); margin: 0 5px; vertical-align: middle; }
+.user-actions .message-edited { order: -1; }
+.history-busy .message-action { display: none; }
+#messageEditor { width: min(600px,94vw); }
+#messageText { margin: 14px 0 6px; border: 1px solid var(--line); border-radius: 10px; padding: 12px;
+  background: var(--input); max-height: 46dvh; font-size: 15px; line-height: 1.6; resize: vertical; }
+#messageText:focus-visible { border-color: var(--primary); }
+#messageText[readonly] { color: var(--muted); resize: none; }
+#messageEditor #messageIssue { color: var(--error); }
+#messageIssue:empty { display: none; }
+#messageEditor .prompt-actions { margin-top: 3px; }
+#messageCancel { margin-right: auto; }
+#messageApply, #messageSave:has(+ [hidden]) { background: var(--primary); color: var(--on-primary); font-weight: 600; }
 .inference-stats {
   display: inline-block; max-width: calc(100% - 6px); margin: 6px 0 0 6px; vertical-align: middle; padding: 0; border: 0;
   color: var(--muted); font-size: 12px; line-height: 1.7; font-variant-numeric: tabular-nums;
@@ -129,11 +148,11 @@
 .inference-stats[open] { display: block; margin-left: 0; }
 .inference-stats div { padding-left: 12px; border-left: 2px solid var(--line); }
 .inference-stats div:first-of-type { margin-top: 6px; }
-.turn-copy:hover:not(:disabled) { color: var(--ink); background: var(--line); }
+:is(.turn-copy,.message-action):hover:not(:disabled) { color: var(--ink); background: var(--line); }
 @media(max-width:580px) {
   .run-step summary { gap: 5px; }
   .run-step summary > span:first-of-type { flex: none; max-width: 55vw; }
-  .turn-copy { min-height: 34px; padding: 8px; }
+  .turn-copy, .message-action { min-height: 34px; padding: 8px; }
   .turn.assistant { font-size: 15px; }
   .reply-markdown :is(td,th) { padding: 6px 9px; }
 }

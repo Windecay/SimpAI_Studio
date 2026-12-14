@@ -1,6 +1,7 @@
 """Single-turn, locally verified project access for standalone Agent."""
 import difflib
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -17,13 +18,57 @@ TESTS = {
     "node": ("node", ["--test"]),
 }
 MAX_BYTES = 2 * 1024 * 1024
+PAGE_BYTES = 12 * 1024
 _TEXT = re.compile(r"\.(txt|md|py|html?|json|css|m?js|ts|csv|toml|ya?ml)$", re.I)
 _PRIVATE = re.compile(r"(?:^|[._-])(?:secrets?|credentials?|tokens?|api[_-]?keys?)(?:[._-]|$)|^(?:id_(?:rsa|ed25519)|env)(?:\.|$)", re.I)
 _SKIP = {"node_modules", "__pycache__", "venv", "dist", "build"}
+_MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+          ".gif": "image/gif", ".mp4": "video/mp4", ".webm": "video/webm", ".wav": "audio/wav",
+          ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg"}
 
 
 class ProjectError(ValueError):
     pass
+
+
+class FileProgress:
+    """Per-turn progress, independent of the model's tool call IDs."""
+    def __init__(self):
+        self.seen = set()
+        self.stalled = 0
+        self.repeated = set()
+
+    @property
+    def paused(self):
+        return self.repeated if self.stalled >= 2 else ()
+
+    def observe(self, call, result):
+        name, args = call["name"], call["arguments"]
+        if name in ("workspace.files.write", "run_command", "run_workspace_tests") and result.get("ok"):
+            self.seen.clear()
+        if name not in ("workspace.files.read", "workspace.files.search", "workspace.files.list"):
+            return False
+        data = result.get("data") or {}
+        if not result.get("ok"):
+            key = [name, args.get("path"), args.get("directory"), args.get("query"), result.get("code")]
+        elif name == "workspace.files.read":
+            key = [name, data.get("path"), data.get("revision"), data.get("offset", 0), data.get("next_offset")]
+        else:
+            key = [name, args.get("directory", ""), args.get("query"), args.get("offset", 0), data]
+        fingerprint = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).digest()
+        repeated = fingerprint in self.seen
+        self.seen.add(fingerprint)
+        return repeated
+
+    def finish_batch(self, repeated, batch_size):
+        # A read/search/read/search cycle also makes no progress. One useful batch
+        # restores all options, including reading a changed file after a write.
+        if len(repeated) == batch_size:
+            self.stalled += 1
+            self.repeated.update(repeated)
+        else:
+            self.stalled = 0
+            self.repeated.clear()
 
 
 def _parts(path, file=False):
@@ -71,14 +116,21 @@ def _revision(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _read(path):
+def _read_bytes(path, limit):
     before = _stat(path, False, entry=True)
-    if before.st_size > MAX_BYTES:
+    if before.st_size > limit:
         raise ProjectError("file_too_large")
     with path.open("rb") as stream:
         if not os.path.samestat(before, os.fstat(stream.fileno())):
             raise ProjectError("file_conflict")
-        raw = stream.read(MAX_BYTES + 1)
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ProjectError("file_too_large")
+    return raw
+
+
+def _read(path):
+    raw = _read_bytes(path, MAX_BYTES)
     _decode(raw)
     return raw
 
@@ -120,7 +172,7 @@ class Project:
             _stat(current, True, entry=True)
         return current
 
-    def _browse(self, args, search, check):
+    def _browse(self, args, search, check, *, preview=False):
         prefix = args.get("directory", "")
         queue = [prefix]
         found = []
@@ -143,7 +195,8 @@ class Project:
                     relative = folder + "/" + entry.name if folder else entry.name
                     directory = entry.is_dir(follow_symlinks=False)
                     try:
-                        _parts(relative, not directory)
+                        media = preview and Path(entry.name).suffix.lower() in _MEDIA
+                        _parts(relative, not directory and not media)
                         _stat(Path(entry.path), directory, entry=True)
                     except (ProjectError, OSError):
                         continue
@@ -161,6 +214,8 @@ class Project:
                             match = re.search(re.escape(args["query"].strip()), body, re.I)
                             if match:
                                 found.append({"path": relative, "line": body.count("\n", 0, match.start()) + 1,
+                                              "offset": len(body[:match.start()].encode("utf-8"))
+                                                        + (3 if raw.startswith(b"\xef\xbb\xbf") else 0),
                                               "excerpt": body[max(0, match.start()-40):match.end()+60]})
                         except (OSError, ValueError):
                             limited = True
@@ -170,9 +225,25 @@ class Project:
                         return {"matches": found, "limited": True}
         if search:
             return {"matches": found, "limited": limited}
-        found.sort(key=lambda item: item["path"].casefold())
-        return {"items": found[offset:offset+12], "limited": limited,
-                "next_offset": offset + 12 if offset + 12 < len(found) else None}
+        found.sort(key=lambda item: (preview and item["kind"] != "directory", item["path"].casefold()))
+        end = offset + (200 if preview else 12)
+        return {"items": found[offset:end], "limited": limited, "next_offset": end if end < len(found) else None}
+
+    def browse_preview(self, directory, offset):
+        if not isinstance(directory, str) or type(offset) is not int or not 0 <= offset <= 2048:
+            raise ProjectError("invalid_request")
+        return self._browse({"directory": directory, "offset": offset}, False, lambda: None, preview=True)
+
+    def preview(self, relative):
+        """UI only. Model tools remain text-only and require a separate read before editing."""
+        if not isinstance(relative, str) or not relative:
+            raise ProjectError("invalid_request")
+        mime = _MEDIA.get(Path(relative).suffix.lower())
+        parts = _parts(relative, file=not mime)
+        path = self._directory(parts[:-1]) / parts[-1]
+        if mime:
+            return _read_bytes(path, 64 * 1024 * 1024), mime
+        return _read(path), "text/plain; charset=utf-8"
 
     def _write(self, args, check):
         name = args["path"]
@@ -273,13 +344,20 @@ class Project:
             if args.get("revision") and args["revision"] != digest:
                 raise ProjectError("file_conflict")
             offset = args.get("offset", 0)
-            if offset > len(raw):
-                raise ProjectError("invalid_arguments")
+            if offset > len(raw) or (offset < len(raw) and raw[offset] & 0xc0 == 0x80):
+                return {"ok": False, "code": "invalid_arguments", "size_bytes": len(raw),
+                        "error": "Use an exact UTF-8 byte offset from search or next_offset, not a line number."}
             start = 3 if not offset and raw.startswith(b"\xef\xbb\xbf") else offset
-            text = raw[start:].decode("utf-8")[:1100]
-            end = start + len(text.encode("utf-8"))
+            end = min(len(raw), start + context.get("read_bytes", PAGE_BYTES))
+            while end < len(raw) and raw[end] & 0xc0 == 0x80:
+                end -= 1
+            if end < len(raw):
+                newline = raw.rfind(b"\n", start + (end - start) * 3 // 4, end)
+                if newline >= 0:
+                    end = newline + 1
+            text = raw[start:end].decode("utf-8")
             self.revisions[path] = digest
-            return {"path": path, "revision": digest, "offset": offset, "text": text,
+            return {"path": path, "revision": digest, "offset": offset, "text": text, "size_bytes": len(raw),
                     "next_offset": end if end < len(raw) else None}
         except ProjectError as exc:
             return {"ok": False, "code": str(exc)}
@@ -323,7 +401,7 @@ class Grants:
             if body.get("action") == "revoke":
                 self.pending.pop(key)
                 return {"ok": True}
-            if body.get("action") != "grant" or "project" in item:
+            if body.get("action") not in ("grant", "verify") or "project" in item:
                 raise ProjectError("invalid_request")
             raw, suite = body.get("directory"), body.get("suite", "")
             if not isinstance(suite, str) or (suite and (suite not in TESTS or TESTS[suite][0] not in programs)):
@@ -345,7 +423,10 @@ class Grants:
                 marker = path / (".simpai-check-" + key)
                 if _stat(marker, False).st_size != 32 or marker.read_bytes() != item["proof"].encode("ascii"):
                     raise ProjectError("command_directory")
-                item.update(project=Project(path, suite), expires=time.monotonic()+600)
+                if body["action"] == "verify":
+                    self.pending.pop(key)
+                else:
+                    item.update(project=Project(path, suite), expires=time.monotonic()+600)
             except (OSError, ValueError, RuntimeError):
                 raise ProjectError("command_directory") from None
             return {"ok": True, "name": path.name}

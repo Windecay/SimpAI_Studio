@@ -11,6 +11,7 @@ const transcript = (() => {
         thought:"M9 18h6M10 21h4M8 15a7 7 0 1 1 8 0",
         file:"M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h4",
         edit:"M13 6l5 5 M5 15 16 4a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19l-6 2z",
+        rewind:"M9 4 3 10l6 6M4 10h10a7 7 0 0 1 7 7v3",
         search:"M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0 M15 15l6 6",
         tool:"M4 5h16v14H4z M7 9l3 3-3 3 M13 15h4",
         copy:"M9 9h11v12H9z M15 6V3H4v12h2",
@@ -124,6 +125,7 @@ const transcript = (() => {
         const result = part.tool_result;
         if (result && stream.live?.name === result.name) {
             if (result.detail) stream.live.detail = result.detail;
+            if (result.byteRange) stream.live.byteRange = result.byteRange;
             if (result.code && result.name.startsWith("workspace.files.")) stream.live.issue = result.code;
             if (["run_command","run_workspace_tests"].includes(result.name)) commandReview.finish(stream.live, result);
             if (result.name === "workspace.files.write" && result.ok) {
@@ -136,7 +138,9 @@ const transcript = (() => {
     function fileResult(stream, result, counts) {
         const entry = stream.live;
         if (!entry) return;
-        if (result.ok && result.status === "written") {
+        if (result.ok && entry.name === "workspace.files.read" && Number.isSafeInteger(result.size_bytes)) {
+            entry.byteRange = [result.offset, result.next_offset ?? result.size_bytes, result.size_bytes];
+        } else if (result.ok && result.status === "written") {
             Object.assign(entry, {operation:result.operation, lines:result.lines, path:result.path});
             if (result.operation === "created") Object.assign(entry, {added:result.lines, removed:0});
             else if (counts) Object.assign(entry, counts);
@@ -193,7 +197,13 @@ const transcript = (() => {
             file.title = entry.path;
             head.append(file);
         }
-        if (entry.added != null && entry.removed != null) {
+        if (entry.byteRange) {
+            const [from, to, size] = entry.byteRange;
+            const percent = n => n === size ? 100 : Math.floor(100 * n / size);
+            const span = from === 0 && to === size ? t("Entire file") :
+                `${percent(from)}–${percent(to)}%`;
+            head.append(node("span", span, "run-range"));
+        } else if (entry.added != null && entry.removed != null) {
             head.append(lineCounts(entry.added, entry.removed));
         } else if (entry.lines != null) {
             head.append(node("span", t("Lines: {lines}").replace("{lines}", entry.lines)));
@@ -234,6 +244,11 @@ const transcript = (() => {
             body.append(node("code", entry.name));
             if (entry.ms != null) body.append(node("span", duration(entry.ms)));
             for (const name of ["path","detail","error"]) if (entry[name]) body.append(node("div", entry[name]));
+            if (entry.byteRange) {
+                const [from, to, size] = entry.byteRange;
+                body.append(node("div", t("Byte range: {start}–{end} of {size}").replace("{start}", from)
+                    .replace("{end}", to).replace("{size}", size)));
+            }
             if (entry.issue && !entry.error && entry.name.startsWith("workspace.files.")) {
                 const issue = entry.issue === "file_too_large" ? "The file exceeds 2 MiB." :
                     entry.issue !== "file_operation_failed" && window.SimpAIVlmFileWorkspace.errorMessage(entry.issue);
@@ -306,9 +321,6 @@ const transcript = (() => {
         row.append(node("div", "", "run-log"), node("div", "", "reply-markdown reply-text"), status);
         paint(row, item, stream);
         if (!stream && item.activity?.length >= 6) condense(row, item.activity);
-        if (!stream && !item.incomplete && item.text && !row.dataset.speaker) {
-            row.append(copyButton(item.text, t("Copy reply")));
-        }
     }
     function refresh(stream, immediate = false) {
         if (!stream.row?.isConnected) return;
@@ -327,5 +339,5 @@ const transcript = (() => {
             stream.timer = setTimeout(draw, stream.answer.text.length > 20000 ? 180 : 65);
         }
     }
-    return {mount, receive, complete, fileResult, clock, refresh};
+    return {mount, receive, complete, fileResult, clock, refresh, copyButton, icon};
 })();

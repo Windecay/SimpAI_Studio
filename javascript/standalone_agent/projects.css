@@ -1,0 +1,45 @@
+body>aside{gap:9px;min-height:0;flex:none}
+body>aside .brand{margin-bottom:7px}
+#projectOpen,#rpNew{display:flex;align-items:center;gap:10px;margin:0;padding:8px 12px;text-align:left;font-size:14px;font-weight:550}
+#projectOpen svg,.chat-search svg{flex:none;width:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round}
+#projectOpen svg{color:var(--primary)}
+.chat-search{display:flex;align-items:center;gap:7px;color:var(--muted);padding:6px 9px;margin:3px 0 0;
+    border:1px solid var(--line);border-radius:9px;background:var(--panel)}
+.chat-search:focus-within{border-color:var(--primary)}
+#chatSearch{font:inherit;font-size:13px;width:100%;min-width:0;outline:none;color:var(--ink);background:none;border:none}
+#chatSearch::placeholder{color:var(--muted)}
+#chatList{min-height:0;scrollbar-width:thin;overscroll-behavior:contain}
+#chatList h2{margin:14px 9px 7px;letter-spacing:.04em}
+#chatList h2:first-child{margin-top:6px}
+#chatList>p{padding:0 10px;color:var(--muted);font-size:13px}
+.project-head,.project-head>button:first-child,#projectContext{display:flex;align-items:center;gap:6px;min-width:0}
+.project-head button{margin:0;padding:6px;font-weight:600}
+.project-head>button:first-child{flex:1}
+.project-head>button:first-child::before{content:"";width:7px;height:7px;flex:none;margin:0 5px 0 3px;
+    border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg)}
+.project-head>button[aria-expanded=true]::before{transform:translateY(-2px) rotate(45deg)}
+.project-head bdi,#projectContext strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-head small{margin:0 0 0 auto;color:var(--muted);font-weight:400}
+.project-head .project-new{flex:none;width:30px;padding:4px;text-align:center;font-size:18px;line-height:1.4;color:var(--muted)}
+.project-group.selected .project-head bdi{color:var(--accent)}
+.project-chats{margin:1px 0 8px 12px;padding-left:6px;border-left:1px solid var(--line)}
+.project-chats .chat-row button:first-child{padding:6px 8px}
+.project-chats .chat-row{margin-bottom:2px}
+#projectContext{padding:6px 18px;gap:10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
+#projectContext strong{max-width:42%;color:var(--ink)}
+#projectContext span{min-width:0}
+#projectReconnect,#leaveProject{color:var(--accent);padding:4px 7px;font-size:13px;flex:none;background:var(--tint)}
+#projectReconnect{margin-left:auto}
+#leaveProject{margin:6px 0}
+#projectMatch{width:min(450px,94vw)}
+#projectMatch .rp-body button{display:grid;gap:4px;width:100%;margin:5px 0;padding:12px;text-align:left;background:var(--rail)}
+#projectMatch .rp-body button:hover{background:var(--tint)}
+#projectMatch .rp-body span{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+#projectMatch :is(h2,strong){overflow-wrap:anywhere}
+#projectSeparate{margin-left:auto;color:var(--accent)}
+body>aside>small{margin:6px 8px}
+@media(max-width:540px){
+    #projectContext{padding:5px 10px;gap:6px}
+    #projectContext strong{max-width:33%}
+    #projectContext span{line-height:1.4}
+}

@@ -4,10 +4,49 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
+import threading
 
 from modules.standalone_workspace import Project, ProjectError, _stat, _read, _decode
 from modules.strata_shared import agent_home
+
+_picker_lock = threading.Lock()
+
+
+def choose_folder():
+    """Return a user selection to the local UI. This never grants file or command access."""
+    if os.name != "nt":
+        raise ProjectError("picker_unavailable")
+    if not _picker_lock.acquire(blocking=False):
+        raise ProjectError("busy")
+    try:
+        # Use the system dialog in a separate process so closing the chat cannot block shutdown.
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        script = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$picker = New-Object System.Windows.Forms.FolderBrowserDialog
+$picker.ShowNewFolderButton = $false
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+try {
+    if ($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+        [Console]::Out.Write($picker.SelectedPath)
+    }
+} finally { $picker.Dispose(); $owner.Dispose() }
+"""
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-STA", "-Command", script],
+                                stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=120,
+                                creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+        return {"directory": result.stdout}
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        raise ProjectError("picker_unavailable") from None
+    finally:
+        _picker_lock.release()
 
 
 def label(value):
@@ -197,6 +236,20 @@ def read_workflow(kind, relative):
 
 def action(body, archive):
     op, kind, chat = body.get("action"), body.get("kind"), body.get("chat", "")
+    if op == "choose" and set(body) == {"action"}:
+        return choose_folder()
+    if op in ("browse", "preview"):
+        if kind != "chat" or not isinstance(chat, str) or not 0 < len(chat) <= 100:
+            raise ProjectError("invalid_request")
+        try:
+            project = Project(folder("chat", archive, chat), "")
+            if op == "preview":
+                return project.preview(body.get("path"))
+            return project.browse_preview(body.get("directory", ""), body.get("offset", 0))
+        except FileNotFoundError:
+            if op == "browse" and not body.get("directory"):
+                return {"items": [], "limited": False, "next_offset": None}
+            raise ProjectError("file_not_found") from None
     if op == "list":
         return catalog(kind, body.get("query", ""))
     if op == "read":

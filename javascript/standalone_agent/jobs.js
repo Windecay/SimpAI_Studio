@@ -451,6 +451,9 @@
             t(reasons[job.assessment_error] || "Unable to assess this result. The original is still available."), "job-state"));
         if (job.state === "assessing") action("Stop iteration", "stop");
         if (job.assets?.length && ["done","review","paused","assessing"].includes(job.state)) {
+            const inspect = node("button", t("View in side panel"));
+            inspect.onclick = () => explorer.result(job.id);
+            row.append(inspect);
             for (const [index, asset] of job.assets.entries()) {
                 const view = node("button", `${t("View output")} ${index + 1}`);
                 view.dataset.outputIndex = index;
@@ -567,6 +570,7 @@
             changed = true;
         }
         if (changed) {
+            explorer.jobs(jobs);
             $("#empty").hidden = !!current.turns.length || !!current.roleplay;
             navigation();
             if (bottom) pane.scrollTop = pane.scrollHeight;

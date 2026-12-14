@@ -14,7 +14,11 @@ const controls = (() => {
         review:"Needs review", limit:"Limit reached", unverified:"Progress not verified"};
     // Never grant authority from a saved conversation, assistant output or a resumed stream.
     const grants = new WeakMap();
-    let tools = false, owner, pendingFolder, shown;
+    let tools = false, owner, pendingFolder, shown, accessDraft;
+    const confirm = $("#accessConfirm"), issue = $("#accessIssue");
+    const liveDraft = () => access.open && current === owner && !active && folder() === pendingFolder &&
+        !workspace?.readOnly() && accessDraft;
+    folderChoice.attach($("#accessPick"), directory, issue, liveDraft);
     const folder = () => workspace?.attachment() || "";
     const ordinary = () => current && !current.roleplay && !current.ticket;
     function policy(chat) {
@@ -45,13 +49,17 @@ const controls = (() => {
         if (value === "full") {
             owner = current;
             pendingFolder = folder();
-            directory.value = grants.get(current)?.directory || "";
-            directory.placeholder = t(pendingFolder ? "Absolute path on this computer" : "This chat's workspace");
+            accessDraft = {};
+            directory.disabled = false;
+            issue.textContent = "";
+            directory.value = folderChoice.remembered(current, pendingFolder) || grants.get(current)?.directory || "";
+            directory.placeholder = pendingFolder ? t("Select {folder} on this computer").replace("{folder}",
+                $("[data-file-workspace-name]").textContent) : t("Chat workspace (default)");
             $("#accessHelp").textContent = t(pendingFolder ?
-                "Enter the connected folder's absolute path. Each command verifies the folder." :
-                "Leave blank to use this chat's workspace. This is a starting directory, not a sandbox.");
+                "Choose the same folder you connected to this chat. The selection is checked locally." :
+                "No setup needed. Commands start in this chat's workspace. Choosing another starting folder does not move chat files.");
             $("#accessRisk").textContent = t("Programs run as your system user and may change any accessible file or use the network. Output goes to the selected model. Only this chat in this tab, until reload or a folder change.");
-            directory.oninput();
+            locationChoice();
             access.showModal();
             return;
         }
@@ -100,15 +108,36 @@ const controls = (() => {
     });
     window.addEventListener("resize", () => closeMenu());
     for (const el of document.querySelectorAll("#accessDialog :is(h2,span,button),#goalDialog :is(h2,button)")) el.textContent = t(el.textContent);
-    directory.oninput = () => { $("#accessConfirm").disabled = !!pendingFolder && !directory.value.trim(); };
+    function locationChoice() {
+        const useDefault = !pendingFolder && !directory.value.trim();
+        $("#accessDefault").hidden = !useDefault;
+        $("#accessReset").hidden = useDefault || !!pendingFolder;
+        directory.hidden = useDefault;
+        confirm.disabled = !!pendingFolder && !directory.value.trim();
+    }
+    directory.oninput = () => {
+        if (directory.hidden || pendingFolder) locationChoice();
+    };
+    $("#accessReset").onclick = () => { directory.value = ""; locationChoice(); };
     $("#accessCancel").onclick = () => access.close();
-    $("#accessConfirm").onclick = () => {
-        access.close();
-        if (!ordinary() || current !== owner || active || (pendingFolder && !directory.value.trim()) ||
-            folder() !== pendingFolder || workspace?.readOnly()) return;
-        grants.set(current, {folder:pendingFolder, directory:directory.value.trim()});
-        sync();
-        input.focus();
+    confirm.onclick = async () => {
+        const draft = liveDraft(), path = directory.value.trim();
+        if (!draft || !ordinary() || confirm.disabled || (pendingFolder && !path)) return;
+        confirm.disabled = directory.disabled = true;
+        issue.textContent = "";
+        try {
+            if (pendingFolder) await folderChoice.verify(owner, pendingFolder, path, () => liveDraft() === draft);
+            if (liveDraft() !== draft) return;
+            grants.set(current, {folder:pendingFolder, directory:path});
+            access.close();
+            projects.sync();
+            sync();
+            input.focus();
+        } catch {
+            if (liveDraft() === draft) issue.textContent = t("Choose the same folder you connected to this chat.");
+        } finally {
+            if (accessDraft === draft) confirm.disabled = directory.disabled = false;
+        }
     };
     function consume() {
         input.value = "";

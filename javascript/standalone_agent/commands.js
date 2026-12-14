@@ -44,9 +44,10 @@ const commandReview = (() => {
         directory.spellcheck = false;
         directory.autocomplete = "off";
         const remembered = folders.get(chat);
-        directory.value = remembered && remembered.attachment === stream.attachment ? remembered.directory :
-            binding?.folderName === proposal.project.split(/[\\/]/).at(-1) ? proposal.project : proposal.default_directory || "";
-        directory.placeholder = t("Absolute path on this computer");
+        directory.value = binding ? folderChoice.remembered(chat, stream.attachment) :
+            remembered && remembered.attachment === stream.attachment ? remembered.directory : proposal.default_directory || "";
+        directory.placeholder = binding ? t("Select {folder} on this computer").replace("{folder}", binding.folderName) :
+            t("Chat workspace (default)");
         const label = node("label", t("Working directory") + (binding ? ` · ${binding.folderName}` : ""));
         if (proposal.fixed_directory) {
             directory.value = proposal.fixed_directory;
@@ -58,7 +59,6 @@ const commandReview = (() => {
             studio.onclick = () => { if (!directory.disabled) directory.value = proposal.project; };
             label.append(studio);
         }
-        label.append(directory);
         const warning = node("p", t("Runs as your OS user, outside the browser sandbox. Output goes to the selected model."));
         const reuse = node("input");
         reuse.type = "checkbox";
@@ -67,6 +67,14 @@ const commandReview = (() => {
         preference.hidden = !(binding && proposal.reusable);
         const issue = node("p", "", "command-issue");
         issue.setAttribute("role", "alert");
+        if (proposal.fixed_directory) label.append(directory);
+        else {
+            const row = node("div", "", "folder-choice"), pick = node("button");
+            pick.type = "button";
+            folderChoice.attach(pick, directory, issue, () => currentRequest() && card);
+            row.append(directory, pick);
+            label.append(row);
+        }
         const actions = node("div", "", "command-actions");
         const reject = node("button", t("Decline"));
         const allow = node("button", t("Run once"), "command-allow");
@@ -108,7 +116,10 @@ const commandReview = (() => {
                 if (yes) details.get(entry).directory = path;
                 if (yes && binding) await binding.confirmDirectory(proposal.id, proposal.proof, submit);
                 else await submit();
-                if (yes) folders.set(chat, {attachment:stream.attachment, directory:path});
+                if (yes) {
+                    folders.set(chat, {attachment:stream.attachment, directory:path});
+                    if (binding) folderChoice.remember(chat, stream.attachment, path);
+                }
                 if (yes && proposal.reusable && reuse.checked) binding?.remember(signature(path));
                 card.remove();
                 if (stream.commandCard === card) stream.commandCard = null;

@@ -173,7 +173,7 @@ class Turn:
             if result and self.live:
                 self.approval = self.file_request = None
                 for source, key in (("ms", "ms"), ("detail", "detail"), ("exit_code", "exitCode"),
-                                    ("added", "added"), ("removed", "removed"),
+                                    ("added", "added"), ("removed", "removed"), ("byteRange", "byteRange"),
                                     ("code", "issue"), ("operation", "operation"), ("lines", "lines")):
                     if source in result:
                         self.live[key] = result[source]
@@ -292,8 +292,10 @@ class Background:
                             or (self.agent.remote and not self.agent.client.tools)):
                         raise RevisionConflict()
                     task.project = self.agent.grants.take(chat, folder, body["native_grant"], task)
-                title = self.archive.reserve_task(chat, rid, body["messages"][-1]["content"], body["revision"])
-                if not folder and (not self.agent.remote or self.agent.client.tools):
+                use_chat_space = not folder and (not self.agent.remote or self.agent.client.tools)
+                title = self.archive.reserve_task(chat, rid, body["messages"][-1]["content"], body["revision"],
+                                                  use_chat_space=use_chat_space)
+                if use_chat_space:
                     task.space = ChatSpace(self.archive, chat)
                 turn = self.turns[key] = Turn(task, folder, self.lang, self.agent.notify, title)
                 threading.Thread(target=turn.run, args=(self.agent, body, jobs, self.archive),

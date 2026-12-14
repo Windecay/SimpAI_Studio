@@ -76,11 +76,13 @@
         });
     }
 
-    async function writeStoredSession(record) {
+    async function writeStoredSession(record, project) {
         const database = await openStorageDatabase();
         return new Promise((resolve, reject) => {
             const transaction = database.transaction(STORAGE_STORE, 'readwrite');
-            transaction.objectStore(STORAGE_STORE).put(record);
+            const store = transaction.objectStore(STORAGE_STORE);
+            store.put(record);
+            if (project) store.put(project);
             transaction.oncomplete = () => resolve();
             transaction.onerror = () => reject(transaction.error || new Error('IndexedDB write failed'));
             transaction.onabort = () => reject(transaction.error || new Error('IndexedDB write aborted'));
@@ -230,14 +232,29 @@
         }
     }
 
-    async function readToolPage(file, args, check) {
+    async function readToolPage(file, args, check, pageBytes) {
         const offset = args.offset ?? 0;
-        const block = await textRange(file, offset, TOOL_PAGE_CHARS * 4, check);
+        // Standalone Agent budgets its own pages. Studio's embedded chat keeps its original limit.
+        const extended = Number.isInteger(pageBytes) && pageBytes >= 1024 && pageBytes <= 12288;
+        const block = await textRange(file, offset, extended ? pageBytes : TOOL_PAGE_CHARS * 4, check);
         const stamp = await revision(file, check);
         if (args.revision && args.revision !== stamp) fail('file_conflict');
-        const text = block.text.slice(0, boundedOffset(block.text, Math.min(block.text.length, TOOL_PAGE_CHARS)));
+        let text = block.text;
+        if (extended) {
+            // Include JSON escaping in the 16 KiB relay limit, reserving room for the path and receipt.
+            while (encoder.encode(JSON.stringify(text)).length > 12800) {
+                text = text.slice(0, boundedOffset(text, Math.floor(text.length * .8)));
+            }
+            if (block.end < file.size || text.length < block.text.length) {
+                const newline = text.lastIndexOf('\n');
+                if (newline >= text.length * .75) text = text.slice(0, newline + 1);
+            }
+        } else {
+            text = text.slice(0, boundedOffset(text, Math.min(text.length, TOOL_PAGE_CHARS)));
+        }
         const next = block.start + encoder.encode(text).length;
-        return { path: args.path, revision: stamp, offset, text, next_offset: next < file.size ? next : null };
+        return { path: args.path, revision: stamp, offset, text, next_offset: next < file.size ? next : null,
+            ...(extended ? {size_bytes:file.size} : {}) };
     }
 
     async function list(root, args, check, limit = 12) {
@@ -492,7 +509,8 @@
         return url.href;
     }
 
-    function create(opener, { tr, current, switchToFreeChat, onRestore, previewShell, commandReview = false, localCommands, onAccess }) {
+    function create(opener, { tr, current, switchToFreeChat, onRestore, previewShell, commandReview = false,
+                              localCommands, onAccess, browserHost, onBrowser, onFolderSelected }) {
         if (!opener) return null;
         const sessions = new Map();
         // Deliberately never persisted. Re-selecting the folder creates a new binding.
@@ -510,7 +528,8 @@
         dialog.className = 'describe-vlm-workspace describe-vlm-file-workspace';
         dialog.setAttribute('aria-labelledby', 'describe-vlm-file-workspace-title');
         const panel = opener.closest('.describe-vlm-chat-panel');
-        panel.append(browser, dialog);
+        (browserHost || panel).append(browser);
+        panel.append(dialog);
         const indicator = panel.querySelector('[data-file-workspace-indicator]');
         const browseButton = indicator?.querySelector('[data-file-workspace-browse]');
         const manageButton = indicator?.querySelector('[data-file-workspace-manage]');
@@ -521,6 +540,7 @@
                 ? 'This browser cannot open local folders. You can still attach individual documents.'
                 : '';
         const key = scope => JSON.stringify([scope.owner, scope.conversation]);
+        const projectKey = (owner, project) => JSON.stringify([owner, 'project', project]);
         const sameScope = (a, b) => key(a) === key(b);
         const sessionFor = scope => sessions.get(key(scope));
         const loadedSessions = new Set();
@@ -568,11 +588,24 @@
             };
         }
 
-        function persistSession(session) {
+        async function savedProject(project, owner = current().owner) {
+            if (!onFolderSelected || !project) return null;
+            const id = projectKey(owner, project);
+            const record = await readStoredSession(id).catch(() => null);
+            return record?.key === id && record.root?.kind === 'directory' ? record : null;
+        }
+
+        function persistSession(session, rememberProject = false) {
             const id = key(session.scope);
             loadedSessions.add(id);
             const previous = persistenceChains.get(id) || Promise.resolve();
-            const next = previous.catch(() => {}).then(() => writeStoredSession(sessionRecord(session)));
+            const {owner, project} = session.scope;
+            const shared = rememberProject && project ? {
+                key: projectKey(owner, project), root: session.root, readOnly: session.readOnly === true,
+            } : null;
+            const next = previous.catch(() => {}).then(() => writeStoredSession({
+                ...sessionRecord(session), ...(project ? {project} : {}),
+            }, shared));
             persistenceChains.set(id, next);
             next.finally(() => {
                 if (persistenceChains.get(id) === next) persistenceChains.delete(id);
@@ -591,10 +624,17 @@
             const epoch = restoreEpoch(id);
             let restored = false;
             try {
-                const record = await readStoredSession(id);
+                let record = await readStoredSession(id);
+                if (onFolderSelected && record && record.project !== scope.project) record = null;
+                if (onFolderSelected && !record && scope.project) {
+                    // Share only the handle. A different chat gets its own binding and receipts.
+                    const shared = await savedProject(scope.project, scope.owner);
+                    if (shared) record = {key:id, owner:scope.owner, conversation:scope.conversation,
+                        id:crypto.randomUUID(), root:shared.root, readOnly:shared.readOnly, inherited:true};
+                }
                 if (restoreEpoch(id) !== epoch || !sameScope(scope, current()) || !current().chat) return;
-                if (!record) {
-                    loadedSessions.add(id);
+                if (!record || record.disconnected) {
+                    if (!scope.project || record?.disconnected) loadedSessions.add(id);
                     return;
                 }
                 if (record.key !== id || String(record.owner || '') !== String(scope.owner || '')
@@ -629,9 +669,14 @@
                     try { session.permission = await root.queryPermission({ mode: session.readOnly ? 'read' : 'readwrite' }); }
                     catch (error) { session.permission = 'prompt'; }
                 }
-                if (restoreEpoch(id) !== epoch || !sameScope(scope, current()) || !current().chat) return;
+                if (restoreEpoch(id) !== epoch || !sameScope(scope, current()) || !current().chat
+                    || scope.project !== current().project) return;
                 sessions.set(id, session);
                 loadedSessions.add(id);
+                if (record.inherited) {
+                    // Reconnecting a browser task after reload needs this chat's own stable attachment ID.
+                    await persistSession(session).catch(() => { session.persistenceFailed = true; });
+                }
                 restored = true;
             } catch (error) {
                 if (restoreEpoch(id) === epoch && sameScope(scope, current()) && current().chat) {
@@ -648,12 +693,13 @@
             }
         }
 
-        function discardStoredSession(scope) {
+        function discardStoredSession(scope, disconnect = false) {
             const id = key(scope);
             restoreEpochs.set(id, restoreEpoch(id) + 1);
             loadedSessions.add(id);
             const pending = persistenceChains.get(id) || Promise.resolve();
-            const deletion = pending.catch(() => {}).then(() => deleteStoredSession(id));
+            const deletion = pending.catch(() => {}).then(() => onFolderSelected && disconnect && scope.project
+                ? writeStoredSession({key:id, project:scope.project, disconnected:true}) : deleteStoredSession(id));
             persistenceChains.set(id, deletion);
             deletion.finally(() => {
                 if (persistenceChains.get(id) === deletion) persistenceChains.delete(id);
@@ -662,6 +708,7 @@
         }
 
         function resizeBrowser() {
+            if (browserHost) return;
             panel.classList.toggle('is-file-browser-docked', !browser.hidden && panel.clientWidth >= 840);
         }
 
@@ -710,6 +757,7 @@
             exitPreviewFullscreen();
             unmountPreview();
             browser.hidden = true;
+            onBrowser?.(false);
             browserView = null;
             browser.replaceChildren();
             resizeBrowser();
@@ -767,6 +815,7 @@
                 initBrowser();
                 browserReturnFocus = trigger || opener;
                 browser.hidden = false;
+                onBrowser?.(true);
                 resizeBrowser();
                 refresh();
             }
@@ -1058,6 +1107,42 @@
             sync();
         }
 
+        async function connectRoot(scope, root, readOnly, valid, project) {
+            if (root?.kind !== 'directory') fail('file_operation_failed');
+            const mode = readOnly ? 'read' : 'readwrite';
+            let permission = await root.queryPermission({ mode });
+            if (permission !== 'granted' && typeof root.requestPermission === 'function' && valid()) {
+                permission = await root.requestPermission({ mode });
+            }
+            if (permission !== 'granted') fail('permission_denied');
+            if (!valid()) return false;
+            const previous = sessionFor(scope);
+            let sameFolder = previous?.root === root;
+            if (!sameFolder && previous?.root && typeof root.isSameEntry === 'function') {
+                try { sameFolder = await root.isSameEntry(previous.root); }
+                catch (error) {}
+            }
+            if (!valid() || sessionFor(scope) !== previous) return false;
+            const selected = sameFolder
+                ? { ...previous, id: crypto.randomUUID(), scope, root, name: root.name, permission }
+                : { id: crypto.randomUUID(), scope, root, name: root.name, permission, readOnly,
+                    lastWrite: null, receipts: new Map() };
+            if (onFolderSelected && !await onFolderSelected(scope, root, project, sameFolder, valid)) return false;
+            if (!valid() || sessionFor(scope) !== previous) return false;
+            if (onFolderSelected) selected.scope = {...current()};
+            restoreEpochs.set(key(scope), restoreEpoch(key(scope)) + 1);
+            sessions.set(key(scope), selected);
+            try {
+                await persistSession(selected, !!onFolderSelected);
+                selected.persistenceFailed = false;
+                status = 'Folder connected.';
+            } catch (error) {
+                selected.persistenceFailed = true;
+                status = 'Folder connected, but the browser could not save it for this conversation.';
+            }
+            return true;
+        }
+
         function sync() {
             const scope = current();
             for (const [id, session] of sessions) {
@@ -1116,12 +1201,18 @@
                 return;
             }
             if (kind === 'disconnect') {
-                sessions.delete(key(scope));
-                status = 'Folder disconnected.';
-                await discardStoredSession(scope).catch(() => {
+                busy = true;
+                controls();
+                try {
+                    await discardStoredSession(liveScope, true);
+                    status = 'Folder disconnected.';
+                } catch {
                     status = 'Folder disconnected, but its saved browser entry could not be removed.';
-                });
-                sync();
+                } finally {
+                    if (sessionFor(scope) === session) sessions.delete(key(scope));
+                    busy = false;
+                    sync();
+                }
                 return;
             }
             busy = true;
@@ -1136,7 +1227,7 @@
                     if (!dialog.open || !sameScope(scope, current()) || sessionFor(scope) !== session || activeWrites) return;
                     const updated = {...session, readOnly, permission, id:crypto.randomUUID()};
                     sessions.set(key(scope), updated);
-                    try { await persistSession(updated); }
+                    try { await persistSession(updated, !!onFolderSelected); }
                     catch {
                         updated.persistenceFailed = true;
                         status = 'Folder connected, but the browser could not save it for this conversation.';
@@ -1148,33 +1239,8 @@
                         status = 'The chat mode changed before the folder was connected.';
                         return;
                     }
-                    if (root?.kind !== 'directory') fail('file_operation_failed');
-                    let permission = await root.queryPermission({ mode: 'readwrite' });
-                    if (permission !== 'granted' && typeof root.requestPermission === 'function') {
-                        permission = await root.requestPermission({ mode: 'readwrite' });
-                    }
-                    if (permission !== 'granted') fail('permission_denied');
-                    if (!dialog.open || viewing !== scope || !sameScope(scope, current()) || !current().chat) return;
-                    const previous = sessionFor(scope);
-                    let sameFolder = false;
-                    if (previous?.root && typeof root.isSameEntry === 'function') {
-                        try { sameFolder = await root.isSameEntry(previous.root); }
-                        catch (error) {}
-                    }
-                    if (!dialog.open || viewing !== scope || !sameScope(scope, current()) || !current().chat) return;
-                    restoreEpochs.set(key(scope), restoreEpoch(key(scope)) + 1);
-                    const selected = sameFolder
-                        ? { ...previous, id: crypto.randomUUID(), scope, root, name: root.name, permission }
-                        : { id: crypto.randomUUID(), scope, root, name: root.name, permission,
-                            lastWrite: null, receipts: new Map() };
-                    sessions.set(key(scope), selected);
-                    try {
-                        await persistSession(selected);
-                        status = 'Folder connected.';
-                    } catch (error) {
-                        selected.persistenceFailed = true;
-                        status = 'Folder connected, but the browser could not save it for this conversation.';
-                    }
+                    await connectRoot(scope, root, false, () => dialog.open && viewing === scope &&
+                        sameScope(scope, current()) && current().chat && !activeWrites);
                 } else if (kind === 'restore' && session?.root) {
                     if (typeof session.root.requestPermission !== 'function') fail('permission_denied');
                     const permission = await session.root.requestPermission({ mode: session.readOnly ? 'read' : 'readwrite' });
@@ -1421,7 +1487,7 @@
                                 if (event.name === 'workspace.files.read') {
                                     const { handle } = await locate(session.root, args.path, checkRequest);
                                     const file = await fileSnapshot(handle, checkRequest);
-                                    return { ok: true, ...await readToolPage(file, args, checkRequest) };
+                                    return { ok: true, ...await readToolPage(file, args, checkRequest, event.read_bytes) };
                                 }
                                 if (!writing) fail('invalid_arguments');
                                 activeWrites++;
@@ -1496,7 +1562,39 @@
         }
 
         return {
-            attachment, bind, sync, forget, renderReceipt,
+            attachment, bind, sync, forget, renderReceipt, savedProject,
+            restoring: () => loadingSessions.has(key(current())),
+            canRestore: () => {
+                const session = sessionFor(current());
+                return session?.permission === 'prompt' && typeof session.root?.requestPermission === 'function';
+            },
+            async restoreAccess() {
+                const scope = current(), session = sessionFor(scope);
+                if (!session?.root || busy || activeWrites) return false;
+                const mode = session.readOnly ? 'read' : 'readwrite';
+                const permission = await session.root.requestPermission({mode});
+                if (!sameScope(scope, current()) || sessionFor(scope) !== session) return false;
+                session.permission = permission;
+                sync();
+                return permission === 'granted';
+            },
+            browseFolder: () => attachment() ? browse('') : open(),
+            selectedRoot: scope => attachment(scope) ? sessionFor(scope).root : null,
+            async connectProject(root, project, readOnly = false) {
+                const scope = current();
+                if (!onFolderSelected || !scope.chat || busy || activeWrites) return false;
+                const valid = () => current().chat && sameScope(scope, current()) && !activeWrites;
+                busy = true;
+                try {
+                    await restores.get(key(scope));
+                    return valid() && await connectRoot(scope, root, readOnly, valid, project);
+                } finally {
+                    busy = false;
+                    sync();
+                }
+            },
+            closeBrowser,
+            settings: open,
             hasSelection: (scope = current()) => !!sessionFor(scope),
             readOnly: (scope = current()) => !!sessionFor(scope)?.readOnly,
             ready: (scope = current()) => restores.get(key(scope)) || Promise.resolve(),

@@ -3,7 +3,7 @@ const $ = selector => document.querySelector(selector);
 const stage = window.stage;
 const t = text => stage.__lang === "cn" ? stage.translations[text] || text : text;
 document.documentElement.lang = stage.__lang === "cn" ? "zh-CN" : "en";
-for (const el of document.querySelectorAll("#new,h2,small,#status,h1,#hint,#ideas button,#attach,#folder,#think")) {
+for (const el of document.querySelectorAll("#new,h2,small,#appearance span,#status,h1,#hint,#ideas button,#attach,#folder,#think")) {
     el.textContent = t(el.textContent);
 }
 for (const attr of ["aria-label", "placeholder"]) {
@@ -19,6 +19,7 @@ const messages = $("article");
 const errors = {
     goal_requires_tools:t("Goal mode requires a model connection with tools enabled."),
     file_workspace_unavailable:t("The local folder is no longer connected."),
+    project_disconnected:t("Reconnect the project folder before sending a message."),
     file_workspace_timeout:t("The local file operation timed out."),
     unsupported_task: t("Choose a supported image or video task."),
     choose_image: t("Choose the images to use, in order."),
@@ -45,6 +46,7 @@ const errors = {
     harness_context_limit:t("The current request and tools exceed the model context. Shorten the input or increase context."),
     roleplay_context_budget:t("Story materials do not fit. Shorten the input or increase context in the launcher."),
     tool_limit: t("Tool limit reached. Please narrow your question."),
+    file_read_stalled: t("The model repeated the same file request without progress. Try specifying a function or search term."),
     invalid_tool_calls: t("Could not interpret the tool request. Try again."),
     inference_failed: t("Inference failed. Check GPU memory, context and model settings.")
 };
@@ -63,8 +65,9 @@ const labels = {local_time:t("Check local time"), calculate:t("Calculate"), "vlm
 let active = null, connected = false, vision = false, remote = false, pending = [], reading = false, stopping = false;
 const streams = new Map();
 let chats = [], current = null;
-let workspace;
-const folderScope = () => ({owner:"agent:" + sessionStorage.getItem("agentFolderOwner"), conversation:current.id, chat:true});
+let workspace, folderOwner;
+const folderScope = (chat = current) => ({owner:folderOwner, conversation:chat.id, project:chat.project?.id,
+    chat:!chat.roleplay && !chat.ticket});
 function node(tag, text, css) {
     const el = document.createElement(tag);
     if (text) el.textContent = text;
@@ -76,7 +79,9 @@ async function request(path, body, keepalive = false) {
         method: body ? "POST" : "GET",
         headers: {Authorization: `Bearer ${key}`, "Content-Type": "application/json"},
         body: body && JSON.stringify(body), redirect:"error", keepalive,
-        signal: AbortSignal.timeout(path === "/chat" || path === "/task-resume" ? 1860000 : path === "/model-memory" ? 330000 : path === "/conversations" || path === "/skills" || path === "/jobs" || path.startsWith("/result/") ? 90000 : 10000)
+        signal: AbortSignal.timeout(path === "/chat" || path === "/task-resume" ? 1860000 : path === "/model-memory" ? 330000 :
+            path === "/resources" && body?.action === "choose" ? 125000 :
+            path === "/conversations" || path === "/skills" || path === "/jobs" || path.startsWith("/result/") ? 90000 : 10000)
     });
     if (!res.ok) throw new Error((await res.json()).error.code);
     return res;
@@ -110,6 +115,7 @@ memoryButton.onclick = async () => {
 };
 function update() {
     showMemory();
+    messages.classList.toggle("history-busy", !!active || reading || !!current?.background);
     $("#send").disabled = !connected || reading || stopping || (!active && !input.value.trim() && !pending.length);
     $("#send").textContent = active ? "■" : "↑";
     $("#send").classList.toggle("is-stop", !!active);
@@ -121,6 +127,7 @@ function update() {
     $("#rpQuick").disabled = $("#rpNew").disabled = !connected || reading || !current;
     skillDesk.sync();
     controls.sync();
+    projectList.sync();
     const stream = streams.get(current);
     $("#status").textContent = stopping ? t("Stopping") : stream?.commandCard?.classList.contains("task-question") ? t("Waiting for your reply") :
         stream?.commandCard ? t("Awaiting confirmation") :
@@ -219,6 +226,7 @@ function render(item) {
     const stream = streams.get(current);
     if (item.role === "assistant") transcript.mount(row, item, stream?.answer === item ? stream : null);
     else row.append(node("span", item.text));
+    if (stream?.answer !== item) messageActions.mount(current, item, row);
     if (item.metrics?.elapsed_ms != null && !item.incomplete) row.append(metricDetails(item.metrics));
     if (item.story_pending) row.append(node("div", t("Dialogue saved without a story update. The last confirmed notes still apply."), "trace"));
     if (item.incomplete && streams.get(current)?.answer !== item) row.append(node("div", t("Incomplete response"), "trace"));
@@ -231,7 +239,7 @@ function render(item) {
     return row;
 }
 function navigation() {
-    $("nav").replaceChildren();
+    const groups = projectList.begin();
     const privateList = $("#rpPrivate div");
     privateList.replaceChildren();
     for (const entry of chats) {
@@ -250,8 +258,10 @@ function navigation() {
         more.title = t("Chat options");
         more.onclick = () => archive.manage(entry, button.textContent);
         row.append(button, more);
-        (entry.ticket ? privateList : $("nav")).append(row);
+        if (entry.ticket) privateList.append(row);
+        else groups.add(entry, row, button.textContent);
     }
+    groups.render();
     $("#rpPrivate").hidden = !privateList.childElementCount;
 }
 function show(chat) {
@@ -263,7 +273,9 @@ function show(chat) {
     $("#combination").value = "";
     current = chat;
     archive.selected(chat);
+    explorer.select(chat);
     workspace?.sync();
+    projectList.selected(chat);
     projects.sync();
     const stream = streams.get(chat);
     active = stream?.id || null;
@@ -452,6 +464,12 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
         const owner = current, draft = input.value;
         await workspace.ready(folderScope());
         if (owner !== current || owner.deleted || active || reading || draft !== input.value) return;
+        if (projectList.connecting()) return;
+        if (current.project && !workspace.attachment()) {
+            $("#message").textContent = errors.project_disconnected;
+            $("#projectReconnect").focus();
+            return;
+        }
         if (workspace.hasSelection() && !workspace.attachment()) {
             $("#message").textContent = t("Restore or disconnect the selected folder before using this chat's workspace.");
             return;
@@ -736,6 +754,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
         }
         navigation();
         if (!chat.deleted && !stream.archived) await archive.save(chat);
+        if (current === chat) explorer.written();
         update();
         if (memoryState) void checkConnection();
     }
@@ -769,11 +788,15 @@ async function checkConnection() {
         setupEffort(data);
         if (!current) await archive.open();
         if (!workspace && data.tools) {
-            if (!sessionStorage.getItem("agentFolderOwner")) sessionStorage.setItem("agentFolderOwner", crypto.randomUUID());
+            folderOwner = "agent:" + (data.folder_owner || crypto.randomUUID());
             workspace = window.SimpAIVlmFileWorkspace.create($("#folder"), {
                 tr:t, current:folderScope, previewShell:"/preview.html", commandReview:true,
+                browserHost:$("#deskLocal"), onBrowser:explorer.local,
+                onFolderSelected:projectList.assign,
                 onAccess:(scope, folder) => {
                     if (scope.conversation !== current?.id) return;
+                    explorer.folder(folder);
+                    projectList.sync();
                     controls.sync();
                     projects.sync();
                     const running = streams.get(current);
@@ -782,6 +805,8 @@ async function checkConnection() {
                     }
                 }
             });
+            explorer.folder(workspace.attachment());
+            navigation();
             projects.sync();
         }
         const backend = {strata:"Strata", llamacpp:"llama.cpp"}[data.engine];

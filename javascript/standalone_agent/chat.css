@@ -9,14 +9,12 @@
   --error:#b42337;
   accent-color:var(--primary);
 }
-@media(prefers-color-scheme:dark){
-  :root{
+:root[data-theme=dark]{
     color-scheme:dark;
     --ink:#f3f4f8;--muted:#a4a8b4;--line:#494c56;
     --paper:#242529;--panel:#2b2c31;--rail:#1f2024;--input:#1f2024;
     --accent:#fdba74;--tint:#3b2e26;--user:#253961;--user-line:#365487;
     --error:#fda4af;
-  }
 }
 *{box-sizing:border-box}
 body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;height:100dvh}
@@ -27,6 +25,11 @@ button:hover:not(:disabled),button[aria-pressed=true]{background:var(--tint);col
 button:hover:not(:disabled){--action-fill:#fb923c}
 button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
 aside{width:242px;background:var(--rail);padding:22px 15px;display:flex;flex-direction:column;gap:14px;border-right:1px solid var(--line)}
+#appearance{flex:none;display:flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:11px;background:var(--input)}
+#appearance button{display:flex;align-items:center;justify-content:center;gap:4px;flex:1;padding:6px 3px;font-size:12px;color:var(--muted)}
+#appearance svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+#appearance button[aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600;box-shadow:inset 0 0 0 1px var(--primary)}
+@media(max-height:560px){body>aside>small{display:none}body>aside{padding-block:10px;overflow-y:auto}#chatList{min-height:60px}}
 .brand{display:flex;align-items:center;gap:5px;font-size:20px;letter-spacing:-.6px;font-weight:650;margin:0 6px 12px}
 .brand b{font-weight:400;color:var(--muted)}
 .brand svg{width:34px;fill:var(--primary)}

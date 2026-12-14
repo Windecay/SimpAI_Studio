@@ -1,5 +1,60 @@
 "use strict";
 
+// Browser handles do not carry a native path. Reuse only a path proved for this
+// attachment, never a folder name, a chat record or a model-provided string.
+const folderChoice = (() => {
+    const verified = new WeakMap();
+    function remembered(chat, folder) {
+        const row = verified.get(chat);
+        return folder && row?.folder === folder ? row.directory : "";
+    }
+    function remember(chat, folder, directory) {
+        if (folder && directory && current === chat && workspace?.attachment() === folder) {
+            verified.set(chat, {folder, directory});
+        }
+    }
+    function attach(button, field, issue, valid) {
+        button.textContent = t("Choose folder");
+        button.onclick = async () => {
+            const check = valid();
+            if (!check || field.disabled) return;
+            button.disabled = true;
+            issue.textContent = "";
+            try {
+                const {directory} = await (await request("/resources", {action:"choose"})).json();
+                if (!directory || check !== valid() || field.disabled) return;
+                field.value = directory;
+                field.dispatchEvent(new Event("input"));
+            } catch {
+                if (check === valid()) {
+                    if (field.hidden) {
+                        field.hidden = false;
+                        $("#accessDefault").hidden = true;
+                        $("#accessReset").hidden = false;
+                    }
+                    issue.textContent = t("Could not open the folder picker. You can paste the path instead.");
+                }
+            } finally { button.disabled = false; }
+        };
+    }
+    async function verify(chat, folder, directory, valid) {
+        const binding = workspace.bind(folderScope(), folder, valid);
+        if (!binding || binding.readOnly) throw new Error("file_workspace_unavailable");
+        const action = async body => (await request("/workspace", {...body,chat:chat.id,folder})).json();
+        let challenge;
+        try {
+            challenge = await action({action:"challenge"});
+            const {id, proof} = challenge;
+            await binding.confirmDirectory(id, proof, () => action({action:"verify",id,directory}));
+            if (valid()) remember(chat, folder, directory);
+        } catch (e) {
+            if (challenge) void action({action:"revoke",id:challenge.id}).catch(() => {});
+            throw e;
+        } finally { await binding.finish(); }
+    }
+    return {attach, remembered, remember, verify};
+})();
+
 // A one-turn grant is kept only in this tab until admission. Closing the page
 // never transfers the browser's directory handle or grants the next turn access.
 const projects = (() => {
@@ -7,6 +62,8 @@ const projects = (() => {
     const bar = $("#nativeBar"), path = $("#nativePath"), suite = $("#nativeSuite");
     const allow = $("#nativeAllow"), notice = $("#nativeNotice");
     let draft;
+    folderChoice.attach($("#nativePick"), path, notice, () => dialog.open && draft?.valid() && draft);
+    path.oninput = () => { allow.disabled = !path.value.trim(); };
     for (const el of [open, $("#nativeTitle"), suite.options[0], ...dialog.querySelectorAll("label span")]) {
         el.textContent = t(el.textContent);
     }
@@ -45,11 +102,13 @@ const projects = (() => {
         if (!binding || binding.readOnly || chat.roleplay) return;
         draft = {chat,folder,binding,valid};
         $("#nativeHelp").textContent = t("Allow Agent to read and edit supported text files in {folder} for the next message. Keep the Agent service running for up to 30 minutes. The selected model receives file excerpts. Return to this chat to answer questions or review commands. Stopping does not undo saved edits.").replace("{folder}", binding.folderName);
-        path.value = notice.textContent = suite.value = "";
+        notice.textContent = suite.value = "";
+        path.value = folderChoice.remembered(chat, folder);
+        path.placeholder = t("Select {folder} on this computer").replace("{folder}", binding.folderName);
         suite.onchange();
-        allow.disabled = false;
+        path.oninput();
         dialog.showModal();
-        path.focus();
+        (path.value ? allow : $("#nativePick")).focus();
     };
     dialog.addEventListener("close", () => {
         if (!dialog.open) { void draft?.binding.finish(); draft = null; path.value = ""; }
@@ -69,13 +128,14 @@ const projects = (() => {
                 void action({action:"revoke",chat:chat.id,folder,id}).catch(() => {});
                 return;
             }
+            folderChoice.remember(chat, folder, directory);
             armed.set(chat, {id,folder,name:grant.name,suite:selected,timer:setTimeout(() => disarm(chat),600000)});
             dialog.close();
             sync();
             input.focus();
         } catch (error) {
             if (item === draft) notice.textContent = t(error.message === "invalid_request"
-                ? "The selected test program is unavailable." : "Folder verification failed. Enter the full path of the selected folder.");
+                ? "The selected test program is unavailable." : "Choose the same folder you connected to this chat.");
         } finally {
             allow.disabled = path.disabled = suite.disabled = false;
         }

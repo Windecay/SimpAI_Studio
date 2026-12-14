@@ -20,10 +20,16 @@ STATIC = {
     "/markdown-it.js": (WEB.parent / "vendor/markdown-it/markdown-it-15.0.2.min.js", "text/javascript"),
     "/chat_rich_text.js": (WEB.parent / "chat_rich_text.js", "text/javascript"),
     "/transcript.js": (WEB / "transcript.js", "text/javascript"),
+    "/message_actions.js": (WEB / "message_actions.js", "text/javascript"),
+    "/theme.js": (WEB / "theme.js", "text/javascript"),
     "/commands.js": (WEB / "commands.js", "text/javascript"),
     "/controls.js": (WEB / "controls.js", "text/javascript"),
     "/controls.css": (WEB / "controls.css", "text/css"),
     "/resources.js": (WEB / "resources.js", "text/javascript"),
+    "/explorer.js": (WEB / "explorer.js", "text/javascript"),
+    "/explorer.css": (WEB / "explorer.css", "text/css"),
+    "/projects.js": (WEB / "projects.js", "text/javascript"),
+    "/projects.css": (WEB / "projects.css", "text/css"),
     "/workspace.js": (WEB / "workspace.js", "text/javascript"),
     "/line_changes.js": (WEB / "line_changes.js", "text/javascript"),
     "/chat.js": (WEB / "chat.js", "text/javascript"),
@@ -132,6 +138,7 @@ class Handler(BaseHTTPRequestHandler):
             background = getattr(self.server, "background", None)
             self.reply({"agent_version": "1.0.0", "model": agent.model, "state": agent.state, "vision": agent.vision, "context": agent.ctx,
                         "engine": agent.engine, "background": background.active() if background else {},
+                        "folder_owner": self.server.conversations.folder_owner,
                         "reasoning_efforts": agent.reasoning_efforts,
                         "remote": agent.remote, "independent": agent.independent, "tools": not agent.remote or agent.client.tools,
                         "studio": bool(getattr(self.server, "jobs", None) and self.server.jobs.studio)})
@@ -222,7 +229,14 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/resources":
                 from modules import standalone_resources
                 try:
-                    return self.reply(standalone_resources.action(body, self.server.conversations))
+                    result = standalone_resources.action(body, self.server.conversations)
+                    if body.get("action") == "preview":
+                        data, mime = result
+                        self.headers_for(200, mime)
+                        with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                            self.wfile.write(data)
+                        return
+                    return self.reply(result)
                 except ProjectError as exc:
                     return self.error(str(exc), 409)
                 except (OSError, sqlite3.Error, RevisionConflict, ConnectionError):
@@ -489,17 +503,40 @@ def monitor_resources(agent, stopped, cpu):
         stopped.wait(.5)
 
 
-def chat_server(port):
+class ChatServer(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets two live processes take the same listener.
+    allow_reuse_address = sys.platform != "win32"
+    allow_reuse_port = False
+
+
+def chat_server(port, archive=None):
     # Some Windows hosts allocate low ephemeral ports (e.g. 4045, 6668)
     # on which the browser refuses to open an otherwise healthy chat.
     if port:
-        return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        return ChatServer(("127.0.0.1", port), Handler)
+    # IndexedDB (including authorized directory handles) belongs to one browser
+    # origin. A temporary conflict must not replace the normal port on disk.
+    preferred = archive.browser_port if archive else None
+    if type(preferred) is int and 49152 <= preferred <= 65535:
+        try:
+            return ChatServer(("127.0.0.1", preferred), Handler)
+        except OSError as exc:
+            if exc.errno not in (errno.EADDRINUSE, errno.EACCES, 10048, 10013):
+                raise
     for attempt in range(12):
         try:
-            return ThreadingHTTPServer(("127.0.0.1", 49152 + secrets.randbelow(16384)), Handler)
+            server = ChatServer(("127.0.0.1", 49152 + secrets.randbelow(16384)), Handler)
         except OSError as exc:
             if attempt == 11 or exc.errno not in (errno.EADDRINUSE, errno.EACCES, 10048, 10013):
                 raise
+            continue
+        if archive and not preferred:
+            try:
+                archive.remember_browser_port(server.server_port)
+            except Exception:
+                server.server_close()
+                raise
+        return server
 
 
 def serve(options):
@@ -514,10 +551,11 @@ def serve(options):
     strata_shared.configure(options.pop("channel", "") if shared else "")
     agent = load_agent(options, notify)
     stopped = threading.Event()
-    with chat_server(int(options.get("port", 0))) as server:
+    directory = strata_shared.agent_home() / "data"
+    archive = Conversations(directory)
+    with chat_server(int(options.get("port", 0)), archive) as server:
         server.agent = agent
-        directory = strata_shared.agent_home() / "data"
-        server.conversations = Conversations(directory)
+        server.conversations = archive
         server.lang = "en" if options.get("language") == "en" else "cn"
         server.background = Background(agent, server.conversations, server.lang)
         server.jobs = Jobs(agent, options, server.lang)

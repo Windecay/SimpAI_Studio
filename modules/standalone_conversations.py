@@ -2,6 +2,7 @@
 from contextlib import closing
 import json
 import re
+import secrets
 import sqlite3
 import time
 
@@ -93,6 +94,12 @@ def _activity(rows):
                 entry["path"] = text(row["path"], 512)
             if row["state"] == "failed" and "error" in row:
                 entry["error"] = text(row["error"], 512)
+            if name == "workspace.files.read" and row["state"] == "done" and "byteRange" in row:
+                span = row["byteRange"]
+                if (not isinstance(span, list) or len(span) != 3 or not all(type(n) is int for n in span)
+                        or not 0 <= span[0] <= span[1] <= span[2] < 2**53):
+                    raise ValueError("activity")
+                entry["byteRange"] = span
             if name == "workspace.files.write" and row["state"] == "done":
                 if row.get("operation") in ("created", "updated"):
                     entry["operation"] = row["operation"]
@@ -112,7 +119,7 @@ def _turn(row, *, story=False, variant=False):
     for key, limit in (("turnId", 100), ("reasoning", 1_000_000)):
         if key in row:
             result[key] = text(row[key], limit)
-    for key in ("failed", "incomplete", "story_pending"):
+    for key in ("failed", "incomplete", "story_pending", "edited"):
         if row.get(key) is True:
             result[key] = True
     for key in ("names", "tools"):
@@ -159,6 +166,17 @@ def _conversation(body, default):
     if "reasoning_effort" in body:
         record["reasoning_effort"] = chat_effort(body, remote=False)
     if "roleplay" not in body:
+        if "project" in body:
+            # The sidebar stores a grouping label only. No path, handle or execution grant.
+            group = body["project"]
+            if not isinstance(group, dict) or set(group) != {"id", "name"}:
+                raise ValueError("project")
+            identifier = text(group["id"], 36)
+            name = text(group["name"], 255).strip()
+            if (not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", identifier)
+                    or not name or name in (".", "..") or re.search(r"[/\\:\x00-\x1f]", name)):
+                raise ValueError("project")
+            record["project"] = {"id": identifier, "name": name}
         if "goal" in body:
             goal = body["goal"]
             if not isinstance(goal, dict) or not goal.get("turn"):
@@ -218,6 +236,20 @@ class Conversations:
             db.execute("""CREATE TABLE IF NOT EXISTS chat_tasks (
                 chat TEXT, request TEXT, result BLOB, PRIMARY KEY(chat, request))""")
             db.execute("CREATE TABLE IF NOT EXISTS workspace_names (chat TEXT PRIMARY KEY, name TEXT UNIQUE)")
+            db.execute("CREATE TABLE IF NOT EXISTS chat_projects (chat TEXT PRIMARY KEY, metadata BLOB NOT NULL)")
+            # Browser directory handles are scoped to an origin and this archive.
+            # Neither a native path nor a command grant is stored here.
+            db.execute("""CREATE TABLE IF NOT EXISTS browser_workspace (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), namespace TEXT NOT NULL, port INTEGER)""")
+            with db:
+                db.execute("INSERT OR IGNORE INTO browser_workspace VALUES (1,?,NULL)", (secrets.token_hex(16),))
+            self.folder_owner, self.browser_port = db.execute(
+                "SELECT namespace, port FROM browser_workspace WHERE singleton=1").fetchone()
+
+    def remember_browser_port(self, port):
+        with closing(sqlite3.connect(self.path, timeout=4)) as db, db:
+            db.execute("UPDATE browser_workspace SET port=? WHERE singleton=1 AND port IS NULL", (port,))
+            self.browser_port = db.execute("SELECT port FROM browser_workspace WHERE singleton=1").fetchone()[0]
 
     def workspace_name(self, chat, *, create):
         from modules.standalone_resources import workspace_name
@@ -243,7 +275,7 @@ class Conversations:
                 and turns[-2].get("role") == "user" and turns[-1].get("role") == "assistant"
                 and turns[-1].get("incomplete") is True)
 
-    def reserve_task(self, chat, request, prompt, revision):
+    def reserve_task(self, chat, request, prompt, revision, *, use_chat_space=False):
         """A committed placeholder and a unique request are required before starting work."""
         with closing(sqlite3.connect(self.path, timeout=4)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -251,6 +283,9 @@ class Conversations:
             record = _open(row[0]) if row else {}
             if not self._pending(record, request) or record["turns"][-2]["text"] != prompt:
                 raise RevisionConflict()
+            if record.get("project") and use_chat_space:
+                from modules.standalone_workspace import ProjectError
+                raise ProjectError("project_disconnected")
             if not db.execute("INSERT OR IGNORE INTO chat_tasks VALUES (?,?,NULL)", (chat, request)).rowcount:
                 raise RevisionConflict()
             return record["name"][:40]
@@ -271,7 +306,7 @@ class Conversations:
         if len(turns) < 2 or "roleplay" in record:
             return
         request = turns[-2].get("turnId")
-        if not request or not self._pending(record, request):
+        if not request or not self._pending(record, request) or turns[-1].get("edited"):
             return
         row = db.execute("SELECT result FROM chat_tasks WHERE chat=? AND request=?", (key, request)).fetchone()
         if not row or not row[0]:
@@ -309,8 +344,11 @@ class Conversations:
                 rows = db.execute("SELECT id, name FROM characters ORDER BY rowid DESC")
                 return {"characters": [{"id": key, "name": name} for key, name in _readable(rows)]}
             if op == "list":
-                rows = db.execute("SELECT id, revision, title FROM chats ORDER BY saved DESC, rowid DESC")
-                return {"chats": [dict(id=key, revision=rev, title=title) for key, rev, title in _readable(rows)],
+                rows = db.execute("""SELECT c.id, c.revision, p.metadata, c.title FROM chats c
+                                     LEFT JOIN chat_projects p ON p.chat=c.id ORDER BY c.saved DESC, c.rowid DESC""")
+                return {"chats": [dict(id=key, revision=rev, title=title,
+                                      **({"project": _open(project)} if project else {}))
+                                  for key, rev, project, title in _readable(rows)],
                         "default": default, "max_chars": MAX_TEMPLATE_CHARS}
             if op == "templates":
                 builtins = list_vlm_system_prompt_templates({"lang": lang}, root=DEFAULT_TEMPLATE_CSV)
@@ -386,6 +424,7 @@ class Conversations:
                 db.execute("DELETE FROM story_states WHERE chat=?", (key,))
                 db.execute("DELETE FROM chat_tasks WHERE chat=?", (key,))
                 db.execute("DELETE FROM workspace_names WHERE chat=?", (key,))
+                db.execute("DELETE FROM chat_projects WHERE chat=?", (key,))
                 return {"ok": True}
             if op != "save":
                 raise ValueError("action")
@@ -420,4 +459,9 @@ class Conversations:
                 if len(turns) >= 2 and turns[-2].get("turnId"):
                     db.execute("UPDATE chat_tasks SET result=? WHERE chat=? AND request<>? AND length(result)>0",
                                (b"", key, turns[-2]["turnId"]))
+            if changed:
+                if "project" in record:
+                    db.execute("INSERT OR REPLACE INTO chat_projects VALUES (?,?)", (key, _seal(record["project"])))
+                elif rev:
+                    db.execute("DELETE FROM chat_projects WHERE chat=?", (key,))
             return {"revision": rev + 1}

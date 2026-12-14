@@ -13,6 +13,7 @@ const archive = (() => {
         thinking:!!chat.thinking, system_prompt:chat.system_prompt, turns:plainTurns(chat),
         ...(chat.reasoning_effort ? {reasoning_effort:chat.reasoning_effort} : {}),
         ...skillDesk.options(chat),
+        ...(!chat.roleplay && !chat.ticket && chat.project ? {project:chat.project} : {}),
         ...(!chat.roleplay && chat.goal ? {goal:chat.goal} : {}),
         ...(!chat.roleplay && ["read","auto"].includes(chat.permission) ? {permission:chat.permission} : {}),
         ...(!chat.roleplay && chat.memory ? {memory:chat.memory} : {}),
@@ -79,7 +80,7 @@ const archive = (() => {
             if (serial !== selection || !chats.includes(chat) || reading) return;
             // Job updates may arrive while loading; never replace the live task cards.
             data.turns.push(...chat.turns.filter(row => row.job || row.jobInput));
-            Object.assign(chat, {background:null, goal:null, permission:"ask"}, data, {unloaded:false, title:""});
+            Object.assign(chat, {background:null, goal:null, permission:"ask", project:null}, data, {unloaded:false, title:""});
             const last = data.turns.filter(row => !row.job && !row.jobInput).at(-1);
             if (last?.incomplete && !chat.background) {
                 for (const entry of last.activity || []) {
@@ -323,9 +324,10 @@ const archive = (() => {
     const menu = $("#chatMenu"), name = $("#chatName"), issue = $("#chatFeedback");
     let target, title, committing = false;
     const available = chat => chat && chats.includes(chat) && !chat.deleted && !streams.has(chat) && !chat.background;
-    const disable = value => { name.disabled = $("#deleteChat").disabled = $("#renameChat").disabled = value; };
+    const disable = value => { name.disabled = $("#leaveProject").disabled = $("#deleteChat").disabled = $("#renameChat").disabled = value; };
     function manage(chat, label) {
         target = chat;
+        $("#leaveProject").hidden = !chat.project;
         $("#chatFiles").hidden = !!chat.ticket || !!chat.roleplay;
         $("#chatFiles").onclick = async () => {
             menu.close();
@@ -347,7 +349,7 @@ const archive = (() => {
     menu.oncancel = e => { if (committing) e.preventDefault(); };
     $("#chatClose").onclick = () => { if (!committing) menu.close(); };
     name.onkeydown = e => { if (e.key === "Enter" && !e.isComposing) $("#renameChat").click(); };
-    async function modify(remove) {
+    async function modify(remove, detach = false) {
         const chat = target, updated = name.value.trim();
         if (committing || !available(chat)) return;
         if (remove && chat.turns.some(row => row.job)) {
@@ -368,7 +370,12 @@ const archive = (() => {
                     data.turns.push(...chat.turns.filter(row => row.job || row.jobInput));
                     Object.assign(chat, data, {unloaded:false, title:""});
                 }
-                chat.name = updated;
+                if (detach) {
+                    delete chat.project;
+                    workspace?.forget(chat.id);
+                    projects.disarm(chat);
+                    projectList.sync();
+                } else chat.name = updated;
                 await save(chat);
                 if (chat.error) throw new Error(chat.error);
                 menu.close();
@@ -377,6 +384,8 @@ const archive = (() => {
             clearTimeout(chat.timer);
             if (chat.revision) await call({action:"delete", ...auth, revision:chat.revision});
             chat.deleted = true;
+            workspace?.forget(chat.id);
+            projects.disarm(chat);
             sessionStorage.removeItem(attachmentKey(chat));
             chats = chats.filter(row => row !== chat);
             menu.close();
@@ -395,6 +404,7 @@ const archive = (() => {
         }
     }
     $("#deleteChat").onclick = () => modify(true);
+    $("#leaveProject").onclick = () => modify(false, true);
     $("#renameChat").onclick = () => modify(false);
     return {open, choose, selected, attachments, save, edit, status, call, flush, manage,
         get defaultPrompt() { return defaultPrompt; }};

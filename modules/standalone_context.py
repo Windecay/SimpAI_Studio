@@ -39,6 +39,30 @@ def _fit(value, budget):
     return value[:lo] + "…"
 
 
+def _fit_read(data, cap):
+    """A shortened page must continue at the first byte the model did not see."""
+    page = data["data"]
+    start = page["offset"]
+    if start == 0 and type(page.get("size_bytes")) is int:
+        end = page.get("next_offset") or page["size_bytes"]
+        if end - len(page["text"].encode("utf-8")) == 3:
+            start = 3  # UTF-8 BOM
+    def prefix(length):
+        text = page["text"][:length]
+        return _json({"ok": True, "data": {**page, "text": text, "next_offset": start + len(text.encode("utf-8"))}})
+
+    lo, hi = 0, len(page["text"])
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if tokens(prefix(mid)) <= cap:
+            lo = mid
+        else:
+            hi = mid - 1
+    if not lo:
+        raise HarnessStopped("harness_context_limit")
+    return prefix(lo)
+
+
 def memory(value):
     if not isinstance(value, dict) or type(value.get("through")) is not int or not 0 < value["through"] <= 50000:
         raise ValueError("memory")
@@ -170,7 +194,11 @@ def window(messages, base_count, ctx, tools, options):
                 if tokens(text) > cap:
                     data = json.loads(text)
                     keep = {k: data[k] for k in ("ok", "code", "exit_code") if k in data}
-                    if row.get("name") in ("run_command", "run_workspace_tests") and isinstance(data.get("output"), str):
+                    if (row.get("name") == "workspace.files.read" and data.get("ok")
+                            and isinstance(data.get("data"), dict) and isinstance(data["data"].get("text"), str)
+                            and type(data["data"].get("offset")) is int):
+                        text = _fit_read(data, cap)
+                    elif row.get("name") in ("run_command", "run_workspace_tests") and isinstance(data.get("output"), str):
                         from modules.standalone_commands import model_result
                         text = _json(model_result(data, cap))
                     else:

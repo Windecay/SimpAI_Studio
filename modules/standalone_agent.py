@@ -59,6 +59,12 @@ def _tool_receipt(output, args):
     elif name.startswith("workspace.files."):
         data = output["result"].get("data") or {}
         receipt.update({k: data[k] for k in ("operation", "lines", "added", "removed") if k in data})
+        if name == "workspace.files.read":
+            start, end, size = data.get("offset"), data.get("next_offset"), data.get("size_bytes")
+            if end is None:
+                end = size
+            if all(type(n) is int for n in (start, end, size)) and 0 <= start <= end <= size < 2**53:
+                receipt["byteRange"] = [start, end, size]
     return {"tool_result": receipt}
 
 
@@ -220,16 +226,19 @@ class Agent:
             return True
 
     def file_registry(self, body, emit, task, registry=None):
+        read_bytes = min(native.PAGE_BYTES, max(1024, self.ctx // 2))
         if task and (task.project or task.space):
             def local(name, args, context):
                 emit({"native_file": {"path": args.get("path") or args.get("directory", "")}})
-                return (task.project or task.space).dispatch(name, args, context)
+                return (task.project or task.space).dispatch(name, args, dict(context, read_bytes=read_bytes))
             return workspace.create_registry(local, registry, read_only=body.get("workspace_read_only") is True)
 
         def relay(name, args, context):
             seconds = min(workspace.TOOL_WAIT_SECONDS, context["tool_timeout_seconds"])
             event = dict(call_id=secrets.token_hex(16), stream_token=secrets.token_urlsafe(24),
                          conversation_id=body["chat"], request_id=body["request_id"])
+            if name == "workspace.files.read":
+                event["read_bytes"] = read_bytes
             call = dict(event, deadline=time.monotonic() + seconds)
             with self._queue:
                 if not task or self._tasks.get(task.request_id) is not task or task.cancel.is_set() or task.file_call:
@@ -612,6 +621,14 @@ class Agent:
                 )
         tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                   "parameters": t["input_schema"]}} for t in registry.public_tools() if t["name"] != "vlm.tool_schema"]
+        for tool in tools:
+            spec = tool["function"]
+            if spec["name"] == "workspace.files.read":
+                spec["description"] += (
+                    " For large files, search for a literal first, then read at the match's UTF-8 byte offset. "
+                    "Set offset to next_offset for another page; null means EOF. Never repeat an unchanged page "
+                    "or guess offsets. A focused edit only needs the relevant excerpt and revision."
+                )
         if working and task.space:
             for tool in tools:
                 spec = tool["function"]
@@ -680,6 +697,7 @@ class Agent:
         base_count = len(messages)
         count = 0
         completed = {}
+        progress = native.FileProgress()
         # An explicit literal lookup can be fulfilled before decoding, even when
         # the model would otherwise answer a follow-up from stale conversation text.
         prompt = history[-1].get("content")
@@ -702,17 +720,29 @@ class Agent:
         for round_number in range(1, limits.max_rounds + 1):
             calls = ChatToolCalls()
             text, reasoning, finish = "", "", None
-            options = {"stream": True, "tools": tools, "stream_options": {"include_usage": True},
+            offered = [tool for tool in tools if tool["function"]["name"] not in progress.paused]
+            options = {"stream": True, "tools": offered, "stream_options": {"include_usage": True},
                        **self.sampling, "max_tokens": min(self.sampling["max_tokens"], self.ctx - 512)}
             options.update(self.thinking_options(effort))
             if cancelled.is_set() or time.monotonic() >= deadline:
                 raise HarnessStopped("cancelled")
             model_input = messages
+            hint = ""
+            if progress.stalled:
+                hint = ("File calls returned no new information. Use only the offered tools. "
+                        "Use the evidence already gathered or explain what is missing. Never claim an unconfirmed edit. ")
+                if not progress.paused:
+                    hint += "Do not repeat an unchanged request. Use the exact next_offset or a targeted search."
+            if progress.seen and (round_number >= limits.max_rounds - 2 or count >= limits.max_tool_calls - 3):
+                hint += (" Tool budget almost exhausted. Stop scanning. Finish the requested work using verified "
+                         "results if possible, then report what was actually done and what remains.")
+            if hint:
+                model_input = [{**model_input[0], "content": instruction + "\n" + hint}, *model_input[1:]]
             if working:
                 note = cards + (work.note() if work else "")
                 if note:
-                    model_input = [messages[0], {"role": "user", "content": note}, *messages[1:]]
-                model_input = standalone_context.window(model_input, base_count + bool(note), self.ctx, tools, options)
+                    model_input = [model_input[0], {"role": "user", "content": note}, *model_input[1:]]
+                model_input = standalone_context.window(model_input, base_count + bool(note), self.ctx, offered, options)
             events = (self._chat_events(task, deadline, model_input, options, meter=task.meter)
                       if task else self.client.chat(model_input, **options))
             try:
@@ -760,6 +790,8 @@ class Agent:
             if count > limits.max_tool_calls:
                 raise HarnessStopped("tool_limit")
             normalized = [_normalize_tool_call(raw) for raw in batch]
+            if any(c["name"] in progress.paused for c in normalized):
+                raise HarnessStopped("file_read_stalled")
             if any(not c.get("id") or c["name"] not in available for c in normalized):
                 raise HarnessStopped("invalid_tool_calls")
             planned, conflict = plan_tool_batch(normalized, completed, round_number)
@@ -768,6 +800,7 @@ class Agent:
                 raise HarnessStopped("invalid_tool_calls")
             messages.append({"role": "assistant", "content": text, "tool_calls": batch,
                              **({"reasoning_content": reasoning} if reasoning else {})})
+            repeated = []
             for call, call_id, signature in planned:
                 if cancelled.is_set() or time.monotonic() >= deadline:
                     raise HarnessStopped("cancelled")
@@ -793,6 +826,8 @@ class Agent:
                     if activity:
                         yield _tool_receipt(output, call["arguments"])
                 result = completed[call_id][1]["result"]
+                if progress.observe(call, result):
+                    repeated.append(call["name"])
                 if call["name"] == "draft_cast" and result.get("ok"):
                     if not text.strip():
                         yield {"text": " · ".join(card["name"] for card in result["data"]["characters"])}
@@ -807,9 +842,17 @@ class Agent:
                     yield {"proposal": result["data"]["id"], "done": True, "finish": "stop",
                            **({"goal_state": "review"} if goal else {})}
                     return
-                bounded = commands.model_result if call["name"] in (commands.NAME, "run_workspace_tests") else _bounded_result
+                if call["name"] == "workspace.files.read" and result.get("ok"):
+                    # Both readers bound pages before returning them. Generic truncation would
+                    # discard the revision and continuation offset along with part of the text.
+                    visible = result
+                elif call["name"] in (commands.NAME, "run_workspace_tests"):
+                    visible = commands.model_result(result, limits.result_chars)
+                else:
+                    visible = _bounded_result(result, limits.result_chars)
                 messages.append({"role": "tool", "tool_call_id": call_id, "name": call["name"],
-                                 "content": json.dumps(bounded(result, limits.result_chars), ensure_ascii=False)})
+                                 "content": json.dumps(visible, ensure_ascii=False)})
+            progress.finish_batch(repeated, len(planned))
         raise HarnessStopped("tool_limit")
 
 
