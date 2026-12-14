@@ -472,11 +472,14 @@ class QwenImage21Transformer2DModel(nn.Module):
 
         transformer_options["total_blocks"] = len(self.transformer_blocks)
         transformer_options["block_type"] = "single"
-        prefetch_queue = comfy.model_prefetch.make_prefetch_queue(list(self.transformer_blocks), x.device, transformer_options)
+        # Offloaded weights and K/V share a stream's cast buffer. Reserve them together
+        # so the queue waits for both reads before reuse and pins both on graph replay.
+        units = list(zip(self.transformer_blocks, *cache.slots, strict=True)) if isinstance(cache, PrefixCache) else list(self.transformer_blocks)
+        prefetch_queue = comfy.model_prefetch.make_prefetch_queue(units, x.device, transformer_options)
         enable_graph = self.diffusion_graphs and (cache is None or isinstance(cache, PrefixCache) and cached) and not blocks_replace and not patches and "optimized_attention_override" not in transformer_options
         for i, block in enumerate(self.transformer_blocks):
             transformer_options["block_index"] = i
-            def core():
+            def run_block():
                 nonlocal hidden_states, prefix_states
                 if cache is not None:
                     if not cached:
@@ -499,9 +502,11 @@ class QwenImage21Transformer2DModel(nn.Module):
                 for p in patches.get("single_block", []):
                     hidden_states = p({"img": hidden_states, "x": x, "block_index": i, "transformer_options": transformer_options})["img"]
 
-            # Cache pages must stay pinned even when the block's graph skips its Python body.
-            with cache.layer(i, x.device, write=not cached) if isinstance(cache, PrefixCache) else contextlib.nullcontext():
-                comfy.model_prefetch.prefetch_queue_pop(prefetch_queue, x.device, block, dtype, core=core, enable_graph=enable_graph, malloc_scope="block")
+            def core():
+                with cache.layer(i, x.device, write=not cached) if isinstance(cache, PrefixCache) else contextlib.nullcontext():
+                    run_block()
+
+            comfy.model_prefetch.prefetch_queue_pop(prefetch_queue, x.device, block, dtype, core=core, enable_graph=enable_graph, malloc_scope="block")
 
         comfy.model_prefetch.prefetch_queue_pop(prefetch_queue, x.device, None, malloc_scope="block")
         if isinstance(cache, PrefixCache) and not cached:
