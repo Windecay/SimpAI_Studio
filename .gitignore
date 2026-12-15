@@ -19,6 +19,9 @@ __pycache__
 !/vendor/danbooru-tags/tags_lookup.bin
 !/vendor/danbooru-tags/tags_lookup_values.bin
 !/vendor/danbooru-tags/tags_lookup_records.bin
+# Bundled Strata control vectors, not user model weights.
+!/vendor/strata/control-vectors/Qwen4-35B-A3B-refusal-vector.gguf
+!/vendor/strata/control-vectors/Qwen3.8-Flash-Next-experimental-speed-projection.gguf
 /vendor/danbooru-tags/tags_cache.*
 /vendor/danbooru-tags/tags_index.*
 /vendor/danbooru-tags/anima-1.0.csv

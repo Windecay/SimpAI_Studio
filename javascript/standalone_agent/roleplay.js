@@ -340,7 +340,8 @@ const roleplay = (() => {
                 .map(({role,text}) => ({role,text,known:[s.persona.id,s.character.id],
                     ...(role === "assistant" ? {speaker:s.character.id,speakerName:s.character.name} : {})}));
         }
-        await openStory({...story, id, name:`RP · ${card.name}`.slice(0, 80), system_prompt:continued ? current.system_prompt : archive.defaultPrompt});
+        await openStory({...story, id, name:`RP · ${card.name}`.slice(0, 80), system_prompt:continued ? current.system_prompt : archive.defaultPrompt,
+            control_vector:continued ? current.control_vector : defaultVector});
     });
     function brief() {
         return Object.entries(fields).filter(([, selector]) => $(selector).value.trim())

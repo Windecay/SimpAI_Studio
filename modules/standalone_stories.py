@@ -106,6 +106,8 @@ class StudioStories:
         story = start({**body, "character": card}, key, self.lang)
         record = dict(action="save", id=key, revision=0, write_id=key, name=("RP · " + card["name"])[:80],
                       system_prompt=self.jobs.agent.instruction, **story)
+        if getattr(self.jobs.agent, "vector_default", False) is True:
+            record["control_vector"] = self.jobs.agent.control_vector
         with self.jobs.lock:
             self._current(studio)
             self.storage.action(record, "", self.lang)

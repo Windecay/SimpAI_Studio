@@ -25101,6 +25101,10 @@ html.simpai-gallery-browser-overlay-active #preview_generating .simpleai-welcome
   color: color-mix(in srgb, var(--describe-chat-muted) 86%, transparent);
 }
 
+.describe-vlm-chat-runtime-mtp[hidden] {
+  display: none !important;
+}
+
 .describe-vlm-chat-runtime-mtp {
   display: inline-flex !important;
   align-items: center;

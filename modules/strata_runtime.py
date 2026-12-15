@@ -174,10 +174,12 @@ def release_gpu(request_id=None):
 
 
 @contextmanager
-def session(config, roots, *, n_ctx, mtp=None, keep=True, cancelled=None):
+def session(config, roots, *, n_ctx, mtp=None, keep=True, cancelled=None, control_vector=None):
     """Caller holds exclusive_gpu_task. No service credentials enter browser parameters."""
     global _client, _identity, _active_model
     from enhanced.llamacpp_vlm import llamacpp_vlm
+    from modules import strata_vectors
+    from modules.standalone_inference import create_client
     from tools.strata_install import runtime_access
 
     def check():
@@ -194,20 +196,24 @@ def session(config, roots, *, n_ctx, mtp=None, keep=True, cancelled=None):
         ple = _resolve(roots, config.get("ple_file"))
         draft = _resolve(roots, config.get("mtp_file")) if mtp and config.get("strata_family") == "Qwen4" else None
         policy = "auto" if mtp is None else "mtp" if mtp else "off"
+        vector = strata_vectors.available(model, control_vector)
+        enabled = bool(control_vector)
+        spec = dict(model_path=model, projector=projector, shard2=ple, mtp=draft,
+                    drafting=policy, context_size=n_ctx)
+        if vector:
+            spec["vector"] = vector
         files = tuple((p, os.stat(p).st_mtime_ns, os.stat(p).st_size)
                       for p in (model, projector, ple, draft, *(_resolve(roots, name)
                                 for name in config.get("strata_shards", ()))) if p)
-        identity = files, n_ctx, policy
+        identity = files, n_ctx, policy, vector
         if strata_shared.enabled():
             llamacpp_vlm.free_model()
-            shared = strata_shared.SharedClient(dict(
-                model_path=model, projector=projector, shard2=ple, mtp=draft,
-                drafting=policy, context_size=n_ctx))
+            shared = strata_shared.SharedClient(spec)
             status = shared.load()
             try:
                 check()
                 _active_model = (PREFIX + config["model_file"], shared)
-                yield shared, status
+                yield strata_vectors.RequestClient(shared, enabled) if vector else shared, status
             finally:
                 if not keep:
                     shared.close()
@@ -218,9 +224,7 @@ def session(config, roots, *, n_ctx, mtp=None, keep=True, cancelled=None):
             llamacpp_vlm.free_model()
             _usage.enter_context(runtime_access())
             try:
-                from simpai_strata import Strata
-                _client = Strata(model, projector=projector, shard2=ple, mtp=draft, drafting=policy,
-                                 context_size=n_ctx, gpu_sleep=True, vision_gpu=False)
+                _client = create_client(spec)
             except BaseException:
                 _usage.close()
                 raise
@@ -231,7 +235,7 @@ def session(config, roots, *, n_ctx, mtp=None, keep=True, cancelled=None):
             if not status.get("loaded"):
                 raise RuntimeError("Strata did not load the selected model.")
             _active_model = (PREFIX + config["model_file"], _client)
-            yield _client, status
+            yield strata_vectors.RequestClient(_client, enabled) if vector else _client, status
         except BaseException:
             close()
             raise

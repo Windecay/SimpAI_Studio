@@ -2413,6 +2413,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                                 n_ctx: currentVlmNctx(version), context_window: vlmContextWindowForVersion(version),
                                 vram_policy: state.vramPolicy, kv_cache_type: state.kvCacheType,
                                 unload_after_chat: !!runtime.unloadAfterChat, load_mtp: !!state.mtpEnabled,
+                                ...controlVectorPayload(version, runtime),
                                 __lang: state.__lang, lang: state.__lang,
                                 memory_repair_task: { id, kind: 'memory', ...page },
                                 memory_repair_witness_ids: history.witnesses, memory_repair_speaker_id: history.speaker,
@@ -4243,6 +4244,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 n_ctx: currentVlmNctx(version), context_window: vlmContextWindowForVersion(version),
                 vram_policy: state.vramPolicy, kv_cache_type: state.kvCacheType,
                 load_mtp: !!state.mtpEnabled, unload_after_chat: !!editor.runtime.unloadAfterChat,
+                ...controlVectorPayload(version, editor.runtime),
                 __lang: state.__lang, lang: state.__lang
             }, { signal: request.controller.signal });
         } catch (error) {
@@ -6286,6 +6288,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 : storedChatMode(source) === 'creative' && !normalizeCreativePreference(source.creativePreference || source.creative_preferences).prompted,
             creativeInitiative: normalizeCreativeInitiative(source.creativeInitiative || source.creative_initiative),
             unloadAfterChat: !!source.unloadAfterChat,
+            controlVector: normalizeControlVector(source.controlVector),
             busy: !!source.busy,
             busyStage: String(source.busyStage || source.busy_stage || ''),
             requestToken: Number(source.requestToken) || 0,
@@ -7161,6 +7164,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 version, custom_api: readDescribeCustomApi(version),
                 vram_policy: state.vramPolicy, kv_cache_type: state.kvCacheType, n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled, unload_after_chat: !!state.unloadAfterChat,
+                ...controlVectorPayload(version, runtime),
                 user_did: creativeUserContext().user_did, __lang: state.__lang, lang: state.__lang
             };
             if (playerDraft) {
@@ -8687,12 +8691,35 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         if (summary.getAttribute('title') !== title) summary.setAttribute('title', title);
     }
 
+    function normalizeControlVector(key) {
+        return key === 'qwen4' || key === 'flash-next' ? key : '';
+    }
+
+    function modelControlVector(version) {
+        return vlmBackendForVersion(version) === 'strata'
+            ? normalizeControlVector(vlmModelCatalogItemForVersion(version)?.control_vector) : '';
+    }
+
+    function controlVectorPayload(version, runtime) {
+        const key = modelControlVector(version);
+        return key && runtime?.controlVector === key ? { control_vector: key } : {};
+    }
+
     function syncVlmBackendControls(policy, kv, mtp) {
-        const backend = vlmBackendForVersion(readSelectedVlmVersion());
+        const version = readSelectedVlmVersion();
+        const backend = vlmBackendForVersion(version);
         for (const control of [policy, kv]) {
             if (control) control.hidden = control.disabled = backend !== 'llamacpp';
         }
         if (!mtp) return;
+        const vector = mtp.parentElement.parentElement.querySelector('[data-describe-vlm-chat-vector]');
+        if (vector) {
+            const key = modelControlVector(version);
+            const runtime = state.conversationRuntimes.get(state.conversationId);
+            vector.parentElement.hidden = !key;
+            vector.disabled = !key || !runtime || runtime.archiveHydrationPending || runtime.archiveIndexOnly;
+            vector.checked = !!key && runtime?.controlVector === key;
+        }
         mtp.checked = !!state.mtpEnabled;
         mtp.disabled = backend !== 'llamacpp' && backend !== 'strata';
         mtp.parentElement.hidden = mtp.disabled;
@@ -13518,6 +13545,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled,
+                ...controlVectorPayload(version, target),
                 ...describeThinkingPayload(version),
                 unload_after_chat: !!target.unloadAfterChat,
                 user_did: userContext.user_did,
@@ -13644,6 +13672,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled,
+                ...controlVectorPayload(version, target),
                 ...describeThinkingPayload(version),
                 unload_after_chat: !!target.unloadAfterChat,
                 user_did: userContext.user_did,
@@ -13795,6 +13824,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled,
+                ...controlVectorPayload(version, target),
                 ...describeThinkingPayload(version),
                 unload_after_chat: !!target.unloadAfterChat,
                 max_tokens: 1800,
@@ -18722,7 +18752,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         <div class="describe-vlm-chat-skill-editor-actions"><button type="button" data-describe-vlm-chat-skill-editor-close>${escapeHtml(localText('Cancel', '取消'))}</button><button type="button" data-describe-vlm-chat-skill-editor-save><i class="fa-solid fa-floppy-disk"></i><span>${escapeHtml(localText('Save skill', '保存技能'))}</span></button></div>
       </div>
     </div>
-    <div class="describe-vlm-chat-runtime-status" data-describe-vlm-chat-runtime-status aria-live="polite"><i class="fa-solid fa-memory" aria-hidden="true"></i><select class="describe-vlm-chat-runtime-policy" data-describe-vlm-chat-vram-policy aria-label="${escapeHtml(t('VRAM policy', '显存策略'))}" title="${escapeHtml(t('Choose how much VRAM llama.cpp may use.', '选择 llama.cpp 使用的显存档位。'))}">${renderVlmVramPolicyOptions()}</select><select class="describe-vlm-chat-runtime-kv-cache" data-describe-vlm-chat-kv-cache-type aria-label="${escapeHtml(t('KV cache type', 'KV cache 类型'))}" title="${escapeHtml(t('Choose the llama.cpp KV cache precision.', '选择 llama.cpp KV cache 精度。'))}">${renderVlmKvCacheTypeOptions()}</select><label class="describe-vlm-chat-runtime-n-ctx-field" title="${escapeHtml(localText('Context length for local llama.cpp. Empty uses the model default.', '本地 llama.cpp 上下文长度。留空使用模型默认值。'))}"><span>${escapeHtml(localText('Context', '上下文'))}</span><input class="describe-vlm-chat-runtime-n-ctx" data-describe-vlm-chat-n-ctx type="number" min="${VLM_N_CTX_MIN}" max="${VLM_N_CTX_MAX}" step="${VLM_N_CTX_STEP}" inputmode="numeric" placeholder="${escapeHtml(localText('Auto', '自动'))}" value="" aria-label="${escapeHtml(localText('Context length', '上下文长度'))}"></label><label class="describe-vlm-chat-runtime-mtp" title="${escapeHtml(localText('Use MTP speculative decoding for text-only requests. Image and video requests automatically use standard decoding.', '纯文本请求使用 MTP 推测解码；图片和视频请求会自动使用普通解码。'))}"><input type="checkbox" data-describe-vlm-chat-mtp ${state.mtpEnabled ? 'checked' : ''} aria-label="${escapeHtml(localText('Enable MTP speculative decoding', '开启 MTP 推测解码'))}"><span>MTP</span></label><span data-describe-vlm-chat-runtime-status-value>${escapeHtml(t('Waiting for model status', '等待模型状态'))}</span><button type="button" data-describe-vlm-chat-runtime-status-refresh title="${escapeHtml(t('Refresh runtime status', '刷新运行状态'))}" aria-label="${escapeHtml(t('Refresh runtime status', '刷新运行状态'))}"><i class="fa-solid fa-rotate"></i></button></div>
+    <div class="describe-vlm-chat-runtime-status" data-describe-vlm-chat-runtime-status aria-live="polite"><i class="fa-solid fa-memory" aria-hidden="true"></i><select class="describe-vlm-chat-runtime-policy" data-describe-vlm-chat-vram-policy aria-label="${escapeHtml(t('VRAM policy', '显存策略'))}" title="${escapeHtml(t('Choose how much VRAM llama.cpp may use.', '选择 llama.cpp 使用的显存档位。'))}">${renderVlmVramPolicyOptions()}</select><select class="describe-vlm-chat-runtime-kv-cache" data-describe-vlm-chat-kv-cache-type aria-label="${escapeHtml(t('KV cache type', 'KV cache 类型'))}" title="${escapeHtml(t('Choose the llama.cpp KV cache precision.', '选择 llama.cpp KV cache 精度。'))}">${renderVlmKvCacheTypeOptions()}</select><label class="describe-vlm-chat-runtime-n-ctx-field" title="${escapeHtml(localText('Context length for local llama.cpp. Empty uses the model default.', '本地 llama.cpp 上下文长度。留空使用模型默认值。'))}"><span>${escapeHtml(localText('Context', '上下文'))}</span><input class="describe-vlm-chat-runtime-n-ctx" data-describe-vlm-chat-n-ctx type="number" min="${VLM_N_CTX_MIN}" max="${VLM_N_CTX_MAX}" step="${VLM_N_CTX_STEP}" inputmode="numeric" placeholder="${escapeHtml(localText('Auto', '自动'))}" value="" aria-label="${escapeHtml(localText('Context length', '上下文长度'))}"></label><label class="describe-vlm-chat-runtime-mtp" title="${escapeHtml(localText('Use MTP speculative decoding for text-only requests. Image and video requests automatically use standard decoding.', '纯文本请求使用 MTP 推测解码；图片和视频请求会自动使用普通解码。'))}"><input type="checkbox" data-describe-vlm-chat-mtp ${state.mtpEnabled ? 'checked' : ''} aria-label="${escapeHtml(localText('Enable MTP speculative decoding', '开启 MTP 推测解码'))}"><span>MTP</span></label><label class="describe-vlm-chat-runtime-mtp" hidden title="${escapeHtml(localText('Experimental refusal direction projection for this conversation. May also affect ordinary replies.', '仅用于本会话的实验性拒答方向投影，也可能改变普通回答。'))}"><input type="checkbox" data-describe-vlm-chat-vector><span>${escapeHtml(localText('Projection', '拒答投影'))}</span></label><span data-describe-vlm-chat-runtime-status-value>${escapeHtml(t('Waiting for model status', '等待模型状态'))}</span><button type="button" data-describe-vlm-chat-runtime-status-refresh title="${escapeHtml(t('Refresh runtime status', '刷新运行状态'))}" aria-label="${escapeHtml(t('Refresh runtime status', '刷新运行状态'))}"><i class="fa-solid fa-rotate"></i></button></div>
   </div>
   <div class="describe-vlm-chat-roleplay-strip" data-describe-vlm-chat-roleplay-strip hidden>
     <button type="button" class="describe-vlm-chat-roleplay-summary" data-describe-vlm-chat-roleplay-open title="${escapeHtml(localText('Open roleplay settings', '打开角色扮演设置'))}" aria-label="${escapeHtml(localText('Open roleplay settings', '打开角色扮演设置'))}">
@@ -20969,6 +20999,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             roleplay_panel_open: !!source.roleplay_panel_open,
             roleplay_autoplay_state: normalizePersistedRoleplayAutoplayState(source.roleplay_autoplay_state),
             unload_after_chat: !!source.unload_after_chat,
+            control_vector: normalizeControlVector(source.control_vector),
             creative_preference_expanded: !!source.creative_preference_expanded,
             creative_preferences: normalizeCreativePreference(source.creative_preferences),
             creative_initiative: normalizeCreativeInitiative(source.creative_initiative),
@@ -22147,6 +22178,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 systemPromptManualOverride: settingsSource.systemPromptManualOverride,
                 autoAttachPreviousImage: settingsSource.autoAttachPreviousImage,
                 unloadAfterChat: settingsSource.unloadAfterChat,
+                controlVector: settingsSource.controlVector,
                 creativePreference: settingsSource.creativePreference,
                 creativePreferenceExpanded: settingsSource.creativePreferenceExpanded,
                 creativeInitiative: settingsSource.creativeInitiative,
@@ -22309,6 +22341,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 read('roleplayAutoplayState', 'roleplay_autoplay_state', null)
             ),
             unload_after_chat: !!read('unloadAfterChat', 'unload_after_chat', false),
+            control_vector: normalizeControlVector(read('controlVector', 'control_vector', '')),
             creative_preference_expanded: !!read('creativePreferenceExpanded', 'creative_preference_expanded', false),
             // Current UI mirror: creative_preferences: normalizeCreativePreference(state.creativePreference)
             creative_preferences: normalizeCreativePreference(read('creativePreference', 'creative_preferences', null)),
@@ -22432,6 +22465,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             contextSummaryBranchId: String(expandedData.context_summary_branch_id || '').slice(0, 160),
             contextUsage: normalizeConversationContextUsage(expandedData.context_usage),
             unloadAfterChat: !!expandedData.unload_after_chat,
+            controlVector: normalizeControlVector(expandedData.control_vector),
             creativePreferenceExpanded: !!expandedData.creative_preference_expanded,
             customSystemPrompt: String(expandedData.customSystemPrompt || '').slice(0, MAX_PERSISTED_TEXT),
             ...selection,
@@ -22877,6 +22911,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             systemPromptManualOverride: restored.systemPromptManualOverride,
             autoAttachPreviousImage: restored.autoAttachPreviousImage,
             unloadAfterChat: restored.unloadAfterChat,
+            controlVector: restored.controlVector,
             creativePreference: restored.creativePreference,
             creativePreferenceExpanded: restored.creativePreferenceExpanded,
             creativeInitiative: restored.creativeInitiative,
@@ -28586,6 +28621,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             const settings = { version, custom_api: readDescribeCustomApi(version),
                 vram_policy: state.vramPolicy, kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version), load_mtp: !!state.mtpEnabled,
+                ...controlVectorPayload(version, runtime),
                 unload_after_chat: !!runtime.unloadAfterChat, lang: state.__lang, __lang: state.__lang };
             const images = [];
             for (const item of [...inputs.map(input => ({ asset: input.asset, name: input.name })), ...outputs.map(asset => ({ asset, name: asset.name }))]) {
@@ -28982,6 +29018,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled,
+                ...controlVectorPayload(version, runtime),
                 unload_after_chat: !!runtime.unloadAfterChat,
                 user_did: creativeUserContext().user_did,
                 lang: state.__lang,
@@ -30441,6 +30478,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             vram_policy: normalizeVlmVramPolicy(state.vramPolicy),
             kv_cache_type: normalizeVlmKvCacheType(state.kvCacheType),
             load_mtp: false,
+            ...controlVectorPayload(options.version || readSelectedVlmVersion(), target),
             unload_after_chat: !!target.unloadAfterChat,
             free_after: !!target.unloadAfterChat,
             __lang: state.__lang,
@@ -30996,6 +31034,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
              kv_cache_type: normalizeVlmKvCacheType(state.kvCacheType),
              n_ctx: currentVlmNctx(options.version),
              load_mtp: !!state.mtpEnabled,
+             ...controlVectorPayload(options.version, runtime),
             custom_api: options.custom_api,
             ...describeThinkingPayload(options.version),
             unload_after_chat: !!runtime.unloadAfterChat,
@@ -31331,6 +31370,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 || Math.min(CHAT_MAX_TOKENS_MAX, Math.max(3072, Math.floor(requestedContextWindow / 2)))
             : effectiveChatMaxTokens(selectedMode);
         const requestedThinking = describeThinkingPayload(version);
+        const requestedVector = controlVectorPayload(version, runtime);
         if (selectedMode === 'creative') {
             await ensureCreativePresetCatalog();
             if (requestToken !== runtime.requestToken || !queuedMessageStillPending()) return;
@@ -31519,6 +31559,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 user_system_prompt_content: runtime.userSystemPromptContent,
                 system_prompt_manual_override: !!runtime.systemPromptManualOverride,
                 ...requestedThinking,
+                ...requestedVector,
                 unload_after_chat: !!runtime.unloadAfterChat,
                 free_after: !!runtime.unloadAfterChat,
                 prompt_options: promptOptions,
@@ -31725,6 +31766,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             user_system_prompt_content: runtime.userSystemPromptContent,
             system_prompt_manual_override: !!runtime.systemPromptManualOverride,
             ...requestedThinking,
+            ...requestedVector,
             // Current UI mirrors: unload_after_chat: !!state.unloadAfterChat; free_after: !!state.unloadAfterChat
             unload_after_chat: !!runtime.unloadAfterChat,
             free_after: !!runtime.unloadAfterChat,
@@ -32418,6 +32460,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             n_ctx: currentVlmNctx(version),
             context_window: vlmContextWindowForVersion(version),
             load_mtp: !!state.mtpEnabled,
+            ...controlVectorPayload(version, target),
             custom_api: customApi,
             chat_mode: 'roleplay',
             roleplay_session: session,
@@ -32589,6 +32632,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             n_ctx: currentVlmNctx(version),
             context_window: vlmContextWindowForVersion(version),
             load_mtp: !!state.mtpEnabled,
+            ...controlVectorPayload(version, target),
             custom_api: customApi,
             chat_mode: 'roleplay',
             roleplay_session: session,
@@ -34528,6 +34572,14 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             saveChatSettings();
             updateVlmRuntimeStatus(document.getElementById('describe_vlm_chat_modal'));
             refreshVlmRuntimeStatus().catch(() => {});
+            return;
+        }
+        if (evt.target?.matches?.('[data-describe-vlm-chat-vector]')) {
+            const runtime = syncCurrentRuntimeFromState();
+            const key = modelControlVector(readSelectedVlmVersion());
+            if (!key || !runtime || evt.target.disabled) return;
+            runtime.controlVector = evt.target.checked ? key : '';
+            saveConversationSnapshot(runtime);
             return;
         }
         if (evt.target?.matches?.('[data-describe-vlm-chat-mtp]')) {

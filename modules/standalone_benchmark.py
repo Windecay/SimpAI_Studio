@@ -129,7 +129,7 @@ def summarize(samples, memory, cpu):
 
 
 def run(options, key, notify):
-    if not key or inference.model_key(options["model"]) != key:
+    if not key or inference.model_key(options) != key:
         raise ValueError("changed")
     spec = inference.model_spec(options, inference.context_size(options["context"]))
     row = budget.estimate(options)
@@ -146,10 +146,11 @@ def run(options, key, notify):
         notify(stage="loading")
         with _sample_memory(cpu) as memory:
             started = time.monotonic()
-            info = client.validate()
-            if spec.get("tuning", {}).get("spec") and not info.get("mtp"):
-                raise ValueError("missing_mtp")
+            inference.validate_client(client, spec)
             client.load()
+            if spec.get("vector"):
+                from modules.strata_vectors import RequestClient
+                client = RequestClient(client, bool(options.get("control_vector")))
             load_ms = round((time.monotonic() - started)*1000)
             notify(stage="warmup")
             _measure(client, spec, None)
@@ -158,6 +159,6 @@ def run(options, key, notify):
                 notify(stage="measuring", iteration=i)
                 samples.append(_measure(client, spec, topic))
             notify(stage="releasing")
-    if inference.model_key(options["model"]) != key:
+    if inference.model_key(options) != key:
         raise ValueError("changed")
     return dict(summarize(samples, memory, cpu), load_ms=load_ms, device="CPU" if cpu else row.get("device", ""))

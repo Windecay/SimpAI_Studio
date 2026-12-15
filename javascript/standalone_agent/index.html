@@ -33,6 +33,7 @@
   <script defer src="/projects.js"></script>
   <script defer src="/skills.js"></script>
   <script defer src="/conversations.js"></script>
+  <script defer src="/image_api.js"></script>
   <script defer src="/jobs.js"></script>
 </head>
 <body>
@@ -129,7 +130,9 @@
         <button type="button" id="filesCommand" role="option" hidden></button>
         <button type="button" id="workflowsCommand" role="option" hidden></button>
       </div>
+      <div id="generationGrants" hidden aria-live="polite"></div>
       <section id="creation" hidden>
+        <div id="creationServices" role="status"></div>
         <div class="choices">
           <select id="medium" aria-label="Output">
             <option value="text_to_image">Image</option><option value="text_to_video">Video</option>
@@ -137,7 +140,10 @@
             <option value="image_object_transfer">Transfer from reference</option>
             <option value="image_to_video">Image to video</option><option value="multi_image_to_video">Images to video</option>
             <option value="studio_workflow">ComfyD · Studio</option><option value="workflow">ComfyD · Standalone</option>
+            <option value="cloud">Image API · Direct</option>
           </select>
+          <button type="button" id="imageSettings" hidden aria-haspopup="dialog">Configure image API</button>
+          <select id="imageSize" hidden aria-label="Image size"></select>
           <select id="preset" aria-label="Preset"></select>
           <select id="combination" aria-label="Model settings"><option value="">Preset defaults</option><option value="profile">Choose saved profile</option><option value="lora">Choose LoRA</option></select>
           <select id="workflowMode" hidden aria-label="Workflow action"><option value="original">Use original JSON</option><option value="edit">Edit with Agent</option><option value="new">Write with Agent</option></select>
@@ -207,6 +213,29 @@
     <div class="desk-bottom"><button id="deskLocations" type="button">File locations</button>
       <button id="deskLibrary" type="button">Workflow library</button></div>
   </section>
+  <dialog id="imageDialog" class="rp-dialog" aria-labelledby="imageTitle">
+    <div class="prompt-head"><h2 id="imageTitle">Image API · Direct</h2>
+      <button type="button" id="imageClose" aria-label="Close">×</button></div>
+    <div class="rp-body">
+      <p>Local chat only. Studio account keys stay in Studio.</p>
+      <label><span>Protocol</span><select id="imageProtocol">
+        <option value="auto">Auto</option><option value="openai_images">OpenAI Images</option>
+        <option value="openai_chat">Chat Completions</option><option value="openrouter_images">OpenRouter Images</option>
+        <option value="gemini_native">Gemini</option><option value="nano_banana">Nano Banana</option>
+        <option value="siliconflow">SiliconFlow</option><option value="onethingai_v2">OneThingAI v2</option>
+      </select></label>
+      <label><span>Base URL</span><input id="imageBase" type="url" autocomplete="off" maxlength="1024" placeholder="https://…/v1"></label>
+      <label><span>Image model</span><input id="imageModel" autocomplete="off" maxlength="120" spellcheck="false"></label>
+      <label><span>API Key</span><input id="imageKey" type="password" maxlength="4096" autocomplete="new-password"></label>
+      <label id="imageRememberLabel"><input type="checkbox" id="imageRemember"><span>Remember for this chat on this device</span></label>
+      <p id="imageError" role="alert"></p>
+    </div>
+    <div class="prompt-actions">
+      <button type="button" id="imageForget">Forget settings</button>
+      <button type="button" id="imageCancel">Cancel</button>
+      <button type="button" id="imageApply">Apply to this chat</button>
+    </div>
+  </dialog>
   <dialog id="resourceDialog" class="rp-dialog" aria-labelledby="resourceTitle">
     <div class="prompt-head"><h2 id="resourceTitle">Agent files</h2><button type="button" id="resourceClose" aria-label="Close">×</button></div>
     <div id="resourceBody" class="rp-body">
@@ -435,6 +464,10 @@
   <dialog id="promptDialog" aria-labelledby="promptTitle">
     <div class="prompt-head"><h2 id="promptTitle">System prompt</h2><button id="promptClose" type="button" aria-label="Close">×</button></div>
     <p id="promptScope">Only this chat, starting with the next message.</p>
+    <div id="vectorSetting" hidden>
+      <label><input type="checkbox" id="controlVector"> <span>Refusal projection (experimental)</span></label>
+      <p>Changes how the model responds, including to ordinary requests. Applies only to this chat.</p>
+    </div>
     <div class="prompt-tools">
       <select id="promptTemplate" aria-label="Choose a template"></select>
       <button id="removeTemplate" type="button" hidden>Delete template</button>

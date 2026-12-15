@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from modules import qwen4_unbound, vlm_model_catalog as catalog
+from modules import qwen4_unbound, strata_components as components, strata_vectors, vlm_model_catalog as catalog
 
 
 DEFAULT_CONTEXT = 32768
@@ -11,10 +11,22 @@ MAX_CONTEXT = 1048576
 
 
 def model_key(model):
-    """Stable across a drive-letter change. Include all main GGUF shards, not optional adapters."""
+    """Stable across drive changes; never reuse measurements for different selected weights."""
     digest = hashlib.sha256()
     try:
-        for part in catalog.gguf_split_paths(Path(model).resolve(strict=True)):
+        if isinstance(model, dict):
+            spec = model_spec(model, model.get("context", DEFAULT_CONTEXT))
+            # Keep old tuning profiles reachable with default automatic adapters.
+            if not model.get("manual_projector"):
+                spec.pop("projector", None)
+            if not model.get("mtp"):
+                spec.pop("mtp", None)
+            parts = components.weight_files(spec)
+            if model.get("control_vector"):
+                digest.update(strata_vectors.PROFILES[spec["vector"]].sha256.encode())
+        else:
+            parts = catalog.gguf_split_paths(Path(model).resolve(strict=True))
+        for part in parts:
             path = Path(part)
             stat = path.stat()
             digest.update(f"{path.name.casefold()}\0{stat.st_size}:{stat.st_mtime_ns}\0".encode())
@@ -38,18 +50,26 @@ def capacity(metadata):
 def models(roots):
     items = []
     for row in catalog._scan_gguf_items(roots, set()):
-        if not row["installed"]:
+        cfg = row["runtime_config"]
+        choices = cfg.get("strata_second_choices")
+        if not row["installed"] and choices is None:
             continue
         path = Path(row["resolved_files"][0]).resolve()
         meta = catalog._cached_gguf_metadata(str(path))
         if not meta.get("general.architecture") or catalog.is_ple_component_filename(path):
             continue
-        engines = ["llamacpp"]
+        engines = ["llamacpp"] if row["installed"] else []
         if row["architecture"] in ("Qwen4", "Qwen3.8") and meta["general.architecture"] == "qwen4exp":
             engines.insert(0, "strata")
-        cfg = row["runtime_config"]
+        if not engines:
+            continue
+        root = path.parents[len(Path(cfg["model_file"]).parts) - 1]
+        seconds = [str(root / p) for p in choices or ()]
+        parts = catalog.gguf_split_paths(path)
+        if choices is None and len(parts) == 2:
+            seconds = [parts[1]]
         projector = next((p for p in row["resolved_files"] if catalog.is_visual_component_filename(p)), "")
-        builtin = path.name.casefold() == qwen4_unbound.FIRST.casefold()
+        builtin = choices is None and path.name.casefold() == qwen4_unbound.FIRST.casefold()
         if builtin:
             if any((path.parent / name).stat().st_size != qwen4_unbound.FILES[name][0]
                    for name in (qwen4_unbound.FIRST, qwen4_unbound.SECOND)):
@@ -57,9 +77,14 @@ def models(roots):
             candidate = path.parent / qwen4_unbound.PROJECTOR
             if candidate.is_file():
                 projector = str(candidate) if candidate.stat().st_size == qwen4_unbound.FILES[candidate.name][0] else ""
+        mtp = str(root / cfg["mtp_file"]) if cfg.get("mtp_file") else ""
+        packs = components.draft_packs(path, 2048 if row["architecture"] == "Qwen4" else 2560) if "strata" in engines else []
         items.append(dict(path=str(path), name=qwen4_unbound.LABEL if builtin else path.name,
                           family=row["architecture"], context=capacity(meta), builtin=builtin,
-                          engines=engines, projector=projector, mtp=builtin or bool(cfg.get("mtp_file"))))
+                          engines=engines, projector=projector, mtp=builtin or bool(mtp), mtp_path=mtp,
+                          control_vector=strata_vectors.available(path) if "strata" in engines else "",
+                          shard2_choices=seconds, needs_shard2=choices is not None and len(seconds) != 1,
+                          dflash2_choices=packs))
     items.sort(key=lambda row: not row["builtin"])
     return items
 
@@ -109,14 +134,27 @@ def model_spec(options, ctx):
     engine = options.get("engine", "strata")
     if engine not in ("strata", "llamacpp"):
         raise ValueError("engine")
+    if engine != "strata" and options.get("control_vector"):
+        raise ValueError("vector_incompatible")
     model = Path(options["model"]).resolve(strict=True)
     if (not model.is_file() or model.suffix.lower() != ".gguf" or catalog.is_visual_component_filename(model)
             or catalog.is_mtp_component_filename(model) or catalog.is_ple_component_filename(model)):
         raise ValueError("model_component")
     parts = catalog.gguf_split_paths(model)
-    if Path(parts[0]) != model or not all(Path(p).is_file() for p in parts):
+    if Path(parts[0]) != model:
         raise ValueError("missing_shard")
     meta = catalog._cached_gguf_metadata(str(model))
+    if meta.get("general.architecture") == "controlvector":
+        raise ValueError("model_component")
+    shard2 = None
+    if engine == "strata" and (options.get("shard2") or meta.get("general.architecture") == "qwen4exp"):
+        matches = components.second_shards(model, options.get("shard2"))
+        if matches is not None:
+            if len(matches) != 1:
+                raise ValueError("ambiguous_shard" if matches else "missing_shard")
+            shard2 = matches[0]
+    if not shard2 and not all(Path(p).is_file() for p in parts):
+        raise ValueError("missing_shard")
     limit = capacity(meta)
     if limit and ctx > limit:
         raise ValueError("model_context")
@@ -125,7 +163,9 @@ def model_spec(options, ctx):
     if options.get("vision", True):
         projector = options.get("projector") or catalog.select_mmproj_for_model(
             str(model), [p for p in nearby if catalog.is_visual_component_filename(p)])
-        if projector and not Path(projector).is_file():
+        if projector and (not Path(projector).is_file() or Path(projector).suffix.lower() != ".gguf"
+                          or Path(projector).resolve() == model
+                          or catalog._cached_gguf_metadata(projector).get("general.architecture") == "controlvector"):
             raise ValueError("missing_projector")
     settings = tuning(engine, options.get("tuning", {}))
     if settings.get("kv_resident", 0) > ctx:
@@ -139,19 +179,42 @@ def model_spec(options, ctx):
         detected = catalog.infer_gguf_handler(meta, model.name) or {}
         spec.update(engine=engine, handler=detected.get("handler", ""), drafting="off")
     else:
+        vector = strata_vectors.available(model, options.get("control_vector"))
+        if vector:
+            spec["vector"] = vector
         policy = options.get("drafting", "auto")
-        if policy == "off" and "spec" in settings:
+        if policy not in ("auto", "mtp", "off", "dflash2") or policy == "off" and "spec" in settings:
             raise ValueError("invalid_tuning")
-        spec.update(shard2=catalog.select_qwen4_ple_for_model(str(model), nearby), drafting=policy,
-                    mtp=catalog.select_mtp_for_model(model, nearby) if policy == "mtp" else None)
+        mtp = None
+        if policy in ("auto", "mtp") and options.get("mtp"):
+            mtp = Path(options["mtp"]).resolve()
+            if not mtp.exists():
+                raise ValueError("missing_mtp")
+            width = components.index(model)[0].get("qwen4exp.embedding_length")
+            if mtp.is_file() and catalog._cached_gguf_metadata(mtp).get("general.architecture") == "controlvector":
+                raise ValueError("invalid_mtp")
+            if (mtp == model or str(mtp) == shard2 or
+                    not (mtp.is_dir() and width != 2048 or mtp.is_file() and width != 2560 and mtp.suffix.lower() == ".gguf")):
+                raise ValueError("invalid_mtp")
+            policy, mtp = "mtp", str(mtp)
+        elif policy == "mtp":
+            mtp = catalog.select_mtp_for_model(model, nearby)
+            if mtp and (components.index(model)[0].get("qwen4exp.embedding_length") == 2560
+                        or catalog._cached_gguf_metadata(mtp).get("general.architecture") == "controlvector"):
+                raise ValueError("invalid_mtp")
+        if policy == "dflash2":
+            spec["dflash2"] = components.dflash_pack(model, options.get("dflash2"))
+        spec.update(shard2=shard2, drafting=policy, mtp=mtp)
     return spec
 
 
-def configure_strata(config, values):
+def configure_strata(config, values, *, dflash2=None, vector=None):
     """Modify only the per-process launch recipe generated by the installed wheel."""
     settings = tuning("strata", values)
     args = config["args"]
     explicit = config.setdefault("user_args", [])
+    if vector:
+        strata_vectors.configure(config, vector)
     for key in ("kv", "prefill", "vram_reserve_mib", "expert_cache", "prompt_cache", "ple_io",
                 "pool_workers", "pool_affinity", "kv_resident", "prompt_cache_every", "conversation_cache_mib"):
         if key not in settings:
@@ -164,7 +227,25 @@ def configure_strata(config, values):
                 target.extend([flag, value])
     if "tail_skip" in settings:
         config.setdefault("env", {})["STRATA_ROUTE_TAIL_SKIP"] = str(settings["tail_skip"])
-    if "spec" in settings:
+    if dflash2:
+        # The 1.0.1 wheel prepares a plain GGUF pack. Its native server accepts
+        # a pinned DF2P path via user_args, including for nonstandard model names.
+        qwen4 = bool(config.get("qwen4_gguf"))
+        runtime = Path(config["exe"]).parents[2 if qwen4 else 1]
+        vocab = runtime / ("terminal/data" if qwen4 else "data") / "draft_vocab.bin"
+        if not vocab.is_file() or "--mtp" in args or config.get("qwen4_mtp"):
+            raise ValueError("unsupported_dflash")
+        if "--spec" in args:
+            pos = args.index("--spec")
+            del args[pos:pos + 2]
+        flags = ["--draft", "dflash2", "--draft-model", dflash2, "--draft-fallback", "none",
+                 "--mtp-draft-vocab", str(vocab), "--spec", str(settings.get("spec", 6))]
+        if qwen4:
+            flags.extend(["--draft-tap", "block-input"])
+        config["drafting"] = "dflash2"
+        args.extend(flags)
+        explicit.extend(flags)
+    elif "spec" in settings:
         if config.get("qwen4_mtp"):
             config["qwen4_mtp_spec"] = settings["spec"]
         elif "--mtp" in args:
@@ -186,7 +267,15 @@ def create_client(spec, *, snapshots=False, cache_dir=None):
         return LlamaClient(params, settings)
     from simpai_strata import Strata
     factory = Strata
-    if settings.keys() - {"vision_gpu"}:
+    dflash2 = params.pop("dflash2", None)
+    vector = params.pop("vector", None)
+    if vector:
+        strata_vectors.selection(vector, strata_vectors.family(params["model_path"]))
+    if params.get("drafting") == "dflash2":
+        if not dflash2 or params.get("mtp"):
+            raise ValueError("missing_dflash")
+        params["drafting"] = "off"  # Never pack the embedded MTP alongside DFlash2.
+    if settings.keys() - {"vision_gpu"} or dflash2 or vector:
         # 1.0.1 starts the native server AFTER prepare() returns. The temporary
         # config is private to this client; never change site-packages or the pack.
         if not hasattr(Strata, "_directory") or not hasattr(Strata, "prepare"):
@@ -198,9 +287,14 @@ def create_client(spec, *, snapshots=False, cache_dir=None):
                     result = super().prepare()
                     path = self._directory() / "config.json"
                     config = json.loads(path.read_text(encoding="utf-8"))
-                    configure_strata(config, settings)
+                    configure_strata(config, settings, dflash2=dflash2, vector=vector)
                     path.write_text(json.dumps(config), encoding="utf-8")
                     return result
+
+            def chat(self, messages, *, stream=False, **options):
+                if vector:
+                    options.setdefault("experimental_speed_projection", False)
+                return super().chat(messages, stream=stream, **options)
 
         factory = ConfiguredStrata
     if snapshots and hasattr(Strata, "save_session"):
@@ -209,3 +303,25 @@ def create_client(spec, *, snapshots=False, cache_dir=None):
     if cache_dir:
         params["cache_dir"] = cache_dir
     return factory(**params, gpu_sleep=True, vision_gpu=settings.get("vision_gpu", False))
+
+
+def validate_client(client, spec):
+    try:
+        info = client.validate()
+    except RuntimeError as exc:
+        # The wheel returns diagnostics from its worker. Only send known codes to Qt.
+        message = str(exc).lower()
+        if "mtp requested but no compatible" in message:
+            raise ValueError("missing_mtp") from exc
+        if "inspect_projector" in message:
+            raise ValueError("missing_projector") from exc
+        if "inspect_qwen4_mtp" in message or "inspect_mtp" in message:
+            raise ValueError("invalid_mtp") from exc
+        if spec.get("shard2") and "inspect_model" in message:
+            raise ValueError("invalid_shard") from exc
+        raise
+    if spec.get("vector") and info.get("family") != spec["vector"]:
+        raise ValueError("vector_incompatible")
+    if spec.get("tuning", {}).get("spec") and not (info.get("mtp") or spec.get("dflash2")):
+        raise ValueError("missing_mtp")
+    return info

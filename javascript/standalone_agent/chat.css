@@ -90,7 +90,7 @@ dialog::backdrop{background:rgb(5 7 12 / 52%)}
 #rpPrivate button[aria-current=true]{background:var(--tint);color:var(--accent)}
 #rpWrite,#rpCast,#castConnection a,#castAdd{font-size:14px;color:var(--accent)}
 #castPlan,#castDraft,#rpStart,#rpUse,#rpApply,#rpJournal .prompt-actions button[data-close],
-#promptApply,#plan,.job button.primary,#send{
+#imageApply,#promptApply,#plan,.job button.primary,#send{
   background:var(--action-fill,var(--primary));color:var(--on-primary);font-weight:600;
 }
 #castPlan{margin-left:auto}
@@ -192,6 +192,8 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 .prompt-head h2{margin:0 auto 0 0;color:inherit;font-size:19px}
 #promptClose{font-size:22px;line-height:1;padding:5px 9px}
 #promptDialog p,#promptCount,#archiveNotice{font-size:13px;color:var(--muted);margin:5px 0 14px}
+#vectorSetting label{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:14px}
+#vectorSetting input{accent-color:var(--accent)}
 .prompt-tools,.prompt-actions{font-size:14px;flex-wrap:wrap}
 .prompt-name{margin-bottom:12px;gap:14px}
 .prompt-tools :is(input,select){font:inherit;flex:1;min-width:120px;max-width:100%;background:var(--rail);color:inherit;border:1px solid transparent;border-radius:8px;padding:8px}
@@ -214,6 +216,17 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
   #create{padding:6px}
 }
 #creation{border-left:3px solid var(--primary);padding:0 12px;margin-bottom:14px}
+#creationServices{font-size:13px;color:var(--muted);margin:0 0 7px;overflow-wrap:anywhere}
+.turn .creation-recovery{font-size:14px;color:var(--accent);background:var(--tint);margin-top:7px}
+#imageDialog{width:min(460px,94vw)}
+#imageRememberLabel{display:flex;align-items:center;gap:8px}
+#imageRememberLabel input{width:16px;height:16px;flex:none;margin:0}
+#imageRememberLabel span{font-weight:400;margin:0}
+#imageError,#imageForget{color:var(--error)}
+#imageError:empty{display:none}
+#imageCancel{margin-left:auto}
+#imageSettings{color:var(--accent);max-width:min(240px,100%);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#creation #imageSize{flex:0 1 auto}
 #creation p,#connection,.job-state{font-size:13px;color:var(--muted);margin:4px 0}
 .choices{display:flex;align-items:center;gap:6px}
 #creation select,#nextStep,.job select,.job input{min-width:0;color:var(--ink);background:var(--panel);font:inherit;padding:6px;border:1px solid var(--line);border-radius:8px}
@@ -224,6 +237,15 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 .job .iteration-options label{display:flex;align-items:center;gap:8px;cursor:pointer}
 .job input.assess-toggle{width:16px;height:16px;flex:none;margin:0}
 .job .iteration-options input[type=text]{width:100%;padding:7px 10px}
+.job .generation-approval{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0}
+.job .generation-approval select{margin:0}
+.job .generation-approval select[hidden]{display:none}
+.generation-approval .job-state{flex-basis:100%;margin:0}
+.generation-approval .job-state:empty{display:none}
+#generationGrants{max-height:18dvh;overflow:auto;margin:0 4px 8px;color:var(--muted);font-size:13px}
+#generationGrants>div{display:flex;align-items:center;gap:8px;justify-content:space-between}
+#generationGrants span{overflow-wrap:anywhere}
+#generationGrants button{flex:none;padding:4px 8px;color:var(--accent)}
 .assessment{margin:10px 0;padding:10px 14px;background:var(--tint);border-radius:9px;line-height:1.6;font-size:14px}
 .assessment strong{color:var(--accent);margin-bottom:4px}
 .version-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}

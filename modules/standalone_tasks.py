@@ -128,6 +128,10 @@ class Turn:
                     self._finish("done")
             if event.get("text"):
                 self.answer["text"] += event["text"]
+            if event.get("creation_issue"):
+                self.answer["creation"] = {key: event[key] for key in ("creation_issue", "creation_request", "video")}
+            if event.get("existing_job"):
+                self.answer["existing_job"] = event["existing_job"]
             if event.get("castDraft"):
                 self.answer["castDraft"] = event["castDraft"]
             if event.get("proposal"):

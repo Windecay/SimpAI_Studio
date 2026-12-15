@@ -1450,7 +1450,11 @@ class AgentService:
             except asset_lifecycle.StorageLimitError as exc:
                 plan["status"] = "storage_full" if str(exc) == "asset_storage_limit" else "storage_check_incomplete"
                 plan["storage_error"] = {"code": str(exc), "management_url": f"{API_PREFIX}/assets/manage"}
-        return {"plan": plan, "preset_id": plan["preset"], "instruction": node["params"]["prompt"],
+        provider = {}
+        if plan["preset"] == "GeneralAPIImage" or spec["task_method"] in ("cloud_image_generate", "scene_cloud_image_generate"):
+            from modules.cloud_image import generation_binding
+            provider["cloud_binding"] = generation_binding(context.user_id)
+        return {**provider, "plan": plan, "preset_id": plan["preset"], "instruction": node["params"]["prompt"],
                 "source_instruction": request.instruction, "prompt": node["params"]["prompt"], "prompt_guidance": spec["prompt_guidance"],
                 "parameter_values": {item["id"]: request.parameters.get(item["id"],
                     ({**node["generation_config"]["defaults"], **node["generation_config"]["overrides"]}
@@ -1469,6 +1473,8 @@ class AgentService:
             raise AgentAPIError("generation_not_allowed", message, 403)
         run_id = "agent-" + hashlib.sha256(f"{context.user_id}\0{request.request_id}".encode()).hexdigest()[:40]
         fingerprint_value = request.model_dump()
+        if not request.expected_cloud_binding:
+            fingerprint_value.pop("expected_cloud_binding", None)
         if request.parameter_profile:
             fingerprint_value["profile_output_overrides"] = sorted(request.output.model_fields_set)
         fingerprint = hashlib.sha256(json.dumps(fingerprint_value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -1478,6 +1484,12 @@ class AgentService:
         plan, spec, node, refs, status = self._prepare(request, context)
         if plan["status"] != "ready":
             raise AgentAPIError("task_not_ready", "The task needs inputs, models or interaction before submission.", 409, {"plan": plan})
+        if request.expected_cloud_binding:
+            from modules.cloud_image import generation_binding
+            if ((plan["preset"] != "GeneralAPIImage" and spec["task_method"] not in
+                 ("cloud_image_generate", "scene_cloud_image_generate"))
+                    or generation_binding(context.user_id) != request.expected_cloud_binding):
+                raise AgentAPIError("preview_changed", "Image API settings changed. Preview again.", 409)
         sources = self._sources(plan, refs, context)
         if len(sources) != len(request.inputs):
             raise AgentAPIError("unbound_inputs", "Some inputs cannot be used by the selected task. Remove them or choose another preset.", 422)
@@ -1487,6 +1499,7 @@ class AgentService:
             "user_context": context.user_context, "result_asset_scope": "canvas",
             "client_context": {"surface": "agent_api", "tool_call_id": request.request_id},
             "agent_submission": {"preset_id": plan["preset"], "plan": copy.deepcopy(plan),
+                                 **({"cloud_binding": request.expected_cloud_binding} if request.expected_cloud_binding else {}),
                                  "identity_binding": identity_binding(context)},
         }, context), "submission_failed")
         return self._preset_submission_response(result, context)

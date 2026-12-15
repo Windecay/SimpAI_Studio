@@ -265,6 +265,8 @@ def apply_profile_to_runtime_payload(runtime_payload: Any, profile: Any) -> dict
     payload = copy.deepcopy(runtime_payload) if isinstance(runtime_payload, dict) else {}
     params = payload.setdefault("params", {})
     selected = normalize_profile(profile, include_secret=True)
+    if selected["type"] == PROFILE_API or selected.get("version") != params.get("version"):
+        params.pop("control_vector", None)
     params["agent_profile_id"] = selected.get("id") or ""
     params["agent_profile_type"] = selected.get("type") or PROFILE_LOCAL
     if selected["type"] == PROFILE_API:

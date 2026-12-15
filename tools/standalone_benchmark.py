@@ -51,8 +51,9 @@ if __name__ == "__main__":
         result = run(request["options"], request["key"], notify)
         notify(result=result)
     except Exception as exc:
+        from modules.strata_components import COMPONENT_ERRORS
         known = {"capacity", "changed", "incomplete", "isolation", "empty", "missing_mtp", "runtime_busy",
-                 "unsupported_tuning", "model_context", "missing_shard", "missing_projector"}
+                 "unsupported_tuning", "model_context"} | COMPONENT_ERRORS
         code = str(exc) if str(exc) in known else "runtime" if isinstance(exc, ImportError) else "inference"
         notify(error=code)
         sys.exit(1)

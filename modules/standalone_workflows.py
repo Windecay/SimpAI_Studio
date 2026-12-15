@@ -74,7 +74,7 @@ def failed_run_issues(result, direct):
 
 
 def repair_state(job, phase, issues, *, graph=None, plan=None, original=None, manual=False):
-    """A definitive failure retires one submission; only fresh confirmation may start another."""
+    """Retire a definitive failure; the revised preview needs a grant or fresh confirmation."""
     graph = graph or job.get("graph")
     plan = plan or job.get("plan")
     if not graph or not plan or not issues or any(row["node_id"] and row["node_id"] not in graph for row in issues):
@@ -444,6 +444,8 @@ def prepare(jobs, studio, job):
     if direct and fingerprint(["comfyd", studio.base, checked["instance"]]) != job["binding"]:
         raise ConnectionError("comfy_changed")
     outputs = checked["outputs"]
+    if job.get("requested_output") and not any(row["type"] == job["requested_output"] for row in outputs):
+        raise ConnectionError("missing_output")
     names = {"image": "图片", "video": "视频"} if job["lang"] == "cn" else {}
     types = ", ".join(names.get(row["type"], row["type"]) for row in outputs)
     count = len(checked["graph"])

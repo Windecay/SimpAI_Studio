@@ -1,6 +1,6 @@
 "use strict";
 // The cast editor is the only place where these identity-bound jobs are shown.
-function createCastSamples({rows, add, call, fail}) {
+function createCastSamples({rows, add, call, vector, fail}) {
     const restore = $("#castRestore");
     let session, timer, sequence = 0, items = [];
     const labels = {image:"Character sheet", audio:"Voice sample"};
@@ -165,7 +165,7 @@ function createCastSamples({rows, add, call, fail}) {
             }
             for (const kind of ["image","audio"]) {
                 if (!valid(s) || (kind === "audio" ? line.hidden : presets.hidden)) continue;
-                await send(s, {action:"visual_sample_plan", kind, group, card, line:line.value, preset:presets.value});
+                await send(s, {action:"visual_sample_plan", kind, group, card, line:line.value, preset:presets.value, ...vector()});
             }
         });
         function dispose() {

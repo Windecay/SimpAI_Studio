@@ -17,6 +17,10 @@ if (key) sessionStorage.setItem("agentAccess", key);
 const input = $("#compose");
 const messages = $("article");
 const errors = {
+    vector_incompatible:t("This model does not match the selected projection. Refresh or turn it off in System prompt."),
+    vector_unavailable:t("The projection file is missing or damaged. Update Studio or turn it off in System prompt."),
+    image_api_unconfigured:t("Open Create and configure the direct image API for this chat. Never paste your key into chat."),
+    image_api_changed:t("Image API settings changed. Reopen the panel and preview again."),
     goal_requires_tools:t("Goal mode requires a model connection with tools enabled."),
     file_workspace_unavailable:t("The local folder is no longer connected."),
     project_disconnected:t("Reconnect the project folder before sending a message."),
@@ -51,6 +55,7 @@ const errors = {
     inference_failed: t("Inference failed. Check GPU memory, context and model settings.")
 };
 const labels = {local_time:t("Check local time"), calculate:t("Calculate"), "vlm.list_documents":t("List documents"),
+    image_api_plan:t("Prepare image API draft"),
     find_workflows:t("Search workflows"), inspect_workflow:t("Inspect workflow"),
     ask_user:t("Asked for your input"), run_workspace_tests:t("Project tests"),
     update_plan:t("Task plan"), delegate_tasks:t("Subagents"), compact_context:t("Conversation summary"),
@@ -65,6 +70,10 @@ const labels = {local_time:t("Check local time"), calculate:t("Calculate"), "vlm
 let active = null, connected = false, vision = false, remote = false, pending = [], reading = false, stopping = false;
 const streams = new Map();
 let chats = [], current = null;
+let vectorKey = "", defaultVector = "";
+function vectorFor(chat) {
+    return vectorKey && chat?.control_vector === vectorKey ? {control_vector:vectorKey} : {};
+}
 let workspace, folderOwner;
 const folderScope = (chat = current) => ({owner:folderOwner, conversation:chat.id, project:chat.project?.id,
     chat:!chat.roleplay && !chat.ticket});
@@ -132,7 +141,7 @@ function update() {
     $("#status").textContent = stopping ? t("Stopping") : stream?.commandCard?.classList.contains("task-question") ? t("Waiting for your reply") :
         stream?.commandCard ? t("Awaiting confirmation") :
         stream?.live?.name === "run_command" ? t("Running command") :
-        active ? t("Working") : connected ? t(remote ? "API model" : "Online locally") : t("Disconnected");
+        active ? t("Working") : connected ? t(remote ? "API model" : "Local model") : t("Disconnected");
     if (current?.roleplay && !stopping && active) roleplay.progress(streams.get(current));
 }
 async function trackLoad(id, row) {
@@ -227,6 +236,12 @@ function render(item) {
     if (item.role === "assistant") transcript.mount(row, item, stream?.answer === item ? stream : null);
     else row.append(node("span", item.text));
     if (stream?.answer !== item) messageActions.mount(current, item, row);
+    if (item.creation?.creation_request && !item.incomplete && item.creation.creation_issue !== "creation_read_only") {
+        const recovery = node("button", t("Open creation settings"), "creation-recovery");
+        recovery.type = "button";
+        recovery.onclick = () => window.openCreation(item.creation.creation_request, item.creation.video);
+        row.append(recovery);
+    }
     if (item.metrics?.elapsed_ms != null && !item.incomplete) row.append(metricDetails(item.metrics));
     if (item.story_pending) row.append(node("div", t("Dialogue saved without a story update. The last confirmed notes still apply."), "trace"));
     if (item.incomplete && streams.get(current)?.answer !== item) row.append(node("div", t("Incomplete response"), "trace"));
@@ -272,6 +287,7 @@ function show(chat) {
     $("#workflow").value = "";
     $("#combination").value = "";
     current = chat;
+    window.showGenerationGrants?.();
     archive.selected(chat);
     explorer.select(chat);
     workspace?.sync();
@@ -307,9 +323,10 @@ function newChat() {
     if (current && !current.name && !current.revision && !current.turns.length && !current.draft && !current.followup
         && !current.attachments?.length && !workspace?.attachment() && !current.saving && !current.dirty
         && current.system_prompt === archive.defaultPrompt && !current.thinking && !current.reasoning_effort
+        && (current.control_vector || "") === defaultVector
         && !current.skill_names?.length && !current.skill_auto && !current.roleplay && !current.goal
         && controls.policy(current) === "ask") return show(current);
-    const chat = {id:crypto.randomUUID(), turns:[], system_prompt:archive.defaultPrompt};
+    const chat = {id:crypto.randomUUID(), turns:[], system_prompt:archive.defaultPrompt, control_vector:defaultVector};
     chats.unshift(chat);
     show(chat);
 }
@@ -357,7 +374,7 @@ effortPicker.onchange = () => {
     archive.save(current);
 };
 function effortFor(chat) {
-    return !remote && effortPicker.hidden ? {} : {reasoning_effort:selectedEffort(chat)};
+    return {...vectorFor(chat), ...(!remote && effortPicker.hidden ? {} : {reasoning_effort:selectedEffort(chat)})};
 }
 $("#nextStep").oninput = () => { current.followup = $("#nextStep").value; archive.edit(current); };
 $("#attach").onclick = () => $("#upload").click();
@@ -612,6 +629,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
                 stream.commandCard?.remove();
                 stream.commandCard = null;
                 Object.assign(answer, restored.answer);
+                if (answer.existing_job) stream.existingJob = answer.existing_job;
                 stream.liveMetrics = null;
                 if (restored.memory) chat.memory = restored.memory;
                 stream.live = answer.activity.findLast(row => row.state === "running");
@@ -676,6 +694,9 @@ async function followTurn(chat, stream, user, binding, body, saved) {
                 continue;
             }
             if (part.text) answer.text += part.text;
+            if (part.creation_issue) answer.creation = {creation_issue:part.creation_issue,
+                creation_request:part.creation_request,video:part.video};
+            if (part.existing_job) stream.existingJob = part.existing_job;
             if (part.castDraft) answer.castDraft = part.castDraft;
             if (part.proposal) {
                 answer.text += (answer.text ? "\n\n" : "") + t("Review the plan below before generating.");
@@ -748,6 +769,10 @@ async function followTurn(chat, stream, user, binding, body, saved) {
                 stream.row.replaceWith(next);
             }
             if (atBottom) pane.scrollTop = pane.scrollHeight;
+            if (stream.existingJob) {
+                const card = [...messages.querySelectorAll(".job")].find(row => row.dataset.job === stream.existingJob);
+                card?.scrollIntoView({block:"center"});
+            }
             showUsage(chat);
             $("#message").textContent = chat.notice;
             archive.status();
@@ -783,6 +808,8 @@ async function checkConnection() {
         if (refreshList) navigation();
         if (connected || active) return;
         remote = data.remote;
+        vectorKey = !remote && data.engine === "strata" ? data.control_vector || "" : "";
+        defaultVector = data.vector_default ? vectorKey : "";
         controls.configure(data);
         skillDesk.configure(data);
         setupEffort(data);

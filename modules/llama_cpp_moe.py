@@ -38,7 +38,7 @@ def _read_index(path):
         for _ in range(fields):
             key = _gguf_read_string(handle, endian, size, capture=True, max_bytes=4096)
             kind = _gguf_read_uint(handle, endian, "I")
-            if key.startswith("qwen4exp.") or key in ("general.architecture", "general.alignment"):
+            if key.startswith(("qwen4exp.", "split.")) or key in ("general.architecture", "general.alignment"):
                 if kind == GGUF_ARRAY_TYPE:
                     subtype = _gguf_read_uint(handle, endian, "I")
                     length = _gguf_read_uint(handle, endian, "Q")

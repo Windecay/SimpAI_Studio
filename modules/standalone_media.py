@@ -50,11 +50,15 @@ def select(jobs, chat, text, sources, refs=None):
     return []
 
 
+def _owners(jobs):
+    return (jobs, *(getattr(jobs, "media_peers", ()) or (jobs.peer,)))
+
+
 def previous_for_vision(jobs, chat, text):
     if not PREVIOUS.search(text) or planner.CREATIVE_REFERENCE_OPT_OUT_RE.search(text):
         return []
     latest = None
-    for owner in (jobs, jobs.peer):
+    for owner in _owners(jobs):
         if owner:
             with owner.lock:
                 for job in owner.items.values():
@@ -86,7 +90,7 @@ def validate(sources):
 
 
 def resolve(jobs, chat, source):
-    for owner in (jobs, jobs.peer):
+    for owner in _owners(jobs):
         if owner is None or source["job"] not in owner.items:
             continue
         studio = owner.studio

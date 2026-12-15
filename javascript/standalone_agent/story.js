@@ -902,7 +902,7 @@ const storyDesk = (() => {
             const text = prompt.value;
             closeEditors();
             const scene = {id:uid(), name:`${t("Illustrate scene")} · ${chat.name}`.slice(0,80),
-                turns:[], draft:text, system_prompt:archive.defaultPrompt};
+                turns:[], draft:text, system_prompt:archive.defaultPrompt, ...vectorFor(chat)};
             chats.unshift(scene);
             show(scene);
             archive.save(scene);

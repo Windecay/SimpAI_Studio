@@ -1,4 +1,4 @@
-"""Durable, user-confirmed Studio and ComfyD jobs with bounded Agent continuation."""
+"""Durable Studio, ComfyD and direct image jobs with scoped generation approvals."""
 from contextlib import closing
 import base64
 import copy
@@ -19,6 +19,7 @@ from modules.agent_mcp_client import ConnectionError, _protect
 from modules.agent_lora_intent import mentions_saved_profiles
 from modules.custom_llm_api import extract_stream_text_delta
 from modules.standalone_comfy import Comfy
+from modules.standalone_approvals import GenerationApprovals, route as approval_route
 from modules.standalone_conversations import _readable, system_prompt
 from modules.standalone_skills import with_skills
 from modules.standalone_studio import Studio, fingerprint
@@ -34,13 +35,18 @@ class Journal:
     def __init__(self, directory):
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = directory / "tasks.sqlite3"
+        self.images = None
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, revision INTEGER, data BLOB)")
 
     def write(self, job, *, child=None):
         rev = job.get("revision", 0)
-        data = _protect(json.dumps(job, ensure_ascii=False).encode())
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            if self.images:
+                self.images.persist(db, job)
+                if child is not None:
+                    self.images.persist(db, child)
+            data = _protect(json.dumps(job, ensure_ascii=False).encode())
             if rev:
                 changed = db.execute("UPDATE jobs SET revision=revision+1,data=? WHERE id=? AND revision=?",
                                      (data, job["id"], rev)).rowcount
@@ -64,6 +70,8 @@ class Journal:
         with closing(sqlite3.connect(self.path)) as db, db:
             if not db.execute("DELETE FROM jobs WHERE id=? AND revision=?", (job["id"], job["revision"])).rowcount:
                 raise ConnectionError("job_changed")
+            if self.images:
+                self.images.release(db, job["id"])
 
 
 def samples(studio, asset):
@@ -113,8 +121,12 @@ class Jobs:
     def __init__(self, agent, options, lang, directory=None, *, backend="studio"):
         self.agent, self.lang = agent, lang
         self.backend = backend
+        self.approvals = GenerationApprovals(backend)
+        self.authorization = None
         self.direct = backend == "comfy"
         self.peer = None
+        self.cloud = None
+        self.media_peers = ()
         keys = (("source", "remote_model", "remote_url", "remote_vision", "context") if agent.remote else
                 ("model", "context", "drafting", "vision"))
         profile = {k: options.get(k) for k in keys}
@@ -122,6 +134,12 @@ class Jobs:
             profile["engine"] = "llamacpp"
         if not agent.remote and options.get("tuning"):
             profile["tuning"] = options["tuning"]
+        if not agent.remote:
+            for key in ("shard2", "mtp", "dflash2"):
+                if options.get(key):
+                    profile[key] = options[key]
+            if options.get("manual_projector"):
+                profile["projector"] = options.get("projector")
         self.model = fingerprint(profile)
         # Old jobs included the launcher default in their model fingerprint.
         self.legacy_model = fingerprint(dict(profile, instruction=options.get("instruction")))
@@ -131,10 +149,16 @@ class Jobs:
         self.stopped = threading.Event()
         self.studio = None
         self.binding = None
+        self.connection_state = "offline"
         self.items = {}
         self.due = {}
         self.running = set()
-        self.set_studio(options.get(backend))
+        if backend == "cloud":
+            from modules.standalone_cloud import CloudImages
+            self.studio = self.store.images = CloudImages(self.store.path)
+            self.connect(self.studio)
+        else:
+            self.set_studio(options.get(backend))
 
     def set_studio(self, base):
         with self.lock:
@@ -144,6 +168,8 @@ class Jobs:
                 if job["state"] in ("planning", "repairing", "review", "assessing"):
                     self.agent.cancel_turn("job:" + job["id"])
             self.studio = self.binding = None
+            self.connection_state = "connecting" if base else "offline"
+            self.approvals.clear()
             self.items.clear()
             if base:
                 try:
@@ -153,21 +179,33 @@ class Jobs:
                     else:
                         self.studio = Studio(base)
                 except (ConnectionError, ValueError):
+                    self.connection_state = "unavailable"
                     return
 
     def connect(self, studio):
         try:
             binding = studio.connect()
         except ConnectionError as exc:
+            with self.lock:
+                if self.studio is studio:
+                    self.connection_state = ("pairing" if exc.code in ("pairing_required", "identity_context_changed",
+                                                                       "insufficient_scope") else "unavailable")
             if exc.code not in ("studio_connection_failed", "comfy_connection_failed", "credential_store_busy"):
                 with self.lock:
                     if self.studio is studio:
                         self.binding = None
+                        self.approvals.clear()
                         self.items.clear()
             raise
         with self.lock:
             if self.studio is not studio:
                 raise ConnectionError("identity_context_changed")
+            self.connection_state = ("pairing" if self.backend == "studio" and isinstance(studio.scopes, (list, set, tuple))
+                                     and "runs.submit" not in studio.scopes else "connected")
+            authorization = getattr(studio, "authorization", None)
+            if self.binding != binding or self.authorization != authorization:
+                self.approvals.clear()
+                self.authorization = authorization
             if self.binding != binding:
                 restored = {}
                 for job in self.store.read():
@@ -202,12 +240,38 @@ class Jobs:
                     updated["draft_file"] = ""
             if child is not None:
                 updated["next_id"] = child["id"]
+                if job.get("approval_id"):
+                    child["approval_candidates"] = [job["approval_id"]]
+            if state == "ready" and changes.get("preview"):
+                if job["state"] == "repairing" and job.get("approval_id"):
+                    updated["approval_candidates"] = [job["approval_id"]]
+                self.approvals.auto_confirm(updated)
             self.store.write(updated, child=child)
+            job.pop("approval_candidates", None)
             job.update(updated)
+            if state == "submitting":
+                self.approvals.debit(job)
             if child is not None:
                 self.items[child["id"]] = child
             if state in ("done", "failed", "stopped", "uncertain"):
+                self.approvals.complete(job, child)
                 self.discard_snapshot(job)
+
+    def approval_status(self):
+        with self.lock:
+            return self.approvals.public()
+
+    def clear_approvals(self, chat):
+        with self.lock:
+            self.approvals.clear(chat)
+
+    def _admit_submission(self, job):
+        # Serialize the final grant check and the journal transition under the same lock.
+        key = job.get("approval_id")
+        if key and not self.approvals.matching(job, key):
+            self.change(job, "ready", approval_id=None, automatic=False, error="approval_expired")
+            return False
+        return True
 
     @staticmethod
     def discard_snapshot(job):
@@ -231,6 +295,13 @@ class Jobs:
                     continue
                 data = {k: job[k] for k in fields if k in job}
                 data["backend"] = self.backend
+                if job["state"] == "ready":
+                    target = approval_route(job, self.backend)
+                    data["approval_route"] = target[0] if target else ""
+                if job.get("automatic"):
+                    data["automatic"] = True
+                if self.backend == "cloud":
+                    data["provider"] = job["cloud"]["host"]
                 if job.get("cast"):
                     data["cast"] = [{k: row[k] for k in ("role", "name", "references")} for row in job["cast"]]
                 data["has_graph"] = bool(job.get("graph"))
@@ -288,6 +359,7 @@ class Jobs:
                 return {"ok": False, "code": "cancelled"}
             try:
                 return target.action(dict(action="plan", chat=body["chat"], source_turn=body["request_id"],
+                                          control_vector=body.get("control_vector", ""),
                                           system_prompt=system_prompt(body, self.agent.instruction),
                                           task="workflow", author=True, instruction=instruction, preset="Agent.json",
                                           sources=body.get("sources", []), followup=""),
@@ -301,6 +373,12 @@ class Jobs:
     def chat_tools(self, registry, body, *, can_plan):
         """Bind this turn to one authorized Studio. The model can only propose a preview."""
         from modules.vlm_tool_runtime import register_studio_tools
+        if self.cloud and can_plan:
+            from modules.standalone_cloud import register_draft
+            if register_draft(self.cloud, registry, body, studio_connected=self.studio is not None):
+                if not registry.get("image_api_plan"):
+                    raise ConnectionError("image_api_unconfigured")
+                return
         with self.lock:
             studio, binding = self.studio, self.binding
         if not studio or self.direct:
@@ -349,6 +427,7 @@ class Jobs:
                 sources = media.select(self, body["chat"], instruction, body.get("sources", []), args.get("image_refs"))
                 task = media.task_for(instruction, args.get("task", ""), len(sources))
                 return self.action(dict(action="plan", chat=body["chat"], source_turn=body["request_id"],
+                                        control_vector=body.get("control_vector", ""),
                                         system_prompt=system_prompt(body, self.agent.instruction),
                                         task=task, sources=sources, preset=args.get("preset_id", ""),
                                         instruction=instruction, history=previous[-24:], followup="",
@@ -377,6 +456,18 @@ class Jobs:
         if not studio:
             raise ConnectionError("studio_offline")
         op = body["action"]
+        if op == "revoke_approval":
+            with self.lock:
+                self.approvals.revoke(body.get("chat"), body.get("approval_id"))
+            return {}
+        cloud = self.backend == "cloud"
+        if cloud:
+            if op not in ("plan", "confirm", "preview", "retry", "stop", "forget", "iterate"):
+                raise ValueError("action")
+            studio.local(body.get("chat"))
+            if op == "plan" and (body.get("task") not in ("text_to_image", "image_edit", "multi_image_edit")
+                                 or casting or sample):
+                raise ValueError("task")
         if self.direct and op in ("pair", "pairing", "presets"):
             raise ValueError("action")
         if op == "pair":
@@ -391,6 +482,8 @@ class Jobs:
             studio.require_upload()
             return {}
         if op == "presets":
+            if studio.scopes is not None and "runs.submit" not in studio.scopes:
+                raise ConnectionError("insufficient_scope")
             if body.get("upload") is True:
                 studio.require_upload()
             return {"presets": studio.presets(body["task"])}
@@ -420,7 +513,7 @@ class Jobs:
                     raise ConnectionError(str(exc)) from None
         if op == "plan":
             sources = media.validate(body.get("sources", []))
-            if not self.direct and (body["task"] == "workflow" or any(
+            if self.backend == "studio" and (body["task"] == "workflow" or any(
                     "url" in item or item["job"] not in self.items for item in sources)):
                 studio.require_upload()
             for source in sources:
@@ -452,14 +545,25 @@ class Jobs:
                         or not isinstance(m["content"], str) for m in history)
                         or sum(len(m["content"]) for m in history) > 64000):
                     raise ValueError("history")
+                from modules import strata_vectors
+                vector = strata_vectors.selection(body.get("control_vector"), getattr(self.agent, "control_vector", ""))
                 job = dict(id=uuid.uuid4().hex, binding=binding, model=self.model, created=time.time(),
+                           control_vector=vector, vector_digest=strata_vectors.PROFILES[vector].sha256 if vector else "",
                            system_prompt=with_skills(body, system_prompt(body, self.agent.instruction), "creative", self.lang),
                            history=history, lang=self.lang, **{k: body[k] for k in ("chat", "task", "preset", "instruction", "followup")})
                 if workflow:
                     job.update(source_json=source_json, author=author, preset=job["preset"] or "Agent.json")
+                    if expected_studio and body.get("requested_output") in ("image", "video"):
+                        job["requested_output"] = body["requested_output"]
                 else:
                     if planner.CREATIVE_REFERENCE_OPT_OUT_RE.search(job["instruction"]):
                         sources = []
+                    if cloud:
+                        task = ("text_to_image" if not sources else "image_edit" if len(sources) == 1 else "multi_image_edit")
+                        if task != job["task"]:
+                            raise ConnectionError("choose_image")
+                        route = studio.route(job["chat"], body.get("profile_revision"), body.get("size"), len(sources))
+                        job.update(cloud=route, preset=route["model"])
                     if casting:
                         if casting["inputs"] and planner.CREATIVE_REFERENCE_OPT_OUT_RE.search(job["instruction"]):
                             raise ConnectionError("character_media_conflict")
@@ -484,6 +588,8 @@ class Jobs:
                 if expected_studio is not None and not casting and not sample:
                     job["source_turn"] = body["source_turn"]
                 job["sources"] = sources
+                if not casting and not sample:
+                    job["approval_candidates"] = self.approvals.candidates(job)
                 self.items[job["id"]] = job
                 consent = expected_studio is not None and (workflow or any(
                     "url" in item or item["job"] not in self.items for item in sources))
@@ -491,6 +597,8 @@ class Jobs:
                 return {"id": job["id"]}
             job = self.items.get(body.get("id"))
             if not job or job["model"] != self.model or job.get("sample") != sample:
+                raise ConnectionError("job_changed")
+            if cloud and (body["chat"] != job["chat"] or body.get("revision") != job["revision"]):
                 raise ConnectionError("job_changed")
             state = job["state"]
             if op == "iterate" or (op == "confirm" and body.get("iterate") is True):
@@ -534,10 +642,18 @@ class Jobs:
             if op == "preview" and state == "proposed" and body.get("revision") == job["revision"]:
                 self.change(job, "planning")
             elif op == "confirm" and state == "ready" and body.get("prompt") == job["prompt"]:
+                if cloud:
+                    studio.profile(job["chat"], job["cloud"]["revision"])
                 if (job.get("repair_count") or job.get("iteration")) and body.get("revision") != job["revision"]:
                     raise ConnectionError("job_changed")
                 enabled = body.get("iterate") is True
-                self.change(job, "confirmed", iterate=enabled, goal=goal.strip() if enabled else job.get("goal", ""))
+                key = self.approvals.issue(job, body)
+                try:
+                    self.change(job, "confirmed", approval_id=key, automatic=False,
+                                iterate=enabled, goal=goal.strip() if enabled else job.get("goal", ""))
+                except Exception:
+                    self.approvals.active.pop(key, None)
+                    raise
             elif op == "select" and state == "choosing":
                 index = body.get("index")
                 if type(index) is not int or not 0 <= index < len(job["options"]):
@@ -566,6 +682,9 @@ class Jobs:
                     reset.update(selected_profile=None, choose_profile=True)
                 if not job.get("iteration") and job.get("error") == "lora_unavailable":
                     reset.update(selected_lora=None, choose_lora=True)
+                if cloud and job.get("assets"):
+                    self.change(job, "review")
+                    return {}
                 if not job.get("run_id"):
                     reset.update(problem=None, can_repair=False)
                     if self.direct and "source_json" not in job:
@@ -606,7 +725,10 @@ class Jobs:
                     if self.studio is not studio or self.items.get(job["id"]) is not job or job["state"] != state:
                         raise ConnectionError("interrupted")
                 cache = "messages"
-                if review and self.snapshots and job.get("snapshot") == "saved":
+                from modules import strata_vectors
+                vector = strata_vectors.selection(job.get("control_vector"), getattr(agent, "control_vector", ""))
+                digest = strata_vectors.PROFILES[vector].sha256 if vector else ""
+                if review and self.snapshots and job.get("snapshot") == "saved" and job.get("vector_digest", "") == digest:
                     try:
                         saved = agent.snapshot(job["id"], restore=True)
                         if saved.get("live") or saved.get("n_restored"):
@@ -616,6 +738,8 @@ class Jobs:
                 agent.update("generating")
                 options = dict(temperature=0.2, max_tokens=min(8192, agent.ctx // 2) if workflow else min(1400, agent.ctx // 4),
                                stream=True, reasoning_effort="auto" if agent.remote else "none")
+                if getattr(agent, "control_vector", "") in strata_vectors.PROFILES:
+                    options["experimental_speed_projection"] = bool(vector)
                 events = agent.client.chat(messages, **options)
                 text, finish = "", None
                 try:
@@ -763,6 +887,9 @@ class Jobs:
                 raise ConnectionError("iteration_repeated")
         overrides = (preview.get("route") or {}).get("parameter_overrides") or {}
         return dict(plan=plan, preset=plan["preset_id"], prompt=preview["prompt"], preview=fingerprint(preview), snapshot=cache,
+                    cloud_binding=preview.get("cloud_binding", ""),
+                    cloud_route=(preview.get("route") or {}).get("task_method", "") in
+                                ("cloud_image_generate", "scene_cloud_image_generate"),
                     duration=overrides.get("scene_video_duration"), parameter_changes=parameter_changes,
                     cast_reference_video=bool(contract),
                     messages=[*messages, {"role": "assistant", "content": prompt}])
@@ -809,6 +936,8 @@ class Jobs:
                     return False
                 if self.stopped.is_set() and state != "submitting":
                     return False
+                if next_state == "submitting" and not self._admit_submission(job):
+                    return False
                 self.change(job, next_state, **changes)
                 return True
 
@@ -819,6 +948,12 @@ class Jobs:
                     raise ConnectionError("iteration_repeated")
                 commit("choosing" if result.get("choice") else "ready", **result)
             elif state == "confirmed":
+                if job.get("approval_id"):
+                    self.connect(studio)
+                    with self.lock:
+                        if (self.items.get(job["id"]) is not job or job["state"] != state
+                                or not self._admit_submission(job)):
+                            return
                 if self.direct:
                     return self.dispatch_workflow(studio, job)
                 if job.get("cast") or job.get("sample"):
@@ -830,6 +965,12 @@ class Jobs:
                 checked = studio.preview(job["plan"])
                 if fingerprint(checked) != job["preview"]:
                     return commit("paused", error="preview_changed")
+                if self.backend == "cloud":
+                    if not commit("submitting"):
+                        return
+                    state = "submitting"
+                    assets = studio.generate(job["plan"], lambda: self.stopped.is_set() or job["state"] != state)
+                    return commit("assessing" if job.get("iterate") else "review", assets=assets, percent=1)
                 request_id = job.get("attempt_id", job["id"])
                 if not job.get("sample") and not (self.agent.remote or self.agent.independent):
                     high_vram = bool(job.get("cast_reference_video")) and sum(
@@ -840,6 +981,8 @@ class Jobs:
                 state = "submitting"
                 extra = (dict(preview_fingerprint=checked["preview_fingerprint"], instruction=job["instruction"])
                          if job["task"] == "workflow" else {})
+                if checked.get("cloud_binding"):
+                    extra["expected_cloud_binding"] = checked["cloud_binding"]
                 result = studio.submit(job["plan"], request_id, **extra)
                 if not result.get("run_id") or not result.get("status_url"):
                     raise ConnectionError("unexpected_run")
@@ -895,7 +1038,10 @@ class Jobs:
                                                 original=exc.original)
                 if repair:
                     return commit(repair[0], **repair[1])
-            if state == "submitting":
+            if state == "submitting" and self.backend == "cloud" and code in (
+                    "image_api_auth", "image_api_rejected", "image_api_output", "image_api_changed"):
+                commit("failed", error=code)
+            elif state == "submitting":
                 commit("uncertain", error="submission_uncertain")
             elif code == "busy":
                 self.due[job["id"]] = time.monotonic() + 2
@@ -942,7 +1088,7 @@ class Jobs:
                 else:
                     self.agent.client.close()
             with self.lock:
-                if cancelled():
+                if cancelled() or not self._admit_submission(job):
                     return
                 # Persist the caller-issued UUID before POST. A lost response can only lead to polling.
                 self.change(job, "submitting", run_id=run_id, resumed=time.time())

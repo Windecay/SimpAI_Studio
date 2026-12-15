@@ -12,6 +12,7 @@ const archive = (() => {
         id:chat.id, revision:chat.revision || 0, name:chat.name || "", draft:chat.draft || "", followup:chat.followup || "",
         thinking:!!chat.thinking, system_prompt:chat.system_prompt, turns:plainTurns(chat),
         ...(chat.reasoning_effort ? {reasoning_effort:chat.reasoning_effort} : {}),
+        ...(chat.control_vector ? {control_vector:chat.control_vector} : {}),
         ...skillDesk.options(chat),
         ...(!chat.roleplay && !chat.ticket && chat.project ? {project:chat.project} : {}),
         ...(!chat.roleplay && chat.goal ? {goal:chat.goal} : {}),
@@ -22,13 +23,15 @@ const archive = (() => {
         ...(chat.ticket ? {ticket:chat.ticket} : {})
     });
     const trigger = $("#promptOpen");
-    for (const el of document.querySelectorAll("#chatMenu button,#promptDialog button,#promptTitle,#promptScope,#promptOpen span,.prompt-name span")) {
+    for (const el of document.querySelectorAll("#chatMenu button,#promptDialog button,#promptTitle,#promptScope,#promptOpen span,.prompt-name span,#vectorSetting span,#vectorSetting p")) {
         el.textContent = t(el.textContent);
     }
     function status() {
         if (!current) return;
-        trigger.classList.toggle("configured", !!current.system_prompt);
+        const projected = !!vectorFor(current).control_vector;
+        trigger.classList.toggle("configured", !!current.system_prompt || projected);
         trigger.title = t("System prompt") + " · " + t(current.system_prompt ? "Configured for this chat" : "No custom prompt");
+        if (projected) trigger.title += " · " + t("Projection on");
         trigger.setAttribute("aria-label", trigger.title);
         const notice = $("#archiveNotice");
         const conflict = current.error === "chat_changed";
@@ -80,7 +83,7 @@ const archive = (() => {
             if (serial !== selection || !chats.includes(chat) || reading) return;
             // Job updates may arrive while loading; never replace the live task cards.
             data.turns.push(...chat.turns.filter(row => row.job || row.jobInput));
-            Object.assign(chat, {background:null, goal:null, permission:"ask", project:null}, data, {unloaded:false, title:""});
+            Object.assign(chat, {background:null, goal:null, permission:"ask", project:null, control_vector:""}, data, {unloaded:false, title:""});
             const last = data.turns.filter(row => !row.job && !row.jobInput).at(-1);
             if (last?.incomplete && !chat.background) {
                 for (const entry of last.activity || []) {
@@ -256,6 +259,8 @@ const archive = (() => {
     trigger.onclick = () => {
         if (!current) return;
         editTarget = current;
+        $("#vectorSetting").hidden = !vectorKey;
+        $("#controlVector").checked = !!vectorFor(current).control_vector;
         $("#saveTemplate").hidden = !!current.ticket;
         $("#templateEditor").hidden = true;
         $("#templateName").value = "";
@@ -314,7 +319,9 @@ const archive = (() => {
     };
     $("#promptApply").onclick = () => {
         if (current !== editTarget) return;
-        if (editor.value !== current.system_prompt) {
+        const changed = vectorKey && $("#controlVector").checked !== !!vectorFor(current).control_vector;
+        if (changed) current.control_vector = $("#controlVector").checked ? vectorKey : "";
+        if (changed || editor.value !== current.system_prompt) {
             current.system_prompt = editor.value;
             save(current);
             status();

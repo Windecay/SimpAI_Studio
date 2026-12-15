@@ -129,6 +129,11 @@ def _turn(row, *, story=False, variant=False):
             result[key] = [text(item, 2048) for item in row[key]]
     if row["role"] == "assistant" and "activity" in row:
         result["activity"] = _activity(row["activity"])
+    if not story and row["role"] == "assistant" and isinstance(row.get("creation"), dict):
+        info = row["creation"]
+        result["creation"] = dict(creation_issue=text(info.get("creation_issue"), 100),
+                                  creation_request=text(info.get("creation_request"), 16000),
+                                  video=info.get("video") is True)
     if not story and row["role"] == "assistant" and row.get("goal_state") in standalone_goal.STATES:
         result["goal_state"] = row["goal_state"]
     if not story and row["role"] == "assistant" and "castDraft" in row:
@@ -165,6 +170,8 @@ def _conversation(body, default):
     }
     if "reasoning_effort" in body:
         record["reasoning_effort"] = chat_effort(body, remote=False)
+    if body.get("control_vector") in ("qwen4", "flash-next"):
+        record["control_vector"] = body["control_vector"]
     if "roleplay" not in body:
         if "project" in body:
             # The sidebar stores a grouping label only. No path, handle or execution grant.

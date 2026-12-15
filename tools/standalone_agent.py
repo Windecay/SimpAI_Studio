@@ -1,6 +1,6 @@
 """Launcher child. The private control channel is stdin/stdout; the web listener is loopback only."""
 import errno
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -45,6 +45,7 @@ STATIC = {
     "/cast.js": (WEB / "cast.js", "text/javascript"),
     "/cast_samples.js": (WEB / "cast_samples.js", "text/javascript"),
     "/jobs.js": (WEB / "jobs.js", "text/javascript"),
+    "/image_api.js": (WEB / "image_api.js", "text/javascript"),
     "/vlm_file_workspace.js": (WEB.parent / "vlm_file_workspace.js", "text/javascript"),
     "/vlm_workspace_preview.js?v=2": (WEB.parent / "vlm_workspace_preview.js", "text/javascript"),
     "/vendor/es-module-lexer-1.7.0.js": (WEB.parent / "vendor" / "es-module-lexer-1.7.0.js", "text/javascript"),
@@ -140,16 +141,22 @@ class Handler(BaseHTTPRequestHandler):
                         "engine": agent.engine, "background": background.active() if background else {},
                         "folder_owner": self.server.conversations.folder_owner,
                         "reasoning_efforts": agent.reasoning_efforts,
+                        "control_vector": agent.control_vector, "vector_default": agent.vector_default,
                         "remote": agent.remote, "independent": agent.independent, "tools": not agent.remote or agent.client.tools,
                         "studio": bool(getattr(self.server, "jobs", None) and self.server.jobs.studio)})
         elif self.path == "/jobs":
-            items = self.server.jobs.public() + self.server.comfy.public()
+            items = self.server.jobs.public() + self.server.comfy.public() + self.server.cloud.public()
             self.reply({"jobs": sorted(items, key=lambda j: j["created"], reverse=True),
-                        "studio": bool(self.server.jobs.studio), "comfy": bool(self.server.comfy.studio)})
+                        "connections": {"studio": self.server.jobs.connection_state,
+                                        "comfy": self.server.comfy.connection_state},
+                        "approvals": [grant for owner in (self.server.jobs, self.server.comfy, self.server.cloud)
+                                      for grant in owner.approval_status()],
+                        "studio": bool(self.server.jobs.studio), "comfy": bool(self.server.comfy.studio), "cloud": True})
         elif self.path.startswith("/result/"):
             try:
                 _, _, job_id, index = self.path.split("/")
-                jobs = self.server.comfy if job_id in self.server.comfy.items else self.server.jobs
+                jobs = next(owner for owner in (self.server.jobs, self.server.comfy, self.server.cloud)
+                            if job_id in owner.items)
                 studio = jobs.studio
                 if not studio or not index.isdecimal():
                     raise ValueError()
@@ -204,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
         from modules.agent_mcp_client import ConnectionError
         agent = self.server.agent
         api = self.path == "/v1/chat/completions"
-        if self.path not in ("/chat", "/task-resume", "/task-reply", "/workspace", "/resources", "/cancel", "/jobs", "/position", "/file-result", "/command-decision", "/conversations", "/roleplay", "/skills", "/model-memory") and not api:
+        if self.path not in ("/chat", "/task-resume", "/task-reply", "/workspace", "/resources", "/cancel", "/jobs", "/image-api", "/position", "/file-result", "/command-decision", "/conversations", "/roleplay", "/skills", "/model-memory") and not api:
             return self.error("not_found", 404)
         try:
             size = int(self.headers.get("Content-Length", 0))
@@ -259,6 +266,10 @@ class Handler(BaseHTTPRequestHandler):
                         background = getattr(self.server, "background", None)
                         result = (background.conversation(body, agent.instruction) if background else
                                   self.server.conversations.action(body, agent.instruction, self.server.lang))
+                        if body.get("action") == "delete" and hasattr(self.server, "cloud"):
+                            for owner in (self.server.jobs, self.server.comfy, self.server.cloud):
+                                owner.clear_approvals(body["id"])
+                            self.server.cloud.studio.delete_chat(body["id"])
                 except RevisionConflict:
                     return self.error("chat_changed", 409)
                 except ConnectionError as exc:
@@ -266,9 +277,17 @@ class Handler(BaseHTTPRequestHandler):
                 except (sqlite3.Error, OSError):
                     return self.error("storage_failed", 503)
                 return self.reply(result)
-            if self.path == "/jobs":
+            if self.path in ("/jobs", "/image-api"):
                 try:
-                    jobs = self.server.comfy if body.get("backend") == "comfy" else self.server.jobs
+                    if self.path == "/image-api":
+                        cloud = self.server.cloud
+                        with cloud.lock:
+                            result = cloud.studio.settings(body)
+                            if body["action"] != "status":
+                                cloud.clear_approvals(body["chat"])
+                        return self.reply(result)
+                    jobs = {"studio": self.server.jobs, "comfy": self.server.comfy,
+                            "cloud": self.server.cloud}[body.get("backend", "studio")]
                     return self.reply(jobs.action(body))
                 except ConnectionError as exc:
                     return self.error(exc.code, 409)
@@ -332,6 +351,12 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 from modules.vlm_document_runtime import normalize_documents
                 body["system_prompt"] = system_prompt(body, agent.instruction)
+                from modules.strata_vectors import selection
+                if "control_vector" in body:
+                    try:
+                        selection(body["control_vector"], agent.control_vector)
+                    except ValueError as exc:
+                        return self.error(str(exc))
                 if not isinstance(body.get("thinking", False), bool):
                     raise ValueError()
                 chat_effort(body, remote=agent.remote)
@@ -447,6 +472,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error("cancelled", 409)
             if api:
                 agent.update("generating")
+                if agent.control_vector:
+                    body["experimental_speed_projection"] = False
             if api and not body.get("stream"):
                 return self.reply(agent.client.chat(**body))
             self.headers_for(200, "text/event-stream" if api else "application/x-ndjson")
@@ -509,6 +536,33 @@ class ChatServer(ThreadingHTTPServer):
     allow_reuse_port = False
 
 
+class ArchiveStartupError(Exception):
+    """A local archive failed to open, independently of the inference engine."""
+
+
+@contextmanager
+def opening_archive():
+    try:
+        yield
+    except sqlite3.Error as exc:
+        # Extended result codes keep the primary SQLite error in the low byte.
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+        reason = {
+            sqlite3.SQLITE_CANTOPEN: "open",
+            sqlite3.SQLITE_PERM: "access",
+            sqlite3.SQLITE_READONLY: "access",
+            sqlite3.SQLITE_LOCKED: "busy",
+            sqlite3.SQLITE_BUSY: "busy",
+            sqlite3.SQLITE_FULL: "full",
+            sqlite3.SQLITE_CORRUPT: "invalid",
+            sqlite3.SQLITE_NOTADB: "invalid",
+        }.get(code, "io")
+        raise ArchiveStartupError(reason) from exc
+    except OSError as exc:
+        reason = "access" if isinstance(exc, PermissionError) else "full" if exc.errno == errno.ENOSPC else "open"
+        raise ArchiveStartupError(reason) from exc
+
+
 def chat_server(port, archive=None):
     # Some Windows hosts allocate low ephemeral ports (e.g. 4045, 6668)
     # on which the browser refuses to open an otherwise healthy chat.
@@ -532,7 +586,8 @@ def chat_server(port, archive=None):
             continue
         if archive and not preferred:
             try:
-                archive.remember_browser_port(server.server_port)
+                with opening_archive():
+                    archive.remember_browser_port(server.server_port)
             except Exception:
                 server.server_close()
                 raise
@@ -552,24 +607,30 @@ def serve(options):
     agent = load_agent(options, notify)
     stopped = threading.Event()
     directory = strata_shared.agent_home() / "data"
-    archive = Conversations(directory)
+    with opening_archive():
+        archive = Conversations(directory)
     with chat_server(int(options.get("port", 0)), archive) as server:
         server.agent = agent
         server.conversations = archive
         server.lang = "en" if options.get("language") == "en" else "cn"
         server.background = Background(agent, server.conversations, server.lang)
-        server.jobs = Jobs(agent, options, server.lang)
-        server.stories = StudioStories(server.jobs, directory, server.lang)
-        server.comfy = Jobs(agent, options, server.lang, backend="comfy")
+        with opening_archive():
+            server.jobs = Jobs(agent, options, server.lang, directory)
+            server.stories = StudioStories(server.jobs, directory, server.lang)
+            server.comfy = Jobs(agent, options, server.lang, directory, backend="comfy")
+            server.cloud = Jobs(agent, options, server.lang, directory, backend="cloud")
         server.jobs.peer, server.comfy.peer = server.comfy, server.jobs
-        for jobs in (server.jobs, server.comfy):
+        server.jobs.cloud = server.cloud
+        backends = (server.jobs, server.comfy, server.cloud)
+        for jobs in backends:
+            jobs.media_peers = tuple(other for other in backends if other is not jobs)
             threading.Thread(target=jobs.run, name="agent-" + jobs.backend, daemon=True).start()
         server.ui_key, server.api_key = options["ui_key"], "" if agent.remote else options.get("api_key")
         server.address = f"127.0.0.1:{server.server_port}"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         notify(ready=True, port=server.server_port, model=agent.model, vision=agent.vision, shared=strata_shared.enabled(),
                independent=agent.independent, engine=agent.engine, context=agent.ctx, memory_controls=True,
-               model_key="" if agent.remote else model_key(options["model"]))
+               model_key="" if agent.remote else model_key(options))
         if strata_shared.enabled():
             threading.Thread(target=agent.watch_shared_state, args=(stopped,), daemon=True).start()
         if not agent.remote and options.get("monitor_resources") is True:
@@ -609,6 +670,7 @@ def serve(options):
             stopped.set()
             server.jobs.stopped.set()
             server.comfy.stopped.set()
+            server.cloud.stopped.set()
             agent.stop_tasks()
             server.shutdown()
             agent.client.close()
@@ -649,11 +711,12 @@ if __name__ == "__main__":
             from modules.standalone_budget import estimate
             from modules.standalone_inference import model_key
             options = json.loads(sys.stdin.readline())
-            key = model_key(options["model"])
+            key = model_key(options)
             try:
                 budget = estimate(options, benchmark=True)
             except ValueError as exc:
-                if str(exc) not in ("model_context", "kv_flash", "kv_resident", "invalid_tuning"):
+                from modules.strata_components import COMPONENT_ERRORS
+                if str(exc) not in COMPONENT_ERRORS | {"model_context", "kv_flash", "kv_resident", "invalid_tuning"}:
                     raise
                 notify(model_key=key, error=str(exc))
             else:
@@ -668,9 +731,14 @@ if __name__ == "__main__":
                 guard = runtime_access()
             with guard:
                 serve(options)
+    except ArchiveStartupError as exc:
+        # Existing launchers know storage_failed; newer ones can offer a specific remedy.
+        notify(error="storage_failed", reason=str(exc), kind=type(exc.__cause__).__name__)
+        sys.exit(1)
     except Exception as exc:
+        from modules.strata_components import COMPONENT_ERRORS
         known = {"model_component", "missing_shard", "missing_projector", "model_context",
-                 "invalid_tuning", "unsupported_tuning", "kv_flash", "kv_resident", "missing_mtp", "context"}
+                 "invalid_tuning", "unsupported_tuning", "kv_flash", "kv_resident", "missing_mtp", "context"} | COMPONENT_ERRORS
         notify(error=str(exc) if isinstance(exc, ValueError) and str(exc) in known else
                "missing_runtime" if isinstance(exc, ImportError) else
                "port_busy" if getattr(exc, "errno", None) in (98, 10048) else

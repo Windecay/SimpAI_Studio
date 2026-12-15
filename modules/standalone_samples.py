@@ -41,7 +41,7 @@ def handle(bridge, studio, identity, body):
             instruction = sheet_prompt(card)
         request = dict(action="plan", chat=chat, task="text_to_audio" if kind == "audio" else "text_to_image",
                        instruction=instruction, preset=body.get("preset", "") if kind == "image" else "",
-                       sources=[], followup="", system_prompt="")
+                       sources=[], followup="", system_prompt="", control_vector=body.get("control_vector", ""))
         return jobs.action(request, expected_studio=studio, expected_binding=binding, sample=sample)
     with jobs.lock:
         bridge._current(studio)

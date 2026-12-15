@@ -1989,6 +1989,7 @@ def canvas_vlm_run(payload, stream_callback=None):
             try:
                 with strata_runtime.session(
                     version_config, modules.config.paths_LLM, n_ctx=model_status["n_ctx"],
+                    control_vector=params.get("control_vector"),
                     mtp=mtp_requested if "load_mtp" in params else None,
                     keep=params.get("keep_model_loaded", not params.get("free_after")),
                     cancelled=cancel_local_inference,
@@ -2004,7 +2005,12 @@ def canvas_vlm_run(payload, stream_callback=None):
                         strata_runtime.close()
             except GpuTaskCancelled:
                 return _canvas_vlm_cancelled_response(project_id, node_id, conversation_id, request_id, mode)
-            except Exception:
+            except Exception as exc:
+                if isinstance(exc, ValueError) and str(exc) in ("vector_incompatible", "vector_unavailable", "vector_conflict"):
+                    return {"ok": False, "error": str(exc),
+                            "details": "请刷新模型列表，或关闭「拒答投影」后重试。向量文件缺失或损坏时请更新 Studio。"
+                            if (payload.get("state") or {}).get("__lang") == "cn"
+                            else "Refresh the model list or disable projection. Update Studio if the vector is missing or damaged."}
                 logger.exception("Strata inference failed")
                 return {"ok": False, "error": "strata_inference_failed",
                         "details": "Strata 推理失败，请查看服务日志。" if (payload.get("state") or {}).get("__lang") == "cn"

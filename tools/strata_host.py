@@ -13,17 +13,15 @@ from modules import strata_shared as ipc
 
 
 def identity(spec):
-    from modules.vlm_model_catalog import gguf_split_paths
-    files = [*gguf_split_paths(spec["model_path"]), spec.get("projector"), spec.get("shard2"), spec.get("mtp")]
+    from modules.strata_components import weight_files
+    from modules.strata_vectors import PROFILES
     stamps = []
-    for filename in files:
-        if filename:
-            path = Path(filename).resolve(strict=True)
-            stat = path.stat()
-            stamps.append((os.path.normcase(str(path)), stat.st_size, stat.st_mtime_ns))
-        else:
-            stamps.append(None)
-    return (stamps, spec["context_size"], spec["drafting"], spec.get("engine", "strata"),
+    for filename in weight_files(spec):
+        path = Path(filename).resolve(strict=True)
+        stat = path.stat()
+        stamps.append((os.path.normcase(str(path)), stat.st_size, stat.st_mtime_ns))
+    vector = PROFILES[spec["vector"]].sha256 if spec.get("vector") else ""
+    return (stamps, vector, spec["context_size"], spec["drafting"], spec.get("engine", "strata"),
             spec.get("handler"), json.dumps(spec.get("tuning", {}), sort_keys=True))
 
 

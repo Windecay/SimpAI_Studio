@@ -314,15 +314,24 @@ def benchmark_fits(row):
 
 def estimate(options, *, benchmark=False):
     spec = inference.model_spec(options, inference.context_size(options["context"]))
-    paths = [Path(p) for p in gguf.gguf_split_paths(spec["model_path"])]
-    if spec.get("shard2") and Path(spec["shard2"]) not in paths:
-        paths.append(Path(spec["shard2"]))
+    paths = [Path(p) for p in inference.components.model_files(spec)]
     meta, tensors = _header(paths[0])
     for path in paths[1:]:
         tensors.update(_header(path)[1])
     hardware = available(cpu=spec.get("tuning", {}).get("gpu_layers") == 0)
     vision = Path(spec["projector"]).stat().st_size if spec.get("projector") else 0
-    draft = Path(spec["mtp"]).stat().st_size if spec.get("mtp") else 0
+    drafter = spec.get("dflash2") or spec.get("mtp")
+    draft = 0
+    if drafter:
+        path = Path(drafter)
+        if path.is_dir():
+            draft = sum(p.stat().st_size for p in path.glob("*.bin"))
+        elif spec.get("mtp"):
+            # A full Qwen4 GGUF can donate its MTP layer without loading its trunk twice.
+            _, weights = _header(path)
+            draft = sum(size for name, size in weights.items() if name.startswith("blk.40.")) or path.stat().st_size
+        else:
+            draft = path.stat().st_size
     strata = spec.get("engine", "strata") == "strata"
     layout = _layout(meta, spec["context_size"], spec.get("tuning", {}), strata)
     inventory = _inventory(tensors, layout[0], strata) if layout else None
@@ -331,6 +340,8 @@ def estimate(options, *, benchmark=False):
         return plan(dict(spec, tuning=values), meta, tensors, hardware, vision, draft, inventory=inventory)
 
     result = evaluate(spec.get("tuning", {}))
+    if spec.get("vector"):
+        result["control_vector"] = spec["vector"]
     if layout:
         result["recommendation"] = _recommend(spec, meta, hardware, evaluate)
         if benchmark:

@@ -1932,6 +1932,12 @@ def _custom_runtime_params(payload):
     custom = payload.get("custom_api") if isinstance(payload.get("custom_api"), dict) else {}
     version = str(payload.get("version") or "").strip()
     if version.startswith("strata:"):
+        from modules.strata_vectors import PROFILES
+        key = payload.get("control_vector")
+        if key not in ("", None):
+            if not isinstance(key, str) or key not in PROFILES:
+                raise ValueError("vector_incompatible")
+            return version, {"control_vector": key}
         return version, {}
     profile_version = vlm_api_profiles.resolve_profile_version(version)
     if profile_version:
@@ -5937,7 +5943,7 @@ def _run_memory_repair(payload, stream_callback=None):
     model_payload = {
         key: payload[key] for key in (
             "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "context_window",
-            "load_mtp", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
+            "load_mtp", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
             "agent_routing", "agent_routing_local_version", "agent_routing_api_profile",
             "agent_routing_api_profile_version",
         ) if key in payload
@@ -6016,7 +6022,7 @@ def _run_outline_draft(payload, stream_callback=None):
     model_payload = {
         key: payload[key] for key in (
             "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "context_window",
-            "load_mtp", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
+            "load_mtp", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
             "agent_routing", "agent_routing_local_version", "agent_routing_api_profile",
             "agent_routing_api_profile_version",
         ) if key in payload
@@ -6070,7 +6076,7 @@ def _run_player_draft(payload, stream_callback=None):
     model_payload = {
         key: payload[key] for key in (
             "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "context_window",
-            "load_mtp", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
+            "load_mtp", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
             "agent_routing", "agent_routing_local_version", "agent_routing_api_profile",
             "agent_routing_api_profile_version",
         ) if key in payload
@@ -6126,7 +6132,7 @@ def _run_input_polish(payload, stream_callback=None):
     model_payload = {
         key: payload[key] for key in (
             "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "context_window",
-            "load_mtp", "unload_after_chat", "user_did", "lang", "__lang",
+            "load_mtp", "control_vector", "unload_after_chat", "user_did", "lang", "__lang",
             "conversation_id", "request_id",
         ) if key in payload
     }
@@ -6185,7 +6191,7 @@ def _run_skill_draft(payload, stream_callback=None):
     model_payload = {
         key: payload[key] for key in (
             "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx",
-            "load_mtp", "unload_after_chat", "user_did", "lang", "__lang", "request_id",
+            "load_mtp", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "request_id",
         ) if key in payload
     }
     model_payload.update({
@@ -6263,7 +6269,7 @@ def _run_creative_result_review(payload, stream_callback=None):
     if cancelled():
         return {"ok": False, "cancelled": True, "error": "Stopped."}
     model_payload = {key: payload[key] for key in (
-        "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "load_mtp",
+        "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "load_mtp", "control_vector",
         "unload_after_chat", "user_did", "lang", "__lang", "request_id",
     ) if key in payload}
     model_payload.update({"chat_mode": "raw", "images": images, "message": instruction,

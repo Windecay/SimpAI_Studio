@@ -126,8 +126,10 @@ def assess(jobs, studio, job):
 def child(parent, review):
     """Copy only approved inputs and routing. No run, confirmation, snapshot or previous output handles."""
     data = {k: copy.deepcopy(parent[k]) for k in (
-        "binding", "model", "lang", "chat", "system_prompt", "instruction", "followup", "history", "task", "preset",
-        "inputs", "sources", "cast", "versions", "selected_lora", "selected_profile", "goal", "assess_index") if k in parent}
+        "binding", "model", "lang", "chat", "system_prompt", "control_vector", "vector_digest",
+        "instruction", "followup", "history", "task", "preset",
+        "inputs", "sources", "cloud", "requested_output", "cast", "versions", "selected_lora", "selected_profile",
+        "goal", "assess_index") if k in parent}
     data.update(id=uuid.uuid4().hex, created=time.time(), state="planning", parent_id=parent["id"],
                 iteration=parent.get("iteration", 0) + 1, prior_preview=parent["preview"],
                 prior_plan=copy.deepcopy(parent["plan"]), feedback={

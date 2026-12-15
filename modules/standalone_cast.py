@@ -266,6 +266,7 @@ def handle(bridge, studio, token, identity, library, body):
                           bridge=bridge, chat=body.get("source_chat", body["chat"]))
         bridge._session(studio, ticket, "characters.read")
         result = bridge.jobs.action(dict(action="plan", chat=body["chat"], instruction=body["instruction"],
+                                    control_vector=body.get("control_vector", ""),
                                     task=casting["task"], preset=body.get("preset", ""), followup="", sources=[],
                                     system_prompt=body.get("system_prompt", ""), skill_names=body.get("skill_names", [])),
                                     expected_studio=studio, expected_binding=fingerprint(studio.client.binding(identity)),

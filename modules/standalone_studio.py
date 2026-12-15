@@ -50,6 +50,7 @@ class Studio:
         self.calls = {}
         self.reads = None
         self.scopes = None
+        self.authorization = None
         self.pairing = None
 
     def connect(self):
@@ -57,6 +58,7 @@ class Studio:
             authenticated = self.client.authenticate()
             if isinstance(authenticated, tuple):
                 self.scopes = authenticated[1].get("authorization", {}).get("scopes")
+                self.authorization = authenticated[1].get("authorization", {}).get("id")
             if not self.index:
                 caps = self.client.call("GET", "api/v1/capabilities")
                 if caps.get("service") != "SimpAI Studio" or not caps.get("tool_index_url"):
@@ -308,6 +310,7 @@ class Studio:
                 route.get("parameter_profile_fingerprint") != plan.get("expected_parameter_profile_fingerprint")):
             raise ConnectionError("preview_changed")
         return {**{key: preview.get(key) for key in ("preset_id", "prompt", "parameter_values")},
+                **({"cloud_binding": preview["cloud_binding"]} if preview.get("cloud_binding") else {}),
                 "model_fingerprint": (preview.get("models") or {}).get("model_fingerprint"),
                 "route": {key: route.get(key) for key in ("task", "theme", "task_method", "parameter_profile_fingerprint",
                                                           "parameter_overrides", "media_bindings")},
@@ -318,7 +321,7 @@ class Studio:
             return self.tool("simpai.tts.submit", **plan, request_id=request_id)
         if "workflow_id" in plan:
             return self.tool("simpai.workflows.submit", **plan, request_id=request_id, **options)
-        return self.tool("simpai.runs.submit", **plan, request_id=request_id)
+        return self.tool("simpai.runs.submit", **plan, request_id=request_id, **options)
 
     def upload(self, url):
         return self.tool("simpai.assets.upload", data_url=url, name="reference.webp")["asset_id"]

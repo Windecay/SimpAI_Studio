@@ -191,6 +191,8 @@ class PlanRequest(RequestModel):
 
 
 class RunRequest(PlanRequest):
+    expected_cloud_binding: str = Field(default="", pattern=r"^(?:[0-9a-f]{64})?$",
+                                        description="Opaque image provider binding returned by preview.")
     request_id: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.:-]+$", description="Idempotency key scoped to the authenticated user. Reuse only for retries of the same request.")
 
 

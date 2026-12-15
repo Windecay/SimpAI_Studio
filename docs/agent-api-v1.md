@@ -1271,3 +1271,21 @@ Original采用输入尺寸作为基准，继续执行已有量化、倍率和预
 没有精确记录时，继续支持唯一的大小写无关匹配；有多个候选时返回`parameter_profile_ambiguous`，不能任意选择。已有记录仍可按原名称读取和更新，新存储方式不要求客户端迁移文件。
 
 本次验证为隔离身份／临时目录中的保存、读取、更新、删除和API回归，未操作真实用户目录，也未进行实际Studio／浏览器／生产身份或部署验收。
+
+## 2026-12-13：角色库与剧本选角
+
+授权后从 `capabilities` 读取 `roleplay_library` 和 `visual_library`，按返回 URL 访问，保留服务部署前缀。这些接口供用户操作的选卡窗口使用，不加入模型工具目录。旧服务没有相应能力时仍可在独立窗写卡和导入文件。
+
+| 能力 | 请求 | 多用户配对权限（另需 `read`） |
+| --- | --- | --- |
+| RP 列表、详情 | `GET roleplay_library.characters_url`、`GET roleplay_library.character_url` | `roleplay.read` |
+| 视听列表、详情 | `GET visual_library.characters_url`、`GET visual_library.character_url` | `characters.read` |
+| 新建视听文字卡 | `POST visual_library.create_url` | `characters.create` |
+
+本机模式读取工作区，多用户模式须持有对应配对授权。默认配对不含这些权限；推理 Key 不能访问角色库。列表接受 `offset`、`limit`（默认 50，最多 100），返回 `characters`、`next_offset` 和 `binding_id`。视听列表另含 `folders`，只给出素材类型。按当前身份选择卡片，详情带上列表返回的 `id` 和 `fingerprint`；卡片变化返回 `character_changed`，重新选卡。RP 详情不返回原始导入包和私有素材；视听详情可包含当前身份的图片、音频素材 ID。
+
+创建时提供当前 `session.identity.binding_id` 作为 `expected_binding`，以及 `name`、可选的 `appearance`、`personality`、`voice_description` 和 `folder_id`。成功返回新 `id` 与 `binding_id`，不接受覆盖目标 ID、文件路径和任意媒体。若创建响应丢失，先刷新列表核对，避免重复创建。
+
+当 `visual_library.sample_runs=true` 时，新建还可带 `samples`，最多一张定妆照和一段试音。每项包含 `kind`（`image` / `audio`）、`run_id` 和 `asset_id`；声音卡另可传 `sample_text` 保存台词。除新建权限外还要求 `characters.read`。服务按身份逐项查询已完成的图片或 Qwen TTS 任务，核实唯一输出、素材 ID、种类和文件校验值，再复制到角色资产目录。仅持有素材 ID 不足以挂入角色卡。制作样本本身仍走 `simpai.routes.preview` / `simpai.runs.submit` 和 `simpai.tts.preview` / `simpai.tts.submit`，分别确认，复用 Studio 任务队列与生成权限。
+
+独立 Agent 的剧本写卡只返回可编辑草稿。用户选定角色后，视频规划按角色顺序绑定素材、读取预置规范并预览，提示词模型只拿到文字与素材代号。确认提交仍要求原有生成权限，提交前复核身份、选卡版本和路线预览。详情见[剧本选角](standalone-roleplay.md#用当前模型写卡)。

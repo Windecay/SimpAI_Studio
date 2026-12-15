@@ -137,6 +137,7 @@ class ChatTask:
     space: object = None
     meter: TurnMetrics | None = None
     effort: str = "auto"
+    control_vector: str = ""
 
 
 class Agent:
@@ -147,6 +148,8 @@ class Agent:
         self.model = model
         self.ctx = ctx
         self.engine = "api" if remote else "strata"
+        self.control_vector = ""
+        self.vector_default = False
         self.reasoning_efforts = getattr(client, "reasoning_efforts", []) if remote else ["none", "on", *STRATA_CHAT_EFFORTS]
         self.sampling = {"max_tokens": 4096, "temperature": 0.65}
         self.vision = vision
@@ -433,6 +436,8 @@ class Agent:
                     if task.check_access:
                         task.check_access()
                     self.update("generating")
+                    if self.control_vector:
+                        options = dict(options, experimental_speed_projection=bool(task.control_vector))
                     if meter:
                         if self.engine == "llamacpp":
                             options = dict(options, _measure=True)
@@ -500,8 +505,15 @@ class Agent:
         goal = standalone_goal.Goal(body["goal"]) if "goal" in body else None
         history = checked_messages(body["messages"], self.vision, working=working)
         effort = chat_effort(body, remote=self.remote)
+        from modules.strata_vectors import selection
+        vector = selection(body.get("control_vector"), self.control_vector)
         if task:
-            task.meter = TurnMetrics(self.ctx, self.notify, emit if body.get("metrics") is True else None)
+            task.control_vector = vector
+            notify = self.notify
+            if self.control_vector and bool(vector) != self.vector_default:
+                # Live timing still belongs in the UI, but not in the launch profile's samples.
+                notify = lambda **event: self.notify(**event, different_projection=True)
+            task.meter = TurnMetrics(self.ctx, notify, emit if body.get("metrics") is True else None)
             task.effort = effort
         if body.get("skill_draft") is True:
             yield from standalone_skills.draft(self, task, history[-1]["content"], body["language"])
@@ -546,6 +558,31 @@ class Agent:
                     parts.append({"type": "image_url", "image_url": {"url": url}})
                 history = [*history[:-1], {"role": "user", "content": parts}]
         attached = documents.normalize_documents(body.get("documents"))
+        if (jobs and body.get("chat") and not goal and not attached and history[-1]["role"] == "user"
+                and (sources or isinstance(history[-1]["content"], str))):
+            from modules import standalone_creation as creation
+            from modules.agent_mcp_client import ConnectionError as CreationError
+            kind = creation.command(prompt)
+            if kind:
+                try:
+                    if permission == "read":
+                        raise CreationError("creation_read_only")
+                    draft = creation.draft(jobs, body, prompt, kind, cancelled.is_set)
+                except CreationError as exc:
+                    if cancelled.is_set() or exc.code == "cancelled":
+                        raise HarnessStopped("cancelled") from None
+                    yield {"text": creation.blocked(exc.code, jobs.lang), "creation_issue": exc.code,
+                           "creation_request": creation.request_text(body["messages"], prompt)[:16000], "video": kind == "video"}
+                    yield {"done": True, "finish": "stop"}
+                    return
+                if draft.get("existing"):
+                    yield {"text": ("已有对应任务，请查看原任务卡。未重复提交。" if jobs.lang == "cn" else
+                                    "This task already has a card. No duplicate was submitted."),
+                           "existing_job": draft["existing"]}
+                    yield {"done": True, "finish": "stop"}
+                    return
+                yield {"proposal": draft["id"], "done": True, "finish": "stop"}
+                return
         instruction = custom or "You are SimpAI Agent. Answer in the user's language."
         tools_available = not self.remote or self.client.tools
         if goal:
@@ -607,11 +644,17 @@ class Agent:
                 jobs.workflow_tool(registry, body, prompt)
             is_workflow = isinstance(prompt, str) and re.search(r"工作流|Comfy(?:UI|D)?|\bworkflow\b", prompt, re.I)
             jobs.chat_tools(registry, body, can_plan=can_plan and not is_workflow)
+            instruction += ("\nNever claim a media job is running or finished without a task receipt. "
+                            "Writing a prompt does not start generation. If no matching tool is available, "
+                            "direct the user to Create to check Studio, ComfyD or the direct image API.")
             if registry.get("workflow_plan"):
                 instruction += "\nFor the requested new Comfy workflow call workflow_plan alone. The user will review it."
             elif is_workflow:
                 instruction += ("\nFor workflow execution or revisions, direct the user to Create, select the intended "
                                 "ComfyD connection, and choose original, edit or new. Do not claim a workflow has run.")
+            if registry.get("image_api_plan"):
+                instruction += ("\nFor an explicit direct image request call image_api_plan alone for a preview. "
+                                "The user must approve it. Never request API keys in chat.")
             if registry.get("studio_plan"):
                 instruction += (
                     "\nFor an explicit request to create or edit an image or video, call studio_plan alone. "
@@ -724,6 +767,8 @@ class Agent:
             options = {"stream": True, "tools": offered, "stream_options": {"include_usage": True},
                        **self.sampling, "max_tokens": min(self.sampling["max_tokens"], self.ctx - 512)}
             options.update(self.thinking_options(effort))
+            if self.control_vector:
+                options["experimental_speed_projection"] = bool(vector)
             if cancelled.is_set() or time.monotonic() >= deadline:
                 raise HarnessStopped("cancelled")
             model_input = messages
@@ -795,7 +840,7 @@ class Agent:
             if any(not c.get("id") or c["name"] not in available for c in normalized):
                 raise HarnessStopped("invalid_tool_calls")
             planned, conflict = plan_tool_batch(normalized, completed, round_number)
-            if conflict or (len(batch) != 1 and any(c["name"] in ("studio_plan", "workflow_plan", "draft_cast", commands.NAME,
+            if conflict or (len(batch) != 1 and any(c["name"] in ("studio_plan", "workflow_plan", "image_api_plan", "draft_cast", commands.NAME,
                                                                    "run_workspace_tests", "ask_user") for c in normalized)):
                 raise HarnessStopped("invalid_tool_calls")
             messages.append({"role": "assistant", "content": text, "tool_calls": batch,
@@ -836,7 +881,7 @@ class Agent:
                     return
                 if (files or (task and task.space)) and result.get("code") in ("file_workspace_timeout", "tool_timeout", "file_workspace_unavailable"):
                     raise HarnessStopped("file_workspace_timeout" if result["code"] == "tool_timeout" else result["code"])
-                if call["name"] in ("studio_plan", "workflow_plan"):
+                if call["name"] in ("studio_plan", "workflow_plan", "image_api_plan"):
                     if not result.get("ok"):
                         raise HarnessStopped(result.get("code", "task_not_ready"))
                     yield {"proposal": result["data"]["id"], "done": True, "finish": "stop",
@@ -878,15 +923,15 @@ def load_agent(options, notify):
     independent = options.get("scheduling") == "independent"
     client = local.create_client(spec, snapshots=independent and options.get("snapshots"), cache_dir=options.get("cache_dir"))
     try:
-        info = client.validate()
-        if spec.get("tuning", {}).get("spec") and not info.get("mtp"):
-            raise ValueError("missing_mtp")
+        info = local.validate_client(client, spec)
         if not independent and strata_shared.enabled():
             client.close()
             client = strata_shared.SharedClient(spec)
         agent = Agent(client, info["model"], ctx, info["vision"], options.get("instruction", ""), notify,
                       independent=independent)
         agent.engine = spec.get("engine", "strata")
+        agent.control_vector = spec.get("vector", "")
+        agent.vector_default = bool(agent.control_vector and options.get("control_vector") == agent.control_vector)
         if agent.engine == "llamacpp":
             levels = local_efforts(spec.get("handler"))
             agent.reasoning_efforts = ["none", "on", *levels] if levels else []

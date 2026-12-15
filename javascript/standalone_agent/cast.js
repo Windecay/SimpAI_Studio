@@ -9,7 +9,7 @@ const castDesk = (() => {
     let serial = 0, lookup = 0, scope = "", catalog = [], origin, writing, timer, forStory = false;
     const call = async body => (await request("/roleplay", body)).json();
     const live = seq => dialog.open && serial === seq && current === origin;
-    const samples = createCastSamples({rows, add, call, fail:error => failed(error, serial)});
+    const samples = createCastSamples({rows, add, call, vector:() => vectorFor(origin), fail:error => failed(error, serial)});
     function clearRows() {
         for (const row of rows.children) row.samples?.dispose();
         rows.replaceChildren();
@@ -279,7 +279,7 @@ const castDesk = (() => {
         feedback.textContent = t("Drafting character cards…");
         updateCast();
         try {
-            const res = await request("/chat", {...task, cast_script:true, story_card:forStory, messages:[{role:"user",content:script.value}]});
+            const res = await request("/chat", {...task, ...vectorFor(origin), cast_script:true, story_card:forStory, messages:[{role:"user",content:script.value}]});
             for await (const event of events(res)) {
                 if (!live(seq) || writing !== task) return;
                 if (event.error) throw new Error(event.error);
@@ -304,12 +304,12 @@ const castDesk = (() => {
             const characters = Array.from(rows.children, row => row.value());
             const chat = origin.roleplay ? crypto.randomUUID() : origin.id;
             await call({action:"visual_video", ticket:scope, chat, source_chat:origin.id, instruction:script.value.trim(), characters,
-                system_prompt:origin.roleplay ? "" : origin.system_prompt, skill_names:origin.roleplay ? [] : origin.skill_names});
+                ...vectorFor(origin), system_prompt:origin.roleplay ? "" : origin.system_prompt, skill_names:origin.roleplay ? [] : origin.skill_names});
             if (!live(seq)) return;
             dialog.close();
             if (origin.roleplay) {
                 const target = chats.find(x => x.id === chat) || {id:chat, turns:[]};
-                Object.assign(target, {system_prompt:"", name:t("Video cast")});
+                Object.assign(target, {system_prompt:"", ...vectorFor(origin), name:t("Video cast")});
                 if (!chats.includes(target)) chats.unshift(target);
                 show(target);
                 archive.save(target);
