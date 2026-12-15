@@ -21,6 +21,7 @@ CREATIVE_READS = frozenset({
     "simpai.parameter_profiles.list", "simpai.parameter_profiles.get", "simpai.prompts.guidance",
     "simpai.prompts.validate", "simpai.prompts.tags", "simpai.skills.read",
 })
+PLAN_READS = frozenset({"simpai.routes.preview", "simpai.presets.get", "simpai.prompts.validate"})
 
 
 def model_data(value):
@@ -49,21 +50,28 @@ class Studio:
         self.index = None
         self.calls = {}
         self.reads = None
+        self.operations = frozenset()
+        self.can_generate = None
         self.scopes = None
         self.authorization = None
         self.pairing = None
 
-    def connect(self):
+    def connect(self, *, refresh=False):
         with self.lock:
             authenticated = self.client.authenticate()
             if isinstance(authenticated, tuple):
-                self.scopes = authenticated[1].get("authorization", {}).get("scopes")
-                self.authorization = authenticated[1].get("authorization", {}).get("id")
-            if not self.index:
+                session = authenticated[1]
+                self.scopes = session.get("authorization", {}).get("scopes")
+                self.authorization = session.get("authorization", {}).get("id")
+                self.can_generate = session.get("permissions", {}).get("can_generate")
+            if refresh or not self.index:
                 caps = self.client.call("GET", "api/v1/capabilities")
                 if caps.get("service") != "SimpAI Studio" or not caps.get("tool_index_url"):
                     raise ConnectionError("incompatible_studio")
                 self.index = caps["tool_index_url"]
+                self.reads = None
+                self.operations = frozenset()
+                self.calls.clear()
             return fingerprint(self.client.identity)
 
     def require_upload(self):
@@ -105,15 +113,17 @@ class Studio:
             if self.reads is None:
                 if not self.index:
                     self.connect()
-                names = set()
+                names, operations = set(), set()
                 url = self.index + "?limit=100"
                 for _ in range(4):
                     page = self.client.call("GET", url)
+                    operations.update(row["name"] for row in page["tools"])
                     names.update(row["name"] for row in page["tools"] if row.get("read_only") is True)
                     url = page.get("next_url")
                     if not url:
                         break
                 self.reads = (CREATIVE_READS | {"simpai.routes.preview"}).intersection(names)
+                self.operations = frozenset(operations)
             return self.reads
 
     def read_tool(self, name, args, context):
@@ -160,6 +170,8 @@ class Studio:
         preset = job.get("requested_preset", job["preset"])
         plan, choose = planner.text_generation_request(instruction, job["task"], preset, job["lang"],
                                                        inputs=job.get("inputs"))
+        if job.get("image_count"):
+            plan.setdefault("output", {})["count"] = min(4, job["image_count"])
         if job.get("sample"):
             plan["output"] = {"count":1, "width":1536, "height":1024}
         hint = job.get("profile_hint", "")
@@ -189,6 +201,9 @@ class Studio:
             if (not route.get("preset_id") or resolved.get("task") != plan["task"]
                     or resolved.get("status") not in ("ready", "needs_prompt")):
                 raise ConnectionError("task_not_ready")
+            if (route["preset_id"] == "GeneralAPIImage" or route.get("cloud_binding")
+                    or resolved.get("task_method") in ("cloud_image_generate", "scene_cloud_image_generate")):
+                raise ConnectionError("choose_image_provider")
             plan["preset_id"] = route["preset_id"]
             if resolved.get("theme"):
                 plan["theme"] = resolved["theme"]

@@ -15,7 +15,7 @@ import modules.flags as flags
 import modules.minimax_h3_prompt_compiler as minimax_h3_prompt_compiler
 import modules.prompt_actions as prompt_actions
 from modules.gpu_task_lock import serialize_gpu_task
-from modules import video_prompt_context, video_prompt_sampling
+from modules import video_prompt_context, video_prompt_sampling, vlm_reasoning_settings as reasoning
 import modules.util as util
 import enhanced.translator as translator
 import enhanced.superprompter as superprompter
@@ -83,6 +83,10 @@ class PromptActionOutputLimitError(RuntimeError):
 
 
 class PromptActionQualityError(RuntimeError):
+    pass
+
+
+class PromptActionMissingAnswerError(RuntimeError):
     pass
 
 
@@ -501,6 +505,16 @@ def _custom_llm_request_json(url, payload=None, api_key="", method="POST", timeo
 
 def _extract_openai_compatible_text(response):
     return extract_response_text(response)
+
+
+def _log_expansion_usage(metadata):
+    usage = metadata.get("usage") or {}
+    total = usage.get("completion_tokens", usage.get("output_tokens"))
+    thought = metadata.get("reasoning_tokens")
+    if type(total) is int and type(thought) is int and 0 <= thought <= total:
+        logger.info("Prompt expansion tokens: reasoning=%s answer=%s total=%s", thought, total - thought, total)
+    elif type(total) is int:
+        logger.info("Prompt expansion tokens: total=%s (reasoning not reported separately)", total)
 
 
 def _custom_vlm_image_to_data_url(image):
@@ -1292,6 +1306,7 @@ class VLM:
                 "vision_available": bool(cls.custom_supports_images),
                 "vision_status": "ready" if cls.custom_supports_images else "text_only",
                 "vision_file": "",
+                "expansion_efforts": reasoning.expansion_efforts("custom_api", api=cls.get_custom_settings()),
             }
         config_data = cls.get_version_config(version, scan_catalog=scan_catalog)
         if not config_data:
@@ -1312,6 +1327,9 @@ class VLM:
             "icon": "⚠" if (not exists or vision_missing) else "✓",
             "label": "Missing vision model" if exists and vision_missing else ("Ready" if exists else "Missing"),
             "missing_files": missing_files,
+            "expansion_efforts": reasoning.expansion_efforts(
+                config_data.get("backend") or ("llamacpp" if config_data.get("is_llamacpp") else ""),
+                config_data.get("chat_handler")),
             **vision,
         }
 
@@ -1592,6 +1610,7 @@ class VLM:
         request_payload = apply_thinking_settings(
             request_payload, enable_thinking, base_url=settings["base_url"],
             api_format=settings["api_format"], provider=settings.get("provider") or "",
+            reasoning_effort=reasoning.expansion_level(),
         )
         try:
             seed_value = int(seed)
@@ -1604,6 +1623,7 @@ class VLM:
             settings["api_format"],
             request_payload,
         )
+        reasoning.apply_expansion_api_settings(request_payload, settings)
         request_json_fn = _custom_llm_request_json
         request_control = {}
         if callable(cancel_check):
@@ -1619,6 +1639,8 @@ class VLM:
             **request_control,
         )
         metadata = extract_response_metadata(response)
+        if reasoning.expansion_budget():
+            _log_expansion_usage(metadata)
         if generation_capture.is_active():
             usage = response.get("usage") if isinstance(response, dict) else None
             usage = usage if isinstance(usage, dict) else {}
@@ -1913,11 +1935,17 @@ class VLM:
                         options["seed"] = seed
                     if not enable_thinking:
                         options["reasoning_effort"] = "none"
+                    elif reasoning.expansion_budget():
+                        options["reasoning_effort"] = reasoning.expansion_level()
+                        options["reasoning_budget_tokens"] = reasoning.expansion_budget()
                     if response_format is not None:
                         options["response_format"] = response_format
                     with strata_runtime.session(cfg, config.paths_LLM, n_ctx=VLM.n_ctx,
                                                 mtp=load_mtp, cancelled=cancel_check) as (client, _):
-                        choice = client.chat(messages, **options)["choices"][0]
+                        response = client.chat(messages, **options)
+                        if reasoning.expansion_budget():
+                            _log_expansion_usage(extract_response_metadata(response))
+                        choice = response["choices"][0]
                         if reject_truncated and choice.get("finish_reason") == "length":
                             raise PromptActionOutputLimitError("Strata output limit reached.")
                         return choice["message"]["content"]
@@ -2064,14 +2092,44 @@ class VLM:
     def model_exists(self):
         return VLM.model_exists_for_version(VLM.current_version)
 
-    def _prompt_inference(self, image, *args, **kwargs):
-        """Apply the selected model's MTP default to this prompt operation only."""
+    def _prompt_inference(self, image, *args, expansion_effort="", **kwargs):
+        """Keep prompt-only sampling choices local to this inference, including second drafts."""
         if VLM.is_llamacpp:
             config_data = VLM.get_version_config(VLM.current_version, scan_catalog=False) or {}
             if config_data.get("prompt_mtp_default"):
                 kwargs.setdefault("load_mtp", image is None)
-        with video_prompt_context.adaptive_context(self):
-            return self.inference(image, *args, **kwargs)
+        level = reasoning.normalize_effort(expansion_effort)
+        api = None
+        if level:
+            api = VLM.get_custom_settings() if VLM.is_custom_version() else None
+            if level not in reasoning.expansion_efforts(VLM.backend, VLM.chat_handler, api=api):
+                level = ""
+        with video_prompt_context.adaptive_context(self), reasoning.expansion_request(level):
+            if level:
+                answer_tokens = kwargs.get("max_tokens", 2048)
+                kwargs["max_tokens"] = reasoning.expansion_output_limit(answer_tokens, api)
+                kwargs["enable_thinking"] = True
+                logger.info("Prompt expansion: effort=%s answer_tokens=%s request_limit=%s",
+                            level, answer_tokens, kwargs["max_tokens"])
+                if VLM.is_llamacpp and image is None:
+                    prompt = args[0] if args else kwargs.get("prompt")
+                    video_prompt_context.ensure_context(
+                        self, video_prompt_context.estimate_text_tokens(prompt)
+                        + video_prompt_context.estimate_text_tokens(kwargs.get("system_prompt"))
+                        + kwargs["max_tokens"] + 512)
+            try:
+                result = self.inference(image, *args, **kwargs)
+            except PromptActionOutputLimitError:
+                raise
+            except Exception as error:
+                if level and api is not None:
+                    # A rejected API request must not automatically submit a second, legacy expansion.
+                    logger.warning("API expansion failed with effort=%s: %s", level, type(error).__name__)
+                    raise PromptActionMissingAnswerError("API expansion failed.") from error
+                raise
+            if level and (not str(result or "").strip() or str(result).startswith("Error during inference:")):
+                raise PromptActionMissingAnswerError("No final prompt after reasoning.")
+            return result
 
     def extended_prompt_with_skills(
         self,
@@ -2243,6 +2301,8 @@ class VLM:
                     seed=-1,
                     system_prompt=system_prompt,
                     enable_thinking=False,
+                    expansion_effort=(action_options.get("expansion_effort")
+                                      if action_id in {"smart_expand", "detailed_expand"} else ""),
                     reject_truncated=True,
                 )
                 cleaned = _superprompt_clean_output(
@@ -2289,7 +2349,7 @@ class VLM:
                         "Return the complete revised paragraph only, without reporting your checks."
                     )
             raise PromptActionQualityError("Detailed expansion failed the frame-description checks.")
-        except (PromptActionOutputLimitError, PromptActionQualityError):
+        except (PromptActionOutputLimitError, PromptActionQualityError, PromptActionMissingAnswerError):
             raise
         except Exception as exc:
             logger.warning("VLM prompt action failed; falling back to legacy prompt expansion: %s", exc)
@@ -2326,6 +2386,8 @@ class VLM:
         if skill_result:
             return skill_result
 
+        expansion_effort = (options.get("expansion_effort")
+                            if action_id == "smart_expand" and isinstance(options, dict) else "")
         if 'scene_frontend' in state:
             theme = state.get('scene_theme') or state.get('__scene_theme') or ''
             prompt_prompt = flags.get_value_by_scene_theme(state, theme, 'agent_prompt', '')
@@ -2335,7 +2397,7 @@ class VLM:
                 legacy_prompt = "\n\n".join(part for part in (prompt_prompt, media_note, input_text) if str(part or "").strip())
                 return self._prompt_inference(
                     _superprompt_image_input(input_images), prompt=legacy_prompt,
-                    enable_thinking=False, reject_truncated=True,
+                    expansion_effort=expansion_effort, enable_thinking=False, reject_truncated=True,
                 )
 
         if not VLM.get_enable() or not self.model_exists():
@@ -2346,7 +2408,7 @@ class VLM:
         fallback_prompt = "\n\n".join(part for part in (media_note, f'{VLM.prompt_extend}{input_text}') if str(part or "").strip())
         result = self._prompt_inference(
             _superprompt_image_input(input_images), prompt=fallback_prompt,
-            enable_thinking=False, reject_truncated=True,
+            expansion_effort=expansion_effort, enable_thinking=False, reject_truncated=True,
         )
         target = _superprompt_action_target_override(action_data, options, state)
         if target is None:
@@ -2394,6 +2456,16 @@ class VLM:
                     "Model output reached its token limit. The original prompt was preserved."
                     if language.startswith("en") else
                     "模型输出达到 token 上限，已保留原提示词。"
+                ),
+            }
+        except PromptActionMissingAnswerError:
+            language = str((state or {}).get("__lang") or "cn").lower() if isinstance(state, dict) else "cn"
+            result = {
+                "ok": False, "text": str(input_text or ""), "action_id": action_id,
+                "error": (
+                    "The model returned no final prompt. The original prompt was preserved."
+                    if language.startswith("en") else
+                    "模型没有返回扩写正文，已保留原提示词。"
                 ),
             }
         except PromptActionQualityError:
@@ -2898,7 +2970,7 @@ class VLM:
                         media_context=media_meta,
                         options=action_options,
                     )
-                except PromptActionOutputLimitError:
+                except (PromptActionOutputLimitError, PromptActionMissingAnswerError):
                     raise
                 except Exception as exc:
                     logger.warning("MiniMax H3 structured prompt optimization failed: %s", exc)

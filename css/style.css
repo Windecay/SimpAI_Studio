@@ -17728,16 +17728,45 @@ button.simpleai-auto-random-preparing {
 .simpleai-prompt-action-instruction-title {
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
+  margin-bottom: 4px;
 }
 
-.simpleai-prompt-action-instruction-title > span {
-  min-width: 0;
-  margin-bottom: 4px;
+.simpleai-prompt-action-instruction-title > label {
+  flex: none;
   color: var(--body-text-color, #f8fafc);
   font-size: 12px;
   font-weight: 700;
+}
+
+.simpleai-prompt-action-instruction-title [data-role="expansion-thinking"]:not([hidden]) {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.simpleai-prompt-action-instruction-title select {
+  width: 98px;
+  height: 28px;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color-primary, #888);
+  background: var(--input-background-fill, #202630);
+  color: var(--body-text-color, #f8fafc);
+  font: inherit;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+@media (max-width: 480px) {
+  .simpleai-prompt-action-instruction-title {
+    flex-wrap: wrap;
+  }
+  .simpleai-prompt-action-instruction-title:has([data-role="expansion-thinking"]:not([hidden])) > small {
+    display: none;
+  }
 }
 
 .simpleai-prompt-action-instruction-title > small {
@@ -30004,6 +30033,26 @@ html.simpai-gallery-browser-overlay-active #preview_generating .simpleai-welcome
   border: 0;
 }
 
+.describe-vlm-file-preview-frame.is-image {
+  background: var(--describe-chat-panel-deep, #1f2024);
+  padding: 8px;
+}
+
+.describe-vlm-file-preview-frame.is-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.describe-vlm-file-browser button[data-file-workspace="browse-attach"] {
+  flex: 0 1 auto;
+  width: auto;
+  padding: 0 10px;
+  background: var(--describe-chat-button, #363841);
+  border-color: var(--describe-chat-line-soft, #393b43);
+}
+
 .describe-vlm-file-browser:fullscreen {
   width: 100%;
   height: 100%;
@@ -30045,6 +30094,20 @@ html.simpai-gallery-browser-overlay-active #preview_generating .simpleai-welcome
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.describe-vlm-file-browser button[data-entry-image] {
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 10px;
+  height: 58px;
+}
+
+.describe-vlm-file-browser button[data-entry-image] canvas {
+  width: 48px;
+  height: 48px;
+  border-radius: 5px;
+  background: var(--describe-chat-panel-deep, #1f2024);
+  object-fit: contain;
 }
 
 .describe-vlm-file-browser-source {

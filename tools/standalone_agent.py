@@ -162,7 +162,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError()
                 jobs.connect(studio)
                 job = jobs.items[job_id]
-                if job["model"] != jobs.model or job["state"] not in ("done", "review", "paused", "assessing"):
+                if job["model"] != jobs.model or (job["state"] not in ("done", "review", "paused", "assessing", "stopped")
+                        and not (job.get("batch_total") and job.get("assets"))):
                     raise ValueError()
                 if job.get("sample") and studio.scopes is not None and "characters.read" not in studio.scopes:
                     raise ValueError()

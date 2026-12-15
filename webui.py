@@ -51,6 +51,7 @@ from modules import image_tagger_settings
 import modules.cloud_image as cloud_image
 from modules.localization import localized_text
 import modules.vlm_api_profiles as vlm_api_profiles
+from modules.vlm_reasoning_settings import expansion_efforts
 import modules.vlm_system_prompt_templates as vlm_system_prompt_templates
 import modules.canvas_workbench_media_gallery as canvas_workbench_media_gallery
 import modules.canvas_workbench_danbooru_gallery as canvas_workbench_danbooru_gallery
@@ -390,14 +391,17 @@ def _vlm_model_status_html(version, state=None, scan_catalog=True):
     if profile:
         ready = vlm_api_profiles.profile_ready(profile)
         label = str(vlm_api_profiles.public_catalog_item(profile).get("label") or profile.get("name") or version)
+        efforts = " ".join(expansion_efforts("custom_api", api=profile)) if ready else ""
         title = _main_vlm_text(state, "API configuration complete; use Test API to verify the connection.", "API 配置完整，请使用“测试 API”验证连接。") if ready else _main_vlm_text(state, "API configuration is incomplete.", "API 配置不完整。")
         return (
-            f'<div class="describe-vlm-model-state {"ready" if ready else "missing"}" data-vlm-version="{html.escape(version)}" title="{html.escape(title)}">'
+            f'<div class="describe-vlm-model-state {"ready" if ready else "missing"}" data-vlm-version="{html.escape(version)}" '
+            f'data-expansion-efforts="{efforts}" title="{html.escape(title)}">'
             f'<span class="describe-vlm-model-state-icon">{"✓" if ready else "⚠"}</span>'
             f'<span>{html.escape(label)}</span>'
             '</div>' + vlm_help_marker({"exists": ready}, version, api=True)
         )
     status = VLM.get_version_status(version, scan_catalog=scan_catalog)
+    efforts = " ".join(status.get("expansion_efforts", ())) if status["exists"] else ""
     vision_missing = status.get("vision_status") == "missing" and status["exists"]
     state_class = "vision-missing" if vision_missing else ("ready" if status["exists"] else "missing")
     if vision_missing:
@@ -429,7 +433,8 @@ def _vlm_model_status_html(version, state=None, scan_catalog=True):
         title = _main_vlm_text(state, f"Missing model files: {missing}", f"缺少模型文件：{missing}")
         visible_label = _main_vlm_text(state, "Files missing", "文件缺失")
     return (
-        f'<div class="describe-vlm-model-state {state_class}" data-vlm-version="{html.escape(version)}" title="{html.escape(title)}">'
+        f'<div class="describe-vlm-model-state {state_class}" data-vlm-version="{html.escape(version)}" '
+        f'data-expansion-efforts="{efforts}" title="{html.escape(title)}">'
         f'<span class="describe-vlm-model-state-icon">{status["icon"]}</span>'
         f'<span>{html.escape(visible_label)}</span>'
         f'</div>' + vlm_help_marker(status, version, api=version == VLM.CUSTOM_VERSION)

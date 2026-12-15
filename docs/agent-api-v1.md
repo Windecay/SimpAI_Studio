@@ -529,12 +529,13 @@ Responses API 的多个 assistant 输出消息保留原有边界，推理内容�
 - 使用已有的 `user_can_download_models` 权限检查，与管理界面的“模型下载”设置一致；不新建另一套管理员下载开关。`session.permissions.can_download_models` 表示当前连接是否具有下载权限。
 - Bearer 连接另外需要浏览器明确批准 `models.download` scope。发现接口发布该 scope，授权页提供中英文下载选项；没有模型下载权限的用户无法勾选或批准它。默认申请范围保持不变，现有凭据和 refresh 不会自动获得下载权限。
 - 模型下载权限独立于生成权限、节点资源读取权限和界面的自动生成偏好。权限在请求时重新检查，共享下载服务在入队前再次检查；后续撤销权限会阻止新的下载请求，但不会撤销已经启动的共享下载。
+- Agent 预置任务执行时，Studio 的 `load_file_from_url` 只复用本地文件，缺少依赖时不能隐式启动下载。生效风格包含 `Fooocus V2` 时，模型状态和路由预览还会检查扩词文件是否存在。缺项列在 `missing_models`，类别为 `fooocus_expansion`；这些文件不属于预置下载清单，返回 `ready=false`、`can_download=false`，不能提交生成。需补齐本地文件后重新预览，不能自行去掉用户选择的风格。
 - 模型写入服务器配置的节点共享模型目录，返回 `download_scope="node_shared"`；用户素材及生成结果仍使用原身份目录。接口不公开实际模型目录、下载源凭据或底层异常路径。
 - 多用户 guest 仍只能使用公开发现和授权入口。内置 Harness 继续只自动执行只读工具，不能因为发现了缺失模型或开启自动生成就调用下载写工具。内置创作任务卡已提供“确认下载并继续”，由用户点击授权后执行下载与原任务生成；拒绝下载后检查无需下载的兼容方案，具体交互见后文。
 
 ### 调用与等待
 
-1. 调用 `simpai.models.status` 或读取路由预览的 `models`，核对缺失文件、大小、`can_download`、主题及 `download_scope`。`can_download=false` 时检查当前用户权限与已批准 scope，不自动更换身份。
+1. 调用 `simpai.models.status` 或读取路由预览的 `models`，核对缺失文件、大小、`can_download`、主题及 `download_scope`。`can_download=false` 时检查缺项是否支持下载、当前用户权限与已批准 scope，不自动更换身份。
 2. 在用户明确授权下载的范围内，向返回的 `download_url` 提交 `theme`，并携带所批准状态的 `identity_binding` 与 `model_fingerprint`，对应请求字段为 `expected_identity_binding` 和 `expected_model_fingerprint`。条件不符返回 409，需要重新检查并确认。内部工具还需提供 `preset_id`。协议兼容未提供摘要的调用，内置确认流程始终提供；本接口不要求生成任务的 `request_id`。
 3. HTTP 202 仅表示请求被接受。`queued_count` 是本次交给共享下载器的文件数，包含已在下载的同名任务，不代表新建任务数；模型已经齐全时为 0。相同缺失文件的重复调用复用当前活动下载，失败后的新调用可以重新尝试。没有任何文件被接受且模型仍缺失时返回 `model_download_not_started`，不会报告下载完成。
 4. 轮询返回的 `status_url`，保留服务前缀和主题。`missing_models[].download_status` 提供 `state`、`downloaded_bytes`、`total_bytes` 和百分比 `percent`。状态包括 `not_started`、`queued`、`downloading`、`verifying`、`failed`、`canceled`；未知总大小和百分比为 `null`。失败使用结构化错误，不透传可能含私密 URL 或本地路径的异常文本。

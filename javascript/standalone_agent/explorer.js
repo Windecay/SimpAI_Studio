@@ -203,7 +203,7 @@ const explorer = (() => {
         outputs = [];
         if (available()) for (const turn of [...owner.turns].reverse()) {
             const job = jobs.get(turn.job);
-            if (!job || job.chat !== owner.id || !["done","review","paused","assessing"].includes(job.state)) continue;
+            if (!job || job.chat !== owner.id || !job.assets?.length) continue;
             job.assets?.forEach((asset, index) => {
                 const type = asset.mime.split("/").at(-1).toUpperCase();
                 outputs.push({job, index, type, key:`${job.id}:${index}`,
@@ -214,10 +214,10 @@ const explorer = (() => {
         results.lastElementChild.textContent = outputs.length;
         if (view === "results") renderResults(selected);
     }
-    function result(job) {
+    function result(job, index = 0) {
         if (!available()) return;
         setView("results");
-        renderResults(job && `${job}:0`);
+        renderResults(job && `${job}:${index}`);
     }
     function local(open) {
         if (open && available()) setView("local");

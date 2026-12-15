@@ -135,8 +135,10 @@ class Turn:
             if event.get("castDraft"):
                 self.answer["castDraft"] = event["castDraft"]
             if event.get("proposal"):
+                self.answer["existing_job"] = event["proposal"]
                 self.answer["text"] += ("\n\n" if self.answer["text"] else "") + (
-                    "请在下方查看创作方案，确认后才会生成。" if self.lang == "cn" else "Review the plan below before generating.")
+                    "已创建任务卡，生成进度和结果会显示在下方。" if self.lang == "cn" else
+                    "Task card created. Progress and results will appear below.")
             if event.get("tool"):
                 self._begin(event["tool"])
                 if event["tool"].startswith("workspace.files."):

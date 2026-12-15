@@ -791,6 +791,40 @@
         return { enabled: !pending, reason: "" };
     }
 
+    const effortLabels = {off: "Off", on: "On", low: "Low", medium: "Medium", high: "High", max: "Max", xhigh: "Extra high"};
+    const expansionPreferences = new Map();
+
+    function expansionModel() {
+        const status = rootById("describe_vlm_model_status")?.querySelector("[data-vlm-version]");
+        const version = status?.dataset.vlmVersion;
+        const levels = (status?.dataset.expansionEfforts || "").split(/\s+/)
+            .filter(level => Object.hasOwn(effortLabels, level) && level !== "off");
+        if (!version || !levels.length || !isVlmEnabled()) return null;
+        const key = `simpai.promptExpansion.${paramsSource().user_did || ""}.${version}`;
+        let saved = expansionPreferences.get(key);
+        if (!saved) {
+            try { saved = localStorage.getItem(key); } catch { /* Session only. */ }
+        }
+        return {key, levels, value: levels.includes(saved) ? saved : "off"};
+    }
+
+    function renderExpansionEffort(node) {
+        const model = expansionModel();
+        const wrap = node.querySelector('[data-role="expansion-thinking"]');
+        wrap.hidden = !model;
+        if (!model) return;
+        const localize = key => window.SimpAII18n?.localize(key, key, paramsSource()) || key;
+        wrap.querySelector("span").textContent = localize("Expansion thinking");
+        const select = wrap.querySelector("select");
+        select.replaceChildren(...["off", ...model.levels].map(level => new Option(localize(effortLabels[level]), level)));
+        select.value = model.value;
+        select.disabled = pending;
+        select.onchange = () => {
+            expansionPreferences.set(model.key, select.value);
+            try { localStorage.setItem(model.key, select.value); } catch { /* Session only. */ }
+        };
+    }
+
     function ensureModal() {
         if (modal && document.body.contains(modal)) return modal;
         modal = document.createElement("div");
@@ -824,13 +858,16 @@
                     </span>
                     <input type="checkbox" data-role="use-video" checked>
                 </label>
-                <label class="simpleai-prompt-action-instruction" data-role="instruction-wrap" hidden>
-                    <span class="simpleai-prompt-action-instruction-title">
-                        <span data-role="instruction-label"></span>
+                <div class="simpleai-prompt-action-instruction" data-role="instruction-wrap" hidden>
+                    <div class="simpleai-prompt-action-instruction-title">
+                        <label for="simpai-expansion-instruction" data-role="instruction-label"></label>
                         <small data-role="instruction-hint"></small>
-                    </span>
-                    <textarea data-role="instruction" rows="1" maxlength="4000"></textarea>
-                </label>
+                        <label data-role="expansion-thinking" hidden>
+                            <span></span><select data-role="expansion-effort"></select>
+                        </label>
+                    </div>
+                    <textarea data-role="instruction" rows="1" id="simpai-expansion-instruction" maxlength="4000"></textarea>
+                </div>
                 <div class="simpleai-prompt-action-list" data-role="list"></div>
                 <div class="simpleai-prompt-action-status" data-role="status" aria-live="polite"></div>
             </section>`;
@@ -1028,6 +1065,7 @@
         const items = catalogItems().filter((item) => !Array.isArray(item.modes) || item.modes.includes(mode));
         const supportsExtraInstruction = items.some((item) => item.id === "smart_expand" || item.id === "detailed_expand");
         instructionWrap.hidden = !supportsExtraInstruction;
+        if (supportsExtraInstruction) renderExpansionEffort(node);
         instructionLabel.textContent = text("Extra instructions", "额外指令");
         instructionField.placeholder = text(
             "Optional constraints for duration, shots, action, camera, or output format",
@@ -1571,6 +1609,8 @@
         if (item.id === "smart_expand" || item.id === "detailed_expand") {
             const instruction = String(ensureModal().querySelector('[data-role="instruction"]')?.value || "").trim();
             if (instruction) options.instruction = instruction;
+            const effort = expansionModel()?.value;
+            if (effort && effort !== "off") options.expansion_effort = effort;
         }
         if (!setField("prompt_action_input", previousPrompt)
                 || !setField("prompt_action_id", actionId)
@@ -1828,6 +1868,9 @@
         return !!promptButton();
     };
     window.addEventListener("simpai:system-params-updated", handlePresetSystemParamsUpdated);
+    window.addEventListener("simpai:vlm-selection", () => {
+        if (modal?.classList.contains("is-open")) renderExpansionEffort(modal);
+    });
     window.addEventListener("simpai:preset-nav-completed", handlePresetNavigationCompleted);
     window.addEventListener("simpai:workspace-restored", handleWorkspaceRestored);
     window.addEventListener("resize", handlePresetPromptAgentHintViewportChange, { passive: true });

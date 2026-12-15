@@ -34,6 +34,11 @@
 #deskLocal .describe-vlm-file-browser:not(.is-preview-expanded,:fullscreen) .describe-vlm-file-browser-head{display:none}
 #deskLocal .describe-vlm-file-browser-source{white-space:pre-wrap;overflow-wrap:anywhere}
 #deskLocal .describe-vlm-file-browser-entries button{text-align:left;display:block;width:100%}
+#deskLocal .describe-vlm-file-browser-entries button[data-entry-image]{display:flex;gap:10px;align-items:center}
+#deskLocal [data-entry-image] canvas{flex:none;width:48px;height:48px;object-fit:contain;border-radius:5px;background:var(--rail)}
+#deskLocal .describe-vlm-file-preview-frame.is-image{display:flex;padding:8px;background:var(--rail)}
+#deskLocal .describe-vlm-file-preview-frame.is-image img{width:100%;min-height:0;object-fit:contain}
+#deskLocal [data-file-workspace="browse-attach"]{background:var(--tint);color:var(--accent)}
 .desk-bottom{margin-top:auto;justify-content:space-between;border-top:1px solid var(--line);padding:9px 12px}
 .folder-choice input,.folder-choice textarea{flex:1;min-width:0}
 .folder-choice button{flex:none;white-space:nowrap;font-size:13px;padding:8px 10px}

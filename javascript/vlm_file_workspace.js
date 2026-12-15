@@ -2,6 +2,8 @@
     'use strict';
 
     const TEXT_SUFFIX = /\.(?:txt|md|py|html?|json|css|m?js|ts|csv|toml|ya?ml)$/i;
+    const IMAGE_SUFFIX = /\.(?:png|jpe?g|jfif|webp|gif|bmp|avif)$/i;
+    const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
     const SKIP = new Set(['node_modules', '__pycache__', 'venv', 'dist', 'build']);
     const IO_BLOCK_BYTES = 1024 * 1024;
     const PREVIEW_PAGE_BYTES = 64 * 1024;
@@ -135,6 +137,10 @@
         return TEXT_SUFFIX.test(name) && !blockedFilename(name);
     }
 
+    function imageFilename(name) {
+        return IMAGE_SUFFIX.test(name) && !blockedFilename(name);
+    }
+
     function pathParts(path, file = false) {
         if (typeof path !== 'string' || path.length > 512) fail('invalid_path');
         const parts = path === '' && !file ? [] : path.split('/');
@@ -173,6 +179,16 @@
         if (!handle) fail('file_not_found');
         const file = await handle.getFile();
         check();
+        return file;
+    }
+
+    // Keep image snapshots out of locate(), which also authorizes text edits.
+    async function imageSnapshot(root, path, check) {
+        const parts = pathParts(path);
+        if (!imageFilename(parts.at(-1)) || parts.some(blockedFilename)) fail('invalid_path');
+        const parent = await directory(root, parts.slice(0, -1), check);
+        const file = await fileSnapshot(await parent.getFileHandle(parts.at(-1)), check);
+        if (file.size > MAX_IMAGE_BYTES) fail('image_too_large');
         return file;
     }
 
@@ -269,13 +285,14 @@
         for await (const entry of handle.values()) {
             check();
             if (++scanned > MAX_DIRECTORY_ENTRIES) { limited = true; break; }
+            const image = entry.kind === 'file' && imageFilename(entry.name) && !parts.some(blockedFilename);
             if (parts.length >= 12 || !allowedName(entry.name)
-                || (entry.kind === 'file' && !textFilename(entry.name))) continue;
+                || (entry.kind === 'file' && !textFilename(entry.name) && !image)) continue;
             const relative = path ? `${path}/${entry.name}` : entry.name;
             if (relative.length > 512) continue;
             if (eligible++ < offset) continue;
             if (items.length === limit) break;
-            items.push({ path: relative, kind: entry.kind });
+            items.push({ path: relative, kind: entry.kind, ...(image ? { media_type: 'image' } : {}) });
         }
         return { items, next_offset: eligible > offset + items.length ? offset + items.length : null, limited };
     }
@@ -303,6 +320,12 @@
                 if (entry.kind === 'directory') {
                     if (folder.depth < 11) queue.push({ handle: entry, path: relative, depth: folder.depth + 1 });
                     else limited = true;
+                    continue;
+                }
+                if (imageFilename(entry.name)) {
+                    if (!relative.split('/').some(blockedFilename) && relative.toLowerCase().includes(query)) {
+                        matches.push({ path: relative, media_type: 'image' });
+                    }
                     continue;
                 }
                 if (!textFilename(entry.name)) continue;
@@ -510,7 +533,7 @@
     }
 
     function create(opener, { tr, current, switchToFreeChat, onRestore, previewShell, commandReview = false,
-                              localCommands, onAccess, browserHost, onBrowser, onFolderSelected }) {
+                              localCommands, onAccess, browserHost, onBrowser, onFolderSelected, onAttachImage }) {
         if (!opener) return null;
         const sessions = new Map();
         // Deliberately never persisted. Re-selecting the folder creates a new binding.
@@ -747,9 +770,56 @@
 
         function unmountPreview() {
             previewFrame = null;
+            browserView?.thumbnails?.disconnect();
+            if (browserView?.image) URL.revokeObjectURL(browserView.image.src);
             const display = browserEl('browse-preview-frame');
             display?.replaceChildren();
+            display?.classList.remove('is-image');
             if (display) display.hidden = true;
+        }
+
+        function showThumbnails(view, entries) {
+            const waiting = new Set();
+            let active = 0;
+            const check = () => {
+                if (browserView !== view || !browserIsCurrent(view)) fail('file_workspace_unavailable');
+            };
+            async function draw(button) {
+                const file = await imageSnapshot(view.session.root, button.dataset.fileWorkspaceEntry, check);
+                const image = new Image();
+                image.src = URL.createObjectURL(file);
+                try {
+                    await image.decode();
+                    check();
+                    const canvas = document.createElement('canvas');
+                    const scale = Math.min(1, 96 / Math.max(image.naturalWidth, image.naturalHeight));
+                    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+                    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+                    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+                    canvas.setAttribute('aria-hidden', 'true');
+                    button.firstElementChild.replaceWith(canvas);
+                } finally {
+                    URL.revokeObjectURL(image.src);
+                }
+            }
+            function pump() {
+                while (active < 2 && waiting.size && browserView === view && browserIsCurrent(view)) {
+                    const button = waiting.values().next().value;
+                    waiting.delete(button);
+                    view.thumbnails.unobserve(button);
+                    active++;
+                    // Leave the image icon for unavailable or unsupported files.
+                    draw(button).catch(() => {}).finally(() => { active--; pump(); });
+                }
+            }
+            view.thumbnails = new IntersectionObserver(changes => {
+                for (const { target, isIntersecting } of changes) {
+                    if (isIntersecting) waiting.add(target);
+                    else waiting.delete(target);
+                }
+                pump();
+            }, { root: entries, rootMargin: '100px' });
+            entries.querySelectorAll('[data-entry-image]').forEach(button => view.thumbnails.observe(button));
         }
 
         function closeBrowser(restoreFocus = false) {
@@ -800,6 +870,7 @@
                     <button type="button" data-file-workspace="browse-show-source" aria-pressed="true">${text('Source code')}</button>
                     <button type="button" data-file-workspace="browse-show-preview" aria-pressed="false">${text('Preview')}</button>
                   </div>
+                  <button type="button" data-file-workspace="browse-attach" hidden>${text('Add image to chat')}</button>
                   ${focusButton('browse-fullscreen', 'Full screen', 'fa-expand')}
                 </div>
                 <div class="describe-vlm-file-browser-entries" data-file-workspace="browse-entries"></div>
@@ -821,7 +892,8 @@
             }
             const sameFile = browserView?.session === session && browserView.path === path && browserView.file === file;
             const html = file && previewable(path);
-            const preview = html && Boolean(requestedPreview ?? (sameFile && browserView.preview));
+            const picture = file && imageFilename(path.split('/').at(-1));
+            const preview = picture || (html && Boolean(requestedPreview ?? (sameFile && browserView.preview)));
             const preserveScroll = !trigger && sameFile && browserView.page === page && browserView.preview === preview;
             if (!preview) exitPreviewFullscreen();
             unmountPreview();
@@ -835,7 +907,11 @@
             const copy = browserEl('browse-copy');
             copy.hidden = !file || preview;
             copy.disabled = true;
-            browserEl('browse-preview-tools').hidden = !html;
+            browserEl('browse-preview-tools').hidden = !html && !picture;
+            browserEl('browse-show-source').parentElement.hidden = !html;
+            const attach = browserEl('browse-attach');
+            attach.hidden = !picture || !onAttachImage;
+            attach.disabled = true;
             browserEl('browse-show-source').setAttribute('aria-pressed', String(!preview));
             browserEl('browse-show-preview').setAttribute('aria-pressed', String(preview));
             browserEl('browse-fullscreen').hidden = !preview;
@@ -872,7 +948,23 @@
             try {
                 if (await session.root.queryPermission({ mode: 'read' }) !== 'granted') fail('permission_denied');
                 check();
-                if (preview) {
+                if (picture) {
+                    const snapshot = await imageSnapshot(session.root, path, check);
+                    check();
+                    const image = view.image = new Image();
+                    image.alt = snapshot.name;
+                    image.src = URL.createObjectURL(snapshot);
+                    await image.decode();
+                    check();
+                    view.snapshot = snapshot;
+                    const display = browserEl('browse-preview-frame');
+                    display.classList.add('is-image');
+                    display.replaceChildren(image);
+                    display.hidden = false;
+                    attach.disabled = false;
+                    browserEl('browse-fullscreen').disabled = false;
+                    info.textContent = `${image.naturalWidth} × ${image.naturalHeight} · ${Math.ceil(snapshot.size / 1024)} KB`;
+                } else if (preview) {
                     if (!previewModule) previewModule = import(previewModuleUrl).catch(error => { previewModule = null; throw error; });
                     const runner = await previewModule;
                     const read = async relativePath => {
@@ -920,19 +1012,22 @@
                     const collator = new Intl.Collator(undefined, { numeric: true });
                     result.items.sort((a, b) => a.kind === b.kind ? collator.compare(a.path, b.path) : a.kind === 'directory' ? -1 : 1);
                     entries.innerHTML = result.items.map(entry => `
-                        <button type="button" data-file-workspace-entry="${escape(entry.path)}" data-entry-kind="${entry.kind}" title="${escape(entry.path)}">
-                          <i class="fa-solid ${entry.kind === 'directory' ? 'fa-folder' : 'fa-file-lines'}" aria-hidden="true"></i>
+                        <button type="button" data-file-workspace-entry="${escape(entry.path)}" data-entry-kind="${entry.kind}" ${entry.media_type === 'image' ? 'data-entry-image' : ''} title="${escape(entry.path)}">
+                          <i class="fa-solid ${entry.kind === 'directory' ? 'fa-folder' : entry.media_type === 'image' ? 'fa-file-image' : 'fa-file-lines'}" aria-hidden="true"></i>
                           <span dir="auto">${escape(entry.path.split('/').at(-1))}</span>
                           ${entry.kind === 'directory' ? '<i class="fa-solid fa-chevron-right" aria-hidden="true"></i>' : ''}
                         </button>`).join('');
                     entries.scrollTop = scrollTop;
+                    if (entries.querySelector('[data-entry-image]')) showThumbnails(view, entries);
                     info.textContent = result.limited ? tr('Only the first 2,048 directory entries were checked.')
                         : result.items.length ? '' : tr('No supported files in this folder.');
                 }
             } catch (error) {
                 if (valid() && !timedOut) {
                     pages.hidden = true;
-                    info.textContent = tr(preview
+                    info.textContent = tr(picture
+                        ? error?.code === 'image_too_large' ? 'Image preview supports files up to 64 MB.' : 'Could not open this image.'
+                        : preview
                         ? error?.code === 'preview_invalid_text' ? errors.invalid_text : 'Could not open the page preview.'
                         : errors[errorCode(error)]);
                 }
@@ -1294,6 +1389,26 @@
             const entry = button.dataset.fileWorkspaceEntry;
             if (entry) { void browse(entry, button.dataset.entryKind === 'file', button); return; }
             switch (button.dataset.fileWorkspace) {
+                case 'browse-attach': {
+                    if (!view.snapshot || !onAttachImage || button.disabled) return;
+                    const valid = () => view === browserView && browserIsCurrent(view);
+                    button.disabled = true;
+                    try {
+                        const permission = await view.session.root.queryPermission({ mode: 'read' });
+                        if (!valid()) return;
+                        if (permission !== 'granted') fail('permission_denied');
+                        const issue = await onAttachImage(view.image, view.snapshot, valid);
+                        if (!valid()) return;
+                        browserEl('browse-info').textContent = issue || tr('Image added to the next message.');
+                        if (!issue && !browserHost && !panel.classList.contains('is-file-browser-docked')) closeBrowser(true);
+                    } catch (error) {
+                        if (valid()) browserEl('browse-info').textContent = tr(error?.code === 'permission_denied'
+                            ? errors.permission_denied : 'Could not attach this image.');
+                    } finally {
+                        if (valid()) button.disabled = false;
+                    }
+                    break;
+                }
                 case 'browse-up': void browse(parentPath(view.path), false, button); break;
                 case 'browse-refresh': void browse(view.path, view.file, null, view.page); break;
                 case 'browse-show-source':

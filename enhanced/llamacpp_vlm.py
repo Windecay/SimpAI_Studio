@@ -246,7 +246,7 @@ if LLAMA_CPP_AVAILABLE:
 
 import modules.config as config
 from modules.custom_llm_api import strip_reasoning_text
-from modules.vlm_reasoning_settings import local_reasoning_kwargs
+from modules.vlm_reasoning_settings import QWEN4_EFFORTS, expansion_level, local_reasoning_kwargs
 from modules.llama_cpp_runtime import (
     FixedTemplateArgsChatFormatter,
     LLAMA_CPP_GEMMA4_N_UBATCH,
@@ -574,7 +574,7 @@ class LlamaCppVLM:
             )
         )
 
-    def _create_text_only_qwen_chat_handler(self, llm, chat_handler_name, model_path):
+    def _create_text_only_qwen_chat_handler(self, llm, chat_handler_name, model_path, enable_thinking=False):
         if not self._is_qwen35_family(chat_handler_name, model_path):
             return None
         if Jinja2ChatFormatter is None or chat_formatter_to_chat_completion_handler is None:
@@ -596,7 +596,7 @@ class LlamaCppVLM:
             formatter = FixedTemplateArgsChatFormatter(
                 formatter,
                 {
-                    "enable_thinking": False,
+                    "enable_thinking": enable_thinking,
                     "preserve_thinking": False,
                     "add_vision_id": False,
                 },
@@ -671,23 +671,22 @@ class LlamaCppVLM:
             "special_tokens_map": special_tokens_map,
         }
 
-    def _create_text_only_thinking_chat_handler(self, llm, enable_thinking=True):
+    def _create_text_only_thinking_chat_handler(self, llm, enable_thinking=True, *, qwen4=False):
         handler = self.chat_handler
-        if handler is None or not self._chat_handler_controls_thinking():
+        if not qwen4 and (handler is None or not self._chat_handler_controls_thinking()):
             return None
         if Jinja2ChatFormatter is None or chat_formatter_to_chat_completion_handler is None:
             return None
 
-        template = str(
-            getattr(handler, "chat_format", "")
-            or getattr(handler, "CHAT_FORMAT", "")
-            or (getattr(llm, "metadata", {}) or {}).get("tokenizer.chat_template")
-            or ""
-        )
+        # GenericMTMD inherits a USER:/ASSISTANT: fallback that ignores Qwen4's thinking flags.
+        native = (getattr(llm, "metadata", {}) or {}).get("tokenizer.chat_template")
+        template = str(native or "") if qwen4 else str(
+            getattr(handler, "chat_format", "") or getattr(handler, "CHAT_FORMAT", "") or native or "")
         if not template:
             return None
 
-        template_args = dict(getattr(handler, "extra_template_arguments", {}) or {})
+        template_args = {"enable_thinking": bool(enable_thinking)} if qwen4 else dict(
+            getattr(handler, "extra_template_arguments", {}) or {})
         controls_thinking = False
         for name in ("enable_thinking", "force_reasoning"):
             if hasattr(handler, name) or name in template_args:
@@ -706,13 +705,26 @@ class LlamaCppVLM:
                 **self._text_template_token_config(llm),
             )
             formatter = FixedTemplateArgsChatFormatter(formatter, template_args)
+            if qwen4 and enable_thinking:
+                def qwen4_formatter(**kwargs):
+                    level = expansion_level()
+                    if level in QWEN4_EFFORTS:
+                        kwargs["reasoning_effort"] = level
+                    return formatter(**kwargs)
+                return chat_formatter_to_chat_completion_handler(qwen4_formatter)
             return chat_formatter_to_chat_completion_handler(formatter)
         except Exception as exc:
             logger.warning("Unable to configure text-only thinking template: %s", exc)
             return None
 
     def _configure_thinking_template(self, llm, chat_handler_name):
-        self.thinking_text_chat_handler = self._create_text_only_thinking_chat_handler(llm)
+        if chat_handler_name in ("Qwen4", "Qwen4-Thinking"):
+            self.thinking_text_chat_handler = self._create_text_only_thinking_chat_handler(llm, qwen4=True)
+        elif self.chat_handler is None and self._is_qwen35_family(chat_handler_name, ""):
+            self.thinking_text_chat_handler = self._create_text_only_qwen_chat_handler(
+                llm, chat_handler_name, "", enable_thinking=True)
+        else:
+            self.thinking_text_chat_handler = self._create_text_only_thinking_chat_handler(llm)
         if self.thinking_text_chat_handler is not None:
             logger.info(
                 "Configured %s text-only thinking request handler without MTMD preprocessing.",
@@ -724,7 +736,7 @@ class LlamaCppVLM:
         self._non_thinking_template_active = False
         if not self._is_qwen35_family(chat_handler_name, model_path):
             self.text_chat_handler = self._create_text_only_thinking_chat_handler(
-                llm, enable_thinking=False
+                llm, enable_thinking=False, qwen4=chat_handler_name in ("Qwen4", "Qwen4-Thinking")
             )
             self._non_thinking_template_active = self.text_chat_handler is not None
             if self._non_thinking_template_active:
@@ -2527,6 +2539,11 @@ class LlamaCppVLM:
                 if name in template_args or name in previous_attributes:
                     previous_template_args[name] = (name in template_args, template_args.get(name))
                     template_args[name] = enabled
+            if (enabled and self.current_chat_handler_name in ("Qwen4", "Qwen4-Thinking")
+                    and expansion_level() in QWEN4_EFFORTS):
+                previous_template_args["reasoning_effort"] = (
+                    "reasoning_effort" in template_args, template_args.get("reasoning_effort"))
+                template_args["reasoning_effort"] = expansion_level()
 
         try:
             yield
@@ -2803,19 +2820,34 @@ class LlamaCppVLM:
             
             try:
                 started = time.monotonic()
-                output = self._create_request_chat_completion(
-                    messages=messages,
-                    enable_thinking=enable_thinking,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                    top_p=top_p,
-                    top_k=top_k,
-                    repeat_penalty=repetition_penalty,
-                    seed=seed if seed != -1 else None,
-                    **({"response_format": response_format} if response_format is not None else {}),
-                )
+                track_answer = bool(enable_thinking and expansion_level())
+                tracking = completion_token_usage(
+                    self.llm, reasoning_end=self.llm.tokenize(b"</think>", add_bos=False, special=True),
+                ) if track_answer else nullcontext()
+                with tracking as usage:
+                    output = self._create_request_chat_completion(
+                        messages=messages,
+                        enable_thinking=enable_thinking,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        top_p=top_p,
+                        top_k=top_k,
+                        repeat_penalty=repetition_penalty,
+                        seed=seed if seed != -1 else None,
+                        **({"response_format": response_format} if response_format is not None else {}),
+                    )
                 cancellation_checkpoint()
                 result = strip_reasoning_text(output['choices'][0]['message']['content'])
+                if track_answer:
+                    message = output["choices"][0]["message"]
+                    if usage.answer_ids is not None:
+                        logger.info("Prompt expansion tokens: reasoning_with_delimiter=%s answer=%s",
+                                    usage.completion_tokens - len(usage.answer_ids), len(usage.answer_ids))
+                        if "</think>" not in (message.get("content") or ""):
+                            answer = self.llm.detokenize(usage.answer_ids).decode("utf-8", errors="replace")
+                            result = strip_reasoning_text(answer)
+                    elif not message.get("reasoning_content") and "</think>" not in (message.get("content") or ""):
+                        result = ""
                 elapsed = time.monotonic() - started
                 self._record_completion_stats(output, elapsed)
                 logger.info(

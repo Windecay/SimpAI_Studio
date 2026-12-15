@@ -22,7 +22,7 @@ from modules.standalone_comfy import Comfy
 from modules.standalone_approvals import GenerationApprovals, route as approval_route
 from modules.standalone_conversations import _readable, system_prompt
 from modules.standalone_skills import with_skills
-from modules.standalone_studio import Studio, fingerprint
+from modules.standalone_studio import PLAN_READS, Studio, fingerprint
 from modules import standalone_media as media, strata_shared, vlm_creative_planner as planner
 from modules import standalone_workflows as workflows
 from modules import standalone_iteration as iteration, standalone_resources as resources
@@ -182,9 +182,9 @@ class Jobs:
                     self.connection_state = "unavailable"
                     return
 
-    def connect(self, studio):
+    def connect(self, studio, *, refresh=False):
         try:
-            binding = studio.connect()
+            binding = studio.connect(refresh=True) if refresh else studio.connect()
         except ConnectionError as exc:
             with self.lock:
                 if self.studio is studio:
@@ -282,7 +282,7 @@ class Jobs:
 
     def public(self):
         with self.lock:
-            fields = ("id", "chat", "state", "percent", "error", "answer", "task", "preset", "instruction",
+            fields = ("id", "chat", "state", "run_state", "percent", "batch_total", "error", "answer", "task", "preset", "instruction",
                       "prompt", "snapshot", "frames", "created", "assets", "followup", "choice", "source_turn", "revision",
                       "iteration", "parent_id", "next_id", "goal", "feedback", "verdict", "observation", "suggestion",
                       "assessment_error", "assess_index", "iterate", "parameter_changes")
@@ -407,7 +407,7 @@ class Jobs:
 
         # The full route schema is handled privately by the draft action.
         register_studio_tools(registry, read, names=names - {"simpai.routes.preview"}, read_only_only=True)
-        if not can_plan or not {"simpai.routes.preview", "simpai.presets.get", "simpai.prompts.validate"} <= names:
+        if not can_plan or not PLAN_READS <= names:
             return
 
         instruction = body["messages"][-1]["content"]
@@ -451,7 +451,7 @@ class Jobs:
                 "choose_profile": {"type": "boolean"}, "choose_lora": {"type": "boolean"}},
              "additionalProperties": False}, propose, timeout_ms=30000, side_effect="draft")
 
-    def action(self, body, *, expected_studio=None, expected_binding=None, casting=None, sample=None):
+    def action(self, body, *, expected_studio=None, expected_binding=None, casting=None, sample=None, repeat_of=None):
         studio = self.studio
         if not studio:
             raise ConnectionError("studio_offline")
@@ -574,6 +574,24 @@ class Jobs:
                         raise ValueError("profile_hint")
                     job.update(requested_preset=job["preset"], profile_hint=body.get("profile_hint", ""),
                                choose_profile=body.get("choose_profile") is True, choose_lora=body.get("choose_lora") is True)
+                    if self.backend == "studio" and not casting and not sample and job["task"] == "text_to_image":
+                        from modules.standalone_creation import image_count
+                        count = image_count(job["instruction"])
+                        if count:
+                            job["image_count"] = count
+                            if count > 4:
+                                job["batch_total"] = count
+                    if repeat_of:
+                        prior = self.items.get(repeat_of)
+                        if (not prior or prior["chat"] != job["chat"] or prior["binding"] != binding
+                                or prior["task"] != job["task"] or prior.get("inputs") or sources
+                                or not prior.get("assets") or not prior.get("plan")
+                                or approval_route(prior, self.backend) != ("studio", "")):
+                            raise ConnectionError("creation_repeat_manual")
+                        job["repeat_plan"] = copy.deepcopy(prior["plan"])
+                        if job.get("batch_total"):
+                            job["repeat_plan"]["output"]["count"] = 4
+                        job["repeat_preview"] = prior.get("batch_previews", {}).get("4", prior["preview"])
                 if sample:
                     for existing in self.items.values():
                         other = existing.get("sample")
@@ -682,8 +700,11 @@ class Jobs:
                     reset.update(selected_profile=None, choose_profile=True)
                 if not job.get("iteration") and job.get("error") == "lora_unavailable":
                     reset.update(selected_lora=None, choose_lora=True)
-                if cloud and job.get("assets"):
+                if job.get("assets") and (cloud or len(job["assets"]) == job.get("batch_total")):
                     self.change(job, "review")
+                    return {}
+                if job.get("batch_total") and job.get("assets") and not job.get("run_id"):
+                    self.change(job, "ready", approval_id=None, automatic=False)
                     return {}
                 if not job.get("run_id"):
                     reset.update(problem=None, can_repair=False)
@@ -785,6 +806,16 @@ class Jobs:
                 raise ConnectionError("preview_changed")
         if job["task"] == "workflow":
             return workflows.prepare(self, studio, job)
+        if job.get("repeat_plan"):
+            plan = job["repeat_plan"]
+            preview = studio.preview(plan)
+            if fingerprint(preview) != job["repeat_preview"]:
+                raise ConnectionError("preview_changed")
+            messages = [{"role": "system", "content": system_prompt(job, self.agent.instruction)},
+                        {"role": "user", "content": job["instruction"]},
+                        {"role": "assistant", "content": plan["prompt"]}]
+            return dict(plan=plan, preset=plan["preset_id"], prompt=plan["prompt"], preview=fingerprint(preview),
+                        messages=messages, snapshot="messages")
         controls = {}
         if refining:
             plan = copy.deepcopy(job["prior_plan"])
@@ -944,6 +975,19 @@ class Jobs:
         try:
             if state in ("planning", "repairing"):
                 result = self.prepare(studio, job)
+                if job.get("batch_total") and not result.get("choice"):
+                    # Validate every distinct batch size before the first approval. Each POST
+                    # still rechecks its own preview, identity, grant and remaining quota.
+                    tail = job["batch_total"] % 4
+                    previews = {"4": result["preview"]}
+                    if tail:
+                        last = copy.deepcopy(result["plan"])
+                        last["output"]["count"] = tail
+                        checked = studio.preview(last)
+                        if checked["prompt"] != result["prompt"] or checked.get("cloud_binding", "") != result.get("cloud_binding", ""):
+                            raise ConnectionError("preview_changed")
+                        previews[str(tail)] = fingerprint(checked)
+                    result["batch_previews"] = previews
                 if job.get("iteration") and iteration.signature({**job, **result}) in job["seen_plans"]:
                     raise ConnectionError("iteration_repeated")
                 commit("choosing" if result.get("choice") else "ready", **result)
@@ -986,7 +1030,8 @@ class Jobs:
                 result = studio.submit(job["plan"], request_id, **extra)
                 if not result.get("run_id") or not result.get("status_url"):
                     raise ConnectionError("unexpected_run")
-                commit("waiting", run_id=result["run_id"], status_url=result["status_url"], resumed=time.time())
+                commit("waiting", run_id=result["run_id"], status_url=result["status_url"], resumed=time.time(),
+                       run_state=result.get("state", "submitted"))
             elif state == "waiting":
                 if time.time() - job["resumed"] > 86400:
                     return commit("paused", error="wait_timeout")
@@ -996,6 +1041,20 @@ class Jobs:
                              else planner._generation_task_output_type(job["task"]) + "/")
                     assets = [{k: asset[k] for k in ("asset_id", "mime")} for asset in result.get("assets", [])
                               if asset.get("mime", "").startswith(kinds) and asset.get("asset_id")]
+                    if job.get("batch_total"):
+                        done = job.get("assets", []) + assets
+                        if len(assets) != job["plan"]["output"]["count"] or result.get("output_error"):
+                            return commit("paused", error="missing_output")
+                        remaining = job["batch_total"] - len(done)
+                        if remaining > 0:
+                            plan = copy.deepcopy(job["plan"])
+                            size = plan["output"]["count"] = min(4, remaining)
+                            key = job.get("approval_id")
+                            return commit("ready", plan=plan, preview=job["batch_previews"][str(size)], assets=done,
+                                          approval_candidates=[key] if key else [], approval_id=None, automatic=False,
+                                          attempt_id=uuid.uuid4().hex, run_id=None, status_url=None, run_state="",
+                                          retries=0, percent=len(done) / job["batch_total"])
+                        assets = done
                     if (not assets or result.get("output_error") or any(
                             sum(a["mime"].startswith(kind + "/") for a in assets) <
                             sum(row["type"] == kind for row in job.get("outputs", [])) for kind in ("image", "video"))):
@@ -1014,8 +1073,13 @@ class Jobs:
                     commit("failed", error="generation_failed")
                 elif result["state"] in ("queued", "running", "pending", "preparing", "processing", "starting", "canceling", "cancelling", "skipping"):
                     self.due[job["id"]] = time.monotonic() + 3
-                    if job.get("percent") != result.get("percent") or job.get("retries"):
-                        commit("waiting", percent=result.get("percent", 0), retries=0)
+                    percent = result.get("percent")
+                    if type(percent) not in (int, float) or not math.isfinite(percent) or not 0 <= percent <= 1:
+                        percent = None
+                    if job.get("batch_total") and percent is not None:
+                        percent = (len(job.get("assets", [])) + percent * job["plan"]["output"]["count"]) / job["batch_total"]
+                    if job.get("percent") != percent or job.get("run_state") != result["state"] or job.get("retries"):
+                        commit("waiting", percent=percent, run_state=result["state"], retries=0)
                 elif self.direct and result["state"] == "unknown":
                     if time.time() - job["resumed"] > 30:
                         return commit("paused", error="submission_uncertain")

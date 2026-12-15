@@ -129,6 +129,8 @@ def _turn(row, *, story=False, variant=False):
             result[key] = [text(item, 2048) for item in row[key]]
     if row["role"] == "assistant" and "activity" in row:
         result["activity"] = _activity(row["activity"])
+    if not story and row["role"] == "assistant" and row.get("existing_job"):
+        result["existing_job"] = text(row["existing_job"], 64)
     if not story and row["role"] == "assistant" and isinstance(row.get("creation"), dict):
         info = row["creation"]
         result["creation"] = dict(creation_issue=text(info.get("creation_issue"), 100),

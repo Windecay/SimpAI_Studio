@@ -16557,7 +16557,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         return encodeCanvasDataUrl(output, mime, quality);
     }
 
-    function adaptiveImageDataUrl(image) {
+    function adaptiveImageDataUrl(image, preferWebp = false) {
         const sourceLongestSide = Math.max(
             Number(image.naturalWidth || image.width) || 1,
             Number(image.naturalHeight || image.height) || 1
@@ -16575,7 +16575,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         };
         const probe = sourceCanvas(IMAGE_PRIMARY_MAX_SIDE);
         const hasTransparency = canvasHasTransparency(probe.canvas);
-        const outputMime = hasTransparency ? 'image/webp' : 'image/jpeg';
+        const outputMime = hasTransparency || preferWebp ? 'image/webp' : 'image/jpeg';
         const outputCanvas = (maxSide) => {
             const drawn = sourceCanvas(maxSide);
             const key = `${drawn.width}x${drawn.height}:${outputMime}`;
@@ -16606,8 +16606,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         const sourceMime = options.mime || imageMimeFromDataUrl(dataUrl);
         try {
             const image = await loadImage(dataUrl);
-            const main = adaptiveImageDataUrl(image);
-            const thumb = drawImageDataUrl(image, IMAGE_MESSAGE_PREVIEW_MAX_SIDE, 'image/jpeg', 0.76);
+            const main = adaptiveImageDataUrl(image, options.preferWebp);
+            const thumb = drawImageDataUrl(image, IMAGE_MESSAGE_PREVIEW_MAX_SIDE, options.preferWebp ? 'image/webp' : 'image/jpeg', 0.76);
             return {
                 id: options.id || uid('describe_ref'),
                 name: options.name || 'reference-image.png',
@@ -19107,6 +19107,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             {
                 tr: roleplayDictionaryText,
                 current: () => describeVlmFileWorkspaceScope(state.conversationId, normalizeChatMode(state.chatMode) === 'chat'),
+                onAttachImage: attachWorkspaceImage,
                 localCommands: async () => {
                     if (!['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) return false;
                     const path = '/describe-image/vlm-chat-command-access';
@@ -30552,6 +30553,25 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         if (documents.length) await addPendingDocuments(documents);
         if (media.length) await addPendingImageFiles(media);
         if (!documents.length && !media.length) setStatus(roleplayDictionaryText('Choose an image, video, audio, TXT, MD or JSON file.'), true);
+    }
+
+    async function attachWorkspaceImage(image, file, valid) {
+        const runtime = currentConversationRuntime();
+        if (readDescribeCustomApi(readSelectedVlmVersion())?.supports_images === false) {
+            return roleplayDictionaryText('Image input is disabled for this API model.');
+        }
+        const payload = await imagePayloadFromDataUrl(image.src, {
+            name: file.name, originalSize: file.size, strict: true, preferWebp: true, key: uid('workspace_image'),
+        });
+        if (!valid() || !isCurrentConversationRuntime(runtime)) return;
+        if (state.pendingImages.some(item => item.data_url === payload.data_url)) {
+            return roleplayDictionaryText('This image is already attached.');
+        }
+        const next = limitReferenceMedia([...state.pendingImages, payload]);
+        if (!next.includes(payload)) return roleplayDictionaryText('Remove an attachment before adding another image.');
+        state.pendingImages = runtime.pendingImages = next;
+        renderPendingImages();
+        setConversationStatus(runtime, roleplayDictionaryText('Image added to the next message.'));
     }
 
     async function addPendingImageFiles(files) {

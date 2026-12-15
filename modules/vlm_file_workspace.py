@@ -44,8 +44,8 @@ class WriteFile(RequestModel):
 
 
 FILE_TOOLS = {
-    "workspace.files.list": (ListFiles, "List one directory of the selected local folder. Use next_offset for more."),
-    "workspace.files.search": (SearchFiles, "Search relative file names and UTF-8 text for a literal query."),
+    "workspace.files.list": (ListFiles, "List one local directory. Use next_offset for more. Image entries are names only; the user can attach images from the file browser for visual analysis."),
+    "workspace.files.search": (SearchFiles, "Search relative file names and UTF-8 text for a literal query. Images match by name only."),
     "workspace.files.read": (ReadFile, "Read a UTF-8 excerpt by relative path; pass next_offset and revision for the next page."),
     "workspace.files.write": (WriteFile, "Write a new file or update a file already read in the selected folder."),
 }

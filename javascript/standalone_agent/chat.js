@@ -298,6 +298,7 @@ function show(chat) {
     stopping = !!stream?.stopping;
     $("aside").classList.remove("open");
     navigation();
+    if (!chat.roleplay) window.orderJobCards?.(chat);
     const visible = chat.roleplay ? chat.turns.slice(-80) : chat.turns;
     messages.replaceChildren(...visible.map(render));
     if (stream) {
@@ -378,6 +379,15 @@ function effortFor(chat) {
 }
 $("#nextStep").oninput = () => { current.followup = $("#nextStep").value; archive.edit(current); };
 $("#attach").onclick = () => $("#upload").click();
+function composerImage(bitmap, name) {
+    const width = bitmap.naturalWidth || bitmap.width, height = bitmap.naturalHeight || bitmap.height;
+    const ratio = Math.min(1, 1600 / Math.max(width, height));
+    const canvas = node("canvas");
+    canvas.width = Math.max(1, Math.round(width * ratio));
+    canvas.height = Math.max(1, Math.round(height * ratio));
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return {name, url:canvas.toDataURL("image/webp", 0.85)};
+}
 $("#upload").onchange = async event => {
     reading = true;
     update();
@@ -391,13 +401,8 @@ $("#upload").onchange = async event => {
                 pending.push({name:file.name, text, ref:"chat-document:" + crypto.randomUUID()});
             } else if (/^image\/(png|jpeg|webp)$/.test(file.type)) {
                 const bitmap = await createImageBitmap(file);
-                const ratio = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
-                const canvas = node("canvas");
-                canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
-                canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
-                canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-                bitmap.close();
-                pending.push({name:file.name, url:canvas.toDataURL("image/webp", 0.85)});
+                try { pending.push(composerImage(bitmap, file.name)); }
+                finally { bitmap.close(); }
             } else throw new Error(t("Select TXT, MD, JSON or a supported image."));
         }
     } catch (error) { $("#message").textContent = error.message; }
@@ -514,6 +519,7 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
     const plan = goal ? (goal.resume && controls.plan(current)) :
         (lastPlan && !lastPlan.goal_state && lastPlan.activity.findLast(e => e.steps).steps);
     const last = plain.at(-1);
+    const target = !current.roleplay && last?.existing_job && window.creationTarget?.(last.existing_job);
     let interrupted;
     if (!current.roleplay && last?.incomplete && last.activity?.length && plain.at(-2)?.role === "user") {
         const receipts = last.activity.filter(e => e.state === "done" || e.state === "failed").slice(-8)
@@ -555,6 +561,7 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
         ...(grant ? {native_grant:grant} : {}),
         ...(!story ? {coordination:true, workspace_read_only:readOnly, permission:stream.permission,
             ...(goal ? {goal:goal.text} : {}),
+            ...(target ? {creation_target:target} : {}),
             ...(results.length ? {recent_jobs:results} : {}),
             ...(interrupted ? {interrupted} : {}),
             ...(memory ? {memory} : {}), ...(plan ? {plan} : {})} : {}),
@@ -629,7 +636,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
                 stream.commandCard?.remove();
                 stream.commandCard = null;
                 Object.assign(answer, restored.answer);
-                if (answer.existing_job) stream.existingJob = answer.existing_job;
+                if (answer.existing_job) window.refreshAgentJobs?.();
                 stream.liveMetrics = null;
                 if (restored.memory) chat.memory = restored.memory;
                 stream.live = answer.activity.findLast(row => row.state === "running");
@@ -696,11 +703,13 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             if (part.text) answer.text += part.text;
             if (part.creation_issue) answer.creation = {creation_issue:part.creation_issue,
                 creation_request:part.creation_request,video:part.video};
-            if (part.existing_job) stream.existingJob = part.existing_job;
+            if (part.existing_job || part.proposal) {
+                answer.existing_job = part.existing_job || part.proposal;
+                window.refreshAgentJobs?.();
+            }
             if (part.castDraft) answer.castDraft = part.castDraft;
             if (part.proposal) {
-                answer.text += (answer.text ? "\n\n" : "") + t("Review the plan below before generating.");
-                window.refreshAgentJobs?.();
+                answer.text += (answer.text ? "\n\n" : "") + t("Task card created. Progress and results will appear below.");
             }
             if (Number.isInteger(part.usage?.completion_tokens)) chat.usage = `${part.usage.completion_tokens} tokens`;
             if (part.done) {
@@ -767,12 +776,9 @@ async function followTurn(chat, stream, user, binding, body, saved) {
                 const history = next.querySelector(".run-history");
                 if (history && open.some(Boolean)) history.open = true;
                 stream.row.replaceWith(next);
+                if (answer.existing_job) window.orderJobCards?.(chat, true);
             }
             if (atBottom) pane.scrollTop = pane.scrollHeight;
-            if (stream.existingJob) {
-                const card = [...messages.querySelectorAll(".job")].find(row => row.dataset.job === stream.existingJob);
-                card?.scrollIntoView({block:"center"});
-            }
             showUsage(chat);
             $("#message").textContent = chat.notice;
             archive.status();
@@ -820,6 +826,15 @@ async function checkConnection() {
                 tr:t, current:folderScope, previewShell:"/preview.html", commandReview:true,
                 browserHost:$("#deskLocal"), onBrowser:explorer.local,
                 onFolderSelected:projectList.assign,
+                onAttachImage:(image, file) => {
+                    if (active || reading) return t("Wait for the current task before adding an image.");
+                    if (pending.length >= 4 || file.size > 16 * 1024 * 1024) return t("Attach up to 4 files, 16 MB each.");
+                    const item = composerImage(image, file.name);
+                    if (pending.some(entry => entry.url === item.url)) return t("This image is already attached.");
+                    pending.push(item);
+                    files();
+                    archive.attachments(current);
+                },
                 onAccess:(scope, folder) => {
                     if (scope.conversation !== current?.id) return;
                     explorer.folder(folder);

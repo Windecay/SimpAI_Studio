@@ -1,5 +1,6 @@
 """Request-scoped token accounting before native chat-format conversion drops usage."""
 
+from collections import deque
 from contextlib import contextmanager
 
 
@@ -15,10 +16,24 @@ def complete_token_usage(value):
 
 
 class CompletionTokenUsage:
-    def __init__(self):
+    def __init__(self, reasoning_end=()):
         self.prompt_tokens = None
         self.completion_tokens = 0
         self.valid = True
+        self._end = tuple(reasoning_end)
+        self._tail = deque(maxlen=len(self._end))
+        self.answer_ids = None
+
+    def observe(self, token):
+        self.completion_tokens += 1
+        if self._end:
+            # Some tokenizers hide </think> during normal detokenization. Keep only the answer.
+            if self.answer_ids is not None:
+                self.answer_ids.append(token)
+            else:
+                self._tail.append(token)
+                if tuple(self._tail) == self._end:
+                    self.answer_ids = []
 
     def start(self, tokens):
         if self.prompt_tokens is None:
@@ -41,7 +56,7 @@ def _observed_tokens(stream, usage, is_eog, ignore_eos):
         token = next(stream)
         while True:
             if ignore_eos or not is_eog(token):
-                usage.completion_tokens += 1
+                usage.observe(token)
             try:
                 sent = yield token
             except GeneratorExit:
@@ -59,9 +74,9 @@ def _observed_tokens(stream, usage, is_eog, ignore_eos):
 
 
 @contextmanager
-def completion_token_usage(model):
+def completion_token_usage(model, *, reasoning_end=()):
     """Call under the runtime lock; restore the original method on every exit."""
-    usage = CompletionTokenUsage()
+    usage = CompletionTokenUsage(reasoning_end)
     generate = getattr(model, "generate", None)
     is_eog = getattr(getattr(model, "_model", None), "token_is_eog", None)
     attributes = getattr(model, "__dict__", None)

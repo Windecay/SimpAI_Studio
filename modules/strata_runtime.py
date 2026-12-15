@@ -146,7 +146,7 @@ def image_url(image, max_side=0):
         image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
     output = io.BytesIO()
     image.save(output, "WEBP", quality=86)
-    return "[image omitted]" + base64.b64encode(output.getvalue()).decode("ascii")
+    return "data:image/webp;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
 def release_gpu(request_id=None):
