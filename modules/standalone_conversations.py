@@ -33,7 +33,14 @@ def result_options(body):
     mode = body.get("result_mode", "off")
     if mode not in ("off", "review", "improve"):
         raise ValueError("result_mode")
-    return dict(result_mode=mode, followup=text(body.get("followup", ""), 2000).strip() if mode != "off" else "")
+    options = dict(result_mode=mode, followup=text(body.get("followup", ""), 2000).strip() if mode != "off" else "")
+    # Opaque browser attachment, never an OS path or a grant for native file access.
+    folder = body.get("output_folder")
+    if folder and body.get("permission") != "read" and not body.get("workspace_read_only"):
+        if not isinstance(folder, str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", folder):
+            raise ValueError("output_folder")
+        options["output_folder"] = folder
+    return options
 
 
 def chat_effort(body, *, remote):
@@ -153,6 +160,11 @@ def _turn(row, *, story=False, variant=False):
         from modules.standalone_metrics import clean
         if metrics := clean(row["metrics"]):
             result["metrics"] = metrics
+    if row["role"] == "assistant" and "diagnostic" in row:
+        from modules.standalone_chat_diagnostics import clean
+        diagnostic = clean(row["diagnostic"])
+        if diagnostic.get("code") and (result.get("incomplete") or diagnostic["code"] == "storage_failed"):
+            result["diagnostic"] = diagnostic
     if story:
         from modules.standalone_history import turn_fields
         result.update(turn_fields(row))
@@ -341,6 +353,12 @@ class Conversations:
         if result.get("memory"):
             record["memory"] = result["memory"]
         if result["error"]:
+            if "diagnostic" not in answer:
+                # Older workers kept the error separately and the editor discarded it on save.
+                from modules.standalone_chat_diagnostics import clean, request_ref
+                legacy = clean({"code": result["error"], "request": request_ref(request)})
+                if "code" in legacy:
+                    answer["diagnostic"] = legacy
             turns[-2]["failed"] = True
             if not record["draft"] and record.get("goal", {}).get("turn") != request:
                 record["draft"] = turns[-2]["text"][:24000]

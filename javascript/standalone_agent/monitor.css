@@ -1,0 +1,108 @@
+#monitorOpen{display:flex;align-items:center;gap:10px;text-align:left;font-size:14px;font-weight:550;padding:8px 12px}
+#monitorOpen svg,#monitorPage button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8}
+#monitorOpen svg{color:var(--primary)}
+#monitorOpen[aria-expanded=true]{background:var(--tint);color:var(--accent);box-shadow:inset 3px 0 var(--primary)}
+body.monitoring>.describe-vlm-chat-panel,body.monitoring>#fileDesk{display:none!important}
+body.monitoring .chat-row:has([aria-current=true]){background:none;box-shadow:none}
+body.monitoring .chat-row button[aria-current=true]{font-weight:400}
+#monitorPage{--blue:#3974d4;flex:1;min-width:0;overflow:auto;container-type:inline-size;font-size:14px;font-variant-numeric:tabular-nums}
+:root[data-theme=dark] #monitorPage{--blue:#8fb9ff}
+.mon-wrap{max-width:1420px;margin:auto;padding:26px clamp(16px,3.2cqw,48px) 28px}
+.mon-tools,.mon-modes,.mon-heading,.mon-model,.mon-foot,.mon-ram,#monitorSave,#monitorBack{display:flex;align-items:center;gap:9px}
+.mon-tools{flex-wrap:wrap;margin-bottom:22px}
+#monitorTitle{font-size:23px;font-weight:650;line-height:1.35;color:var(--ink);margin:0 auto 0 0}
+.mon-tools button{font-size:13px;white-space:nowrap;font-weight:550;line-height:1.55}
+#monitorBack{padding:8px;margin-left:-6px}
+#monitorBack svg{width:21px;height:21px}
+.mon-modes{background:var(--rail);border:1px solid var(--line);padding:3px;gap:2px;border-radius:10px}
+.mon-modes button{color:var(--muted);padding:4px 15px;border-radius:7px}
+.mon-modes button[aria-pressed=true]{background:var(--panel);color:var(--ink);box-shadow:0 1px 3px #0002}
+#monitorSave{border:1px solid var(--line);gap:6px}
+#monitorError:not(:empty){margin:0 0 12px;color:var(--error)}
+.mon-state,.mon-memory,.mon-calls,#monMetrics{border:1px solid var(--line);border-radius:14px;background:var(--panel)}
+.mon-state{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 16px;padding:17px 21px}
+.mon-model{min-width:0;gap:14px}
+#monModel{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:16px;font-weight:600}
+#monPhase{flex:none;font-size:13px;color:var(--accent);background:var(--tint);border-radius:6px;padding:2px 9px}
+#monActivity,#monScope,.mon-foot,#monSensors,#monNote,#monWhen,#monTokens,.mon-sub,.mon-unit,.mon-stat span,.mon-ram{color:var(--muted);font-size:13px}
+#monActivity{grid-column:1}
+#monScope{grid-column:1/-1}
+#monitorGpu{grid-column:2;grid-row:1/3;max-width:min(350px,35cqw);padding:7px 10px;font:inherit;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:8px}
+#monMetrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:16px 0;overflow:hidden}
+.mon-metric{min-width:0;padding:17px 19px 12px;border-inline-start:1px solid var(--line);--plot:var(--blue)}
+.mon-metric:nth-child(4n+1){border-inline-start:none}
+.mon-metric:nth-child(n+5){border-top:1px solid var(--line)}
+.mon-metric.warm{--plot:var(--primary)}
+.mon-metric canvas{display:block;width:100%;height:64px;margin-top:10px;color:var(--plot)}
+.mon-value{display:flex;align-items:baseline;column-gap:6px;line-height:1.35;margin:6px 0 2px;white-space:nowrap}
+.mon-value strong,.mon-stat strong{font-size:clamp(23px,2.8cqw,34px);font-weight:600;letter-spacing:-.025em}
+.mon-sub{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-height:1.65em}
+#monitorPage h2,.mon-metric h3{font-size:15px;font-weight:600;margin:0;color:var(--ink)}
+.mon-metric h3{display:flex;align-items:center;gap:8px;font-size:14px}
+.mon-metric h3::before{content:"";width:11px;height:3px;background:var(--plot);border-radius:3px}
+#monSensors{display:flex;gap:4px 25px;flex-wrap:wrap;margin:0 5px 16px}
+#monSensors b,.mon-ram b{font-weight:550;color:var(--ink)}
+.mon-lower{display:grid;grid-template-columns:minmax(268px,30%) minmax(0,1fr);gap:16px}
+.mon-memory,.mon-calls{min-width:0;padding:17px 20px 20px}
+.mon-context{width:120px;position:relative;margin:10px auto 6px;display:grid;place-items:center}
+.mon-context svg{width:100%;stroke:var(--rail);stroke-width:10;fill:none;grid-area:1/1}
+#monArc{stroke:var(--primary)}
+.mon-context strong{grid-area:1/1;font-size:23px;font-weight:600}
+#monTokens{text-align:center}
+.mon-ram,.mon-foot,.mon-heading{justify-content:space-between;flex-wrap:wrap}
+.mon-ram{margin:17px 0 6px;font-size:12px;gap:3px}
+.mon-track{height:6px;background:var(--rail);overflow:hidden;border-radius:4px}
+#monRamFill{height:100%;background:var(--blue);border-radius:inherit}
+#monRamFill.high{background:var(--error)}
+.mon-calls{display:flex;flex-direction:column}
+#monSummary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px 12px;margin:auto 0;padding:20px 0}
+.mon-stat{display:grid;gap:3px}
+.mon-stat strong{font-size:clamp(18px,2.2cqw,26px);overflow-wrap:anywhere}
+#monTable{overflow:auto;margin:12px -4px 10px;max-height:268px;scrollbar-width:thin}
+#monTable table{border-collapse:collapse;width:100%;font-size:13px;white-space:nowrap}
+#monTable :is(td,th){padding:7px 9px;text-align:right}
+#monTable :is(th,td):nth-child(-n+3){text-align:left}
+#monTable th{position:sticky;top:0;background:var(--rail);color:var(--muted);font-weight:550}
+#monTable td{border-bottom:1px solid var(--line)}
+#monTable .failed{color:var(--error)}
+#monNote{font-size:12px;padding-top:10px;border-top:1px solid var(--line)}
+#monNote.empty{border:0;margin:auto;text-align:center;padding:30px 0;font-size:14px}
+.mon-foot{padding:14px 2px 0;font-size:12px}
+@container (max-width:940px){
+  .mon-metric{padding-inline:13px}
+  .mon-metric canvas{height:53px}
+  .mon-unit{font-size:12px}
+  .mon-lower{grid-template-columns:250px minmax(0,1fr)}
+  .mon-memory,.mon-calls{padding-inline:15px}
+}
+@container (max-width:800px){
+  #monMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mon-metric:nth-child(odd){border-inline-start:0}
+  .mon-metric:nth-child(n+3){border-top:1px solid var(--line)}
+  .mon-lower{grid-template-columns:1fr}
+  .mon-memory{display:grid;grid-template-columns:90px 1fr;gap:3px 18px;align-items:center}
+  .mon-context{width:90px;grid-column:1;grid-row:1/5;margin:0}
+  .mon-context strong{font-size:18px}
+  #monTokens{text-align:left}
+  .mon-ram{margin:5px 0 0}
+}
+@container (max-width:660px){
+  .mon-wrap{padding:14px 12px 22px}
+  .mon-tools{gap:8px 5px;margin-bottom:14px}
+  #monitorTitle{font-size:20px;flex:1 1 calc(100% - 42px)}
+  .mon-tools button{padding:6px 8px;font-size:12px}
+  .mon-modes{margin-right:auto}
+  .mon-modes button{padding:3px 10px}
+  .mon-state{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:13px}
+  #monitorGpu{max-width:100%}
+  .mon-model{justify-content:space-between}
+  #monModel{font-size:14px}
+  .mon-metric{padding:12px 10px 8px}
+  .mon-metric canvas{height:44px}
+  .mon-sub,#monScope,#monActivity{font-size:12px}
+  .mon-value{gap:4px;white-space:normal;flex-wrap:wrap}
+  .mon-value strong{font-size:21px}
+  #monMetrics{margin:12px 0}
+  .mon-lower{gap:12px}
+  #monSummary{grid-template-columns:repeat(2,minmax(0,1fr))}
+}

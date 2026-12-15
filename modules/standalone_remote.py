@@ -112,4 +112,7 @@ class Remote:
                         call.setdefault("index", index)
                 yield event
         except api.CustomLLMRequestError as exc:
-            raise HarnessStopped("provider_auth" if exc.status in (401, 403) else "provider_error") from None
+            from modules.standalone_chat_diagnostics import failure_cause
+            failure = HarnessStopped("provider_auth" if exc.status in (401, 403) else "provider_error")
+            failure.diagnostic_cause = failure_cause(exc)
+            raise failure from None

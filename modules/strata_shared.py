@@ -96,12 +96,22 @@ def _connection():
     return conn
 
 
+class SharedBackendError(RuntimeError):
+    """Preserve a bounded cause across the pipe, including older type-only host replies."""
+    def __init__(self, reply):
+        from modules.standalone_chat_diagnostics import clean
+        self.cause = clean(reply.get("cause") or {"kind": reply.get("error")})
+        if self.cause.get("kind") in ("ReadTimeout", "TimeoutError", "TimeoutExpired", "ConnectTimeout"):
+            self.cause.setdefault("code", "timeout")
+        super().__init__("Shared Strata operation failed: " + self.cause.get("kind", "unknown"))
+
+
 def _call(op, **kwargs):
     conn = _connection()
     send(conn, dict(op=op, **kwargs))
     reply = receive(conn, 4000 if op == "load" else 330)
     if "error" in reply:
-        raise RuntimeError("Shared Strata operation failed: " + reply["error"])
+        raise SharedBackendError(reply)
     return reply["result"]
 
 
@@ -213,7 +223,7 @@ class SharedClient:
                     continue
                 finished = True
                 if "error" in item:
-                    raise RuntimeError("Shared Strata stream failed: " + item["error"])
+                    raise SharedBackendError(item)
                 if not item.get("done"):
                     raise RuntimeError("Incomplete shared Strata response.")
                 return

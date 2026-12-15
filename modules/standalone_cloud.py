@@ -226,12 +226,15 @@ class CloudImages:
     def resolve_plan(self, job):
         route = job["cloud"]
         width, height = map(int, route["size"].split("x"))
-        return dict(preset_id=route["model"], task=job["task"], chat=job["chat"], cloud=route,
+        return dict(preset_id=route["model"], task=job["task"], chat=job["chat"], cloud=route, lang=job.get("lang", "en"),
                     inputs=job.get("inputs", []), output=dict(width=width, height=height, count=1)), None
 
     @staticmethod
     def guidance(plan, budget, controls=None):
-        return dict(prompt_language="Match the user's language.", format="Natural language, no API parameters.")
+        from modules.standalone_skills import model_guidance
+        guide = model_guidance([plan["preset_id"]], plan.get("lang"), budget, editing=bool(plan.get("inputs")))
+        return dict(prompt_language="Follow the model guide when supplied, otherwise match the user's language.",
+                    format="Prompt only, no API parameters.", **guide)
 
     def preview(self, plan):
         route = plan["cloud"]
@@ -269,7 +272,12 @@ class CloudImages:
             row = db.execute("SELECT data FROM image_blobs WHERE id=?", (descriptor,)).fetchone()
         if not row:
             raise ConnectionError("asset_unavailable")
-        return _protect(row[0], decrypt=True), "image/webp"
+        data = _protect(row[0], decrypt=True)
+        # Existing journals contain normalized WebP. New provider outputs keep
+        # their original encoding so saving to the project is lossless.
+        mime = ("image/png" if data.startswith(b"\x89PNG\r\n\x1a\n") else
+                "image/jpeg" if data.startswith(b"\xff\xd8\xff") else "image/webp")
+        return data, mime
 
     @staticmethod
     def upload(url):
@@ -283,7 +291,12 @@ class CloudImages:
             paths = []
             for i, ref in enumerate(plan["inputs"]):
                 path = Path(tmp) / f"input-{i}.webp"
-                path.write_bytes(self.asset(ref["asset_id"])[0])
+                raw, mime = self.asset(ref["asset_id"])
+                if mime == "image/webp":
+                    path.write_bytes(raw)
+                else:
+                    with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG"]) as image:
+                        ImageOps.exif_transpose(image).save(path, "WEBP", quality=94)
                 paths.append(str(path))
             profile = self.profile(plan["chat"], route["revision"])
             key = profile["key"]
@@ -309,6 +322,6 @@ class CloudImages:
         with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG", "WEBP"]) as image:
             if image.width * image.height > 32_000_000 or getattr(image, "is_animated", False):
                 raise ConnectionError("image_api_output")
-            out = io.BytesIO()
-            ImageOps.exif_transpose(image).save(out, "WEBP", quality=94)
-        return [dict(asset_id=out.getvalue(), mime="image/webp")]
+            image.load()
+            mime = Image.MIME[image.format]
+        return [dict(asset_id=raw, mime=mime)]

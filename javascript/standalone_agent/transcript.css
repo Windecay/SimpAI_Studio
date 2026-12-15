@@ -151,6 +151,13 @@
 .inference-stats[open] { display: block; margin-left: 0; }
 .inference-stats div { padding-left: 12px; border-left: 2px solid var(--line); }
 .inference-stats div:first-of-type { margin-top: 6px; }
+.turn-diagnostic {
+  margin: 6px 0; padding: 0 12px; line-height: 1.7; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.turn-diagnostic summary { cursor: pointer; color: var(--ink); }
+.turn-diagnostic summary span { color: var(--accent); margin-left: 10px; white-space: nowrap; }
+.turn-diagnostic[open] summary { margin-bottom: 4px; }
+.turn-diagnostic .turn-copy { margin: 4px 0 0 -6px; }
 :is(.turn-copy,.message-action):hover:not(:disabled) { color: var(--ink); background: var(--line); }
 @media(max-width:580px) {
   .run-step summary { gap: 5px; }

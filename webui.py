@@ -1598,16 +1598,18 @@ def generate_clicked(task: worker.AsyncTask, state):
         force_visible_update = bool(results) and not force
         if force or force_visible_update:
             component_visibility["progress_gallery"] = None
-        logger.info(
-            "[UI-TRACE] progress_gallery.update | count=%s, expected=%s, force=%s, force_visible=%s, preview_single=%s, has_video=%s, same_key=%s",
-            result_count,
-            expected_result_count,
-            force,
-            force_visible_update,
-            preview_single_result,
-            has_video_result,
-            same_result_key,
-        )
+        if force or not same_result_key:
+            util.log_ui_trace(
+                logger,
+                "[UI-TRACE] progress_gallery.update | count=%s, expected=%s, force=%s, force_visible=%s, preview_single=%s, has_video=%s, same_key=%s",
+                result_count,
+                expected_result_count,
+                force,
+                force_visible_update,
+                preview_single_result,
+                has_video_result,
+                same_result_key,
+            )
         return tracked_component_update(
             "progress_gallery",
             visible=True,

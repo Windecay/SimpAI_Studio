@@ -4478,9 +4478,9 @@ packages = {'base_package': {'id': 1,
 packages["qwen4_unbound_package"] = {
     "id": qwen4_unbound.PACKAGE_ID,
     "name": "[63]Qwen4 35B A3B Unbound 多模态模型包",
-    "note": "RCO-IQ3_XXS 双分片，含 Q8_0 视觉组件和内置 MTP。国内使用 HF 镜像，支持 Strata 和 llama.cpp。",
+    "note": "RCO-IQ3_XXS 双分片，含 Q8_0 视觉组件和内置 MTP。国内下载使用 ModelScope，支持 Strata 和 llama.cpp。",
     "files": qwen4_unbound.package_files(),
-    "info_links": [f"https://huggingface.co/{qwen4_unbound.REPO}/tree/main/RCO-IQ3_XXS"],
+    "info_links": [f"https://hf-mirror.com/{qwen4_unbound.REPO}/tree/main/RCO-IQ3_XXS"],
     "preset_sample": [],
 }
 MANUAL_DOWNLOAD_MAP = {

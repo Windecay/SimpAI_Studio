@@ -1,7 +1,8 @@
 """Route explicit chat commands to the same reviewed drafts as the creation panel."""
 import re
 
-from modules import standalone_media as media, vlm_creative_planner as planner
+from modules import standalone_diagnostics as diagnostics, standalone_media as media, vlm_creative_planner as planner
+from modules import standalone_settings as settings
 from modules.agent_mcp_client import ConnectionError
 from modules.standalone_conversations import result_options, system_prompt
 from modules.standalone_studio import PLAN_READS
@@ -152,6 +153,96 @@ def command(text, *, has_sources=False):
     if _START.fullmatch(text) or _CREATE.match(text):
         return "video" if _VIDEO.search(text) else "image"
     return ""
+
+
+_DEVELOPMENT = re.compile(
+    r"源代码|源码|代码库|单元测试|回归测试|编程|开发(?:一个|工具|接口)|(?:写|改|修|检查|调试|实现|重构|运行|执行|编译)"
+    r".{0,24}(?:程序|脚本|代码|函数|插件|组件|测试|命令|网页|接口|客户端|服务端|应用程序|小工具|软件|播放器|[Bb]ug)|"
+    r"\.(?:py|js|ts|ps1|sh|html|cpp|log)\b|(?:项目|仓库|目录|文件夹)里|网页项目|前端|后端代码|测试(?:失败|报错)|编译|"
+    r"(?<![a-z])(?:python|pytest|powershell|javascript|typescript|html|css|ffmpeg|git|debug|refactor|implement|script|codebase|unit tests?)(?![a-z])|"
+    r"\b(?:build|write|fix|create|develop)\b.{0,40}\b(?:app|application|website|webpage|code|component|plugin|player|client)\b",
+    re.I)
+_MEDIA = re.compile(
+    r"生图|出图|绘图|画图|改图|修图|图生|生视频|图片|照片|视频|短片|海报|配乐|翻唱|生成任务|任务卡|"
+    r"预置|蒙版|参数预设|工作流|Comfy(?:UI|D)?|LoRA|生成音乐|文生音频|图像|插画|重绘|扩图|抠图|"
+    r"\b(?:image|video|photo|music|workflow|generation|render|illustration)s?\b", re.I)
+_DIAGNOSIS = re.compile(
+    r"日志|报错|失败|错误|卡住|没反应|卡在哪|卡在了|排队|队列|还要等|进度|没出图|没生成|"
+    r"没动静|查一下状态|超时|崩了|显存不足|为什么没|怎么没|"
+    r"\b(?:logs?|errors?|failed|failure|stuck|queued?|progress|timeout|oom|diagnose)\b", re.I)
+_PERFORMANCE = re.compile(
+    r"资源(?:占用|波动|曲线|日志|监控|消耗|分析)|性能(?:分析|瓶颈|日志|诊断|建议)|显存|爆内存|内存(?:压力|不足|占用|峰值)|"
+    r"首字|首个\s*token|耗时|瓶颈|跑得慢|慢在哪|速度(?:慢|波动|下降)|太慢|很慢|这么慢|那么慢|卡顿|"
+    r"\b(?:slow|slower|latency|throughput|bottleneck|vram|ram|gpu|cpu|oom|resource usage|performance|ttft|tok/s)\b", re.I)
+_INFERENCE = re.compile(r"推理|聊天|对话|回答|回复|首字|解码|预填充|上下文|吐字|"
+                        r"\b(?:llm|inference|chat|decode|prefill|ttft|tok/s)\b", re.I)
+
+
+def resource_question(text):
+    return bool((_PERFORMANCE.search(text) or re.search(r"推理日志|聊天性能|inference logs?", text, re.I)
+                 or (_INFERENCE.search(text) and _DIAGNOSIS.search(text)))
+                and (re.search(r"分析|诊断|查|看|刚才|刚刚|上次|这次|任务|日志|为什么|怎么|是否|建议|瓶颈|"
+                               r"太慢|很慢|这么慢|那么慢|速度慢|慢在哪|占用|不足|爆了|失败|报错|[?？]|"
+                               r"\b(?:why|check|analyze|diagnose|last|slow|latency|bottleneck|oom|logs?)\b", text, re.I)))
+
+
+def turn_intent(text, *, sources=False, recent=False):
+    """Select a tool family, not a preset. Explicit programming requests keep the normal workspace."""
+    request = re.sub(r"(?:不要|不用|别|禁止|无需)(?:自己|再)?(?:写|用|跑|运行|执行)?\s*(?:脚本|命令|代码|python|终端)", "", text, flags=re.I)
+    if _DEVELOPMENT.search(request):
+        return "code"
+    if resource_question(text) and not command(text, has_sources=sources):
+        if _MEDIA.search(text) or re.search(r"生成|渲染|任务卡", text):
+            return "diagnose"
+        if "任务" in text and not _INFERENCE.search(text):
+            return "diagnose"
+        if _INFERENCE.search(text) or not recent:
+            return "inference_log"
+        return "diagnose"
+    media_request = bool(_MEDIA.search(text) or planner.CREATIVE_GENERATION_INTENT_RE.search(text)
+                         or (sources or recent) and planner.CREATIVE_EDIT_INTENT_RE.search(text))
+    if _DIAGNOSIS.search(text) and (media_request or recent or log_request(text) or re.search(r"Studio|生成|任务", text, re.I)):
+        return "diagnose"
+    if media_request or (sources and re.search(r"做成|换成|动起来|生成|重绘|放大|去掉|抠图|animate|upscale", text, re.I)):
+        return "media"
+    return ""
+
+
+def log_request(prompt):
+    return len(prompt) <= 80 and bool(re.fullmatch(
+        r"(?:请|帮我|查|下|询|看|一|刚才|上次|最近|最新|这次|当前|的|生成|生图|图片|视频|音频|工作流|任务|运行|错误|失败|记录|推理|资源|波动|性能|\s)*"
+        r"日志[？?。！!\s]*|(?:show |check )?(?:the )?(?:last |generation |job |error )*logs?[.!? ]*", prompt, re.I))
+
+
+def diagnostic_records(jobs, chat, text):
+    records = _records(jobs, chat)
+    if re.search(r"工作流|\bworkflow\b", text, re.I):
+        records = [(owner, job) for owner, job in records if job["task"] == "workflow"]
+    if re.search(r"视频|短片|\bvideo\b", text, re.I):
+        kind = "video"
+    elif re.search(r"生图|出图|图片|海报|\bimage\b", text, re.I):
+        kind = "image"
+    elif re.search(r"音频|配乐|翻唱|\baudio\b", text, re.I):
+        kind = "audio"
+    else:
+        return records
+    return [(owner, job) for owner, job in records if _kind(job) == kind
+            or any(row.get("type") == kind for row in job.get("outputs", []))]
+
+
+def log_answer(jobs, chat, prompt):
+    """Short status questions also work with a chat-only model or while inference is unavailable."""
+    records = diagnostic_records(jobs, chat, prompt)
+    cn = jobs.lang == "cn"
+    if not records:
+        return {"text": "当前会话没有可核实的匹配任务日志。" if cn else "No matching generation log in this chat."}
+    owner, job = records[0]
+    data = diagnostics.query(owner, job, chat, queue=bool(re.search(r"排队|队列|还要等|queue", prompt, re.I)),
+                             resources=True)
+    if data.get("ok") is False:
+        return {"text": blocked("job_changed", jobs.lang)}
+    return {"text": "\n\n".join(filter(None, [_status(job, cn), diagnostics.describe(data, jobs.lang)])),
+            "existing_job": job["id"]}
 
 
 _COMFY = r"(?:独立(?:运行的|版)?|本机|本地|standalone|local)?comfy(?:ui|d)?"
@@ -324,10 +415,46 @@ def _kind(job):
     return planner._generation_task_output_type(job["task"])
 
 
+def output_location(jobs, body, prompt):
+    """Answer from actual task assets and the browser's receipts, never inferred server paths."""
+    if (len(prompt) > 160 or not re.search(r"结果|产物|成品|生成的|图片|视频|音频|作品|短片|outputs?[/\\]|"
+                                          r"\b(?:video|image|audio|result|output)s?\b", prompt, re.I)
+            or not re.search(r"在哪|存哪|存到哪|放哪|放在[哪什]|保存[到在]?[哪什]|找不到|没找到|保存位置|"
+                             r"输出目录|文件路径|(?:复制|保存|拷贝|放到).{0,16}(?:工程|项目|文件夹|工作目录)|"
+                             r"\bwhere (?:is|are|did|was|were)\b|\b(?:save|copy).{0,24}\b(?:folder|project)\b", prompt, re.I)
+            or re.search(r"写.{0,6}(代码|脚本|程序)|(?:帮我|请|再)?生成(?:一|两|[0-9])|编程|脚本|源码|"
+                         r"程序|\.py\b|\.js\b|\.html\b|script|codebase", prompt, re.I)):
+        return
+    records = diagnostic_records(jobs, body["chat"], prompt)
+    found = records[0][1] if records else None
+    cn = jobs.lang == "cn"
+    if not found or not found.get("assets"):
+        return {"text": "本会话还没有收到对应的生成文件。请查看任务卡进度。" if cn else
+                        "No matching output has arrived in this chat. Check the task card."}
+    receipts = body.get("saved_outputs")
+    saved = next((row.get("indices") for row in receipts[:8] if isinstance(row, dict)
+                  and row.get("job") == found["id"]), []) if isinstance(receipts, list) else []
+    from modules.standalone_references import EXTENSIONS
+    extensions = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", **EXTENSIONS}
+    paths = []
+    for i, asset in enumerate(found["assets"]):
+        ext = extensions.get(asset["mime"])
+        if ext and isinstance(saved, list) and i in saved[:64]:
+            paths.append(f"outputs/simpai-{found['id']}-{i+1:02d}.{ext}")
+    lines = [("已保存到当前工程：" if cn else "Saved in this project:") + "\n" +
+             "\n".join(f"- `{path}`" for path in paths)] if paths else []
+    if len(paths) < len(found["assets"]):
+        lines.append("有结果尚未确认保存到当前工程。可在「文件与结果 → 生成结果」查看，连接可写目录后在任务卡点击「保存到当前工程」。"
+                     if cn else "Some results have no project save receipt. Open Files & results → Results, or connect "
+                     "a writable folder and use Save to current project on the task card.")
+    return {"text": "\n\n".join(lines), "existing_job": found["id"]}
+
+
 _DETAIL_QUESTION = re.compile(
     r"(?:(?:请问|帮我看看|查一下|刚才|刚刚|刚生成|刚画|这次|这张|上次|上一张|那张|这个|这份|图片|图|视频|工作流|生成|生图|出图|的|JSON)\s*){0,10}"
     r"(?:(?:用|使用|选用)(?:的|了)?是?)?(?:什么|哪一?[个款种]|哪些|啥)"
-    r"(?:大模型|底模|主模型|模型|预置|采样器|采样参数|参数|种子|LoRA|VAE|CLIP|节点)"
+    r"(?:大模型|底模|主模型|模型|预置|采样器|采样参数|参数|种子|LoRA|VAE|CLIP|节点|提示词技能|技能|skill)"
+    r"|(?:刚才|这次|这张图|上次)?(?:读|读取|用|使用)了(?:哪个|哪些|什么)(?:提示词)?(?:技能|skill)"
     r"|(?:刚才|这次|这张图|这个工作流|上次|上一张图)?的?(?:模型|种子|参数|采样器|采样参数|底模|LoRA|步数|分辨率)(?:是多少|是什么|是哪个|有哪些|呢)"
     r"|(?:what|which) (?:model|sampler|settings|seed|parameters|lora)(?:s)? (?:did you use|was used|were used)", re.I)
 
@@ -336,6 +463,10 @@ def generation_details(owner, job):
     """Summarize the saved, reviewed version, never the assistant's proposed JSON or chat model."""
     result = dict(backend=owner.backend, task=job["task"], state=job["state"], preset=job.get("preset", ""),
                   results=len(job.get("assets", ())))
+    if job.get("run_seeds"):
+        result["run_seeds"] = job["run_seeds"]
+    if job.get("prompt_skills"):
+        result["prompt_skills"] = job["prompt_skills"]
     if job["task"] == "workflow":
         from modules.standalone_workflows import generation_nodes
         nodes = list(generation_nodes(job.get("graph") or {}))
@@ -350,8 +481,16 @@ def generation_details(owner, job):
             result["size"] = job["cloud"].get("size")
         result.update({key: plan[key] for key in ("theme", "parameter_profile", "output") if key in plan})
         result["parameters"] = {key: value for key, value in (plan.get("parameters") or {}).items()
-                                if key in ("seed", "steps", "cfg", "cfg_scale", "sampler_name", "scheduler",
+                                if key in ("seed", "steps", "cfg", "cfg_scale", "overwrite_step", "guidance_scale",
+                                           "sampler_name", "scheduler", "scheduler_name",
                                            "denoise", "width", "height") and type(value) in (int, float, str)}
+        card = job.get("card_fields") or {}
+        if card.get("profile_output") or card.get("resolution"):
+            result["output"] = {**(card.get("profile_output") or {}), **result.get("output", {}),
+                                **{k:v for k,v in card.get("resolution", {}).items() if k in ("width", "height")}}
+        result["parameters"].update(card.get("parameters") or {})
+        if card.get("models"):
+            result["selected_models"] = card["models"]
     return result
 
 
@@ -366,7 +505,17 @@ def detail_answer(jobs, chat, prompt):
     data = generation_details(owner, job)
     cn = jobs.lang == "cn"
     lines = [_status(job, cn)]
+    if re.search(r"技能|skill", text, re.I):
+        if data.get("prompt_skills"):
+            lines.append(("已读取的提示词技能：" if cn else "Prompt skills read: ") + "、".join(data["prompt_skills"]))
+        else:
+            lines.append("这份任务记录没有可核实的提示词技能读取回执。" if cn else
+                         "This card has no recorded prompt guide reads.")
+        return "\n\n".join(lines)
     parameters = re.search(r"采样|参数|种子|分辨率|步数|sampler|settings|seed|parameter", text, re.I)
+    if parameters and data.get("run_seeds"):
+        lines.append(("各批次实际种子：" if cn else "Reported seed per run: ") +
+                     ", ".join(str(row["seed"]) for row in data["run_seeds"]))
     if data["task"] == "workflow":
         from modules.agent_workflows import MODEL_INPUTS
         if not data["node_types"]:
@@ -395,6 +544,8 @@ def detail_answer(jobs, chat, prompt):
     else:
         if data.get("image_model"):
             lines[0] = ("生图模型为 " if cn else "Image model: ") + _status(dict(job, preset=data["image_model"]), cn)
+        elif data.get("selected_models"):
+            lines.append(("预览选用模型：" if cn else "Models in preview: ") + "、".join(data["selected_models"]))
         elif re.search(r"模型|底模|model", text, re.I):
             lines.append("记录中只有预置名，无法确认具体的模型文件。" if cn else
                          "The record identifies the preset but does not confirm the model file.")
@@ -412,7 +563,11 @@ def detail_answer(jobs, chat, prompt):
 def _status(job, cn):
     state = job["state"]
     received = len(job.get("assets", ()))
-    if state == "waiting" and job.get("run_id") and job.get("error") != "submission_uncertain":
+    if state in ("failed", "stopped") and job.get("failure_kind") == "cancelled":
+        line = ("后端已取消", "Cancelled by backend")
+    elif state == "waiting" and (job.get("cancel_requested") or job.get("run_state") in ("canceling", "cancelling")):
+        line = ("已请求中断，等待后端确认", "Cancellation requested; waiting for the backend")
+    elif state == "waiting" and job.get("run_id") and job.get("error") != "submission_uncertain":
         if job.get("retries"):
             line = ("正在重新连接，进度暂未更新", "Reconnecting; progress is not current")
         elif job.get("run_state") in ("queued", "pending"):
@@ -451,6 +606,9 @@ def followup(jobs, body, prompt, permission, cancelled):
     if studio_question(text, in_context=context):
         return {"text": studio_report(jobs, permission, cancelled)}
     target = body.get("creation_target") or {}
+    patch = settings.parse(text)
+    if patch and (records := _records(jobs, body["chat"])):
+        return _edit_settings(jobs, body, records, patch, permission, cancelled)
     change = _CHANGE_PRESET.fullmatch(text) if len(text) <= 100 else None
     if change:
         name = change["name"].rstrip(".")
@@ -486,6 +644,44 @@ def followup(jobs, body, prompt, permission, cancelled):
                           prompt=job["prompt"], **override), expected_studio=owner.studio, expected_binding=job["binding"])
         job["state"] = "confirmed"
     return {"text": _status(job, cn), "existing_job": job["id"]}
+
+
+def _edit_settings(jobs, body, records, patch, permission, cancelled):
+    cn = jobs.lang == "cn"
+    owner, job = records[0]
+    target = body.get("settings_target") or body.get("creation_target")
+    stopped = job["state"] == "stopped"
+    if (owner is not jobs or job["state"] not in ("ready", "stopped") or not job.get("plan")
+            or target != {"id":job["id"], "revision":job["revision"]}
+            or sum(row["state"] in ("ready", "proposed", "choosing", "planning") for _, row in records) > int(not stopped)):
+        return {"text": "请在要修改的待确认任务卡上调参。没有提交或新建任务。" if cn else
+                "Edit the intended pending card directly. No task was created or submitted."}
+    if permission == "read":
+        raise ConnectionError("creation_read_only")
+    studio = jobs.studio
+    if not studio or jobs.connect(studio) != job["binding"]:
+        raise ConnectionError("identity_context_changed")
+    changes, size = patch
+    edit = dict(**target, chat=job["chat"], changes=changes, source_turn=body["request_id"])
+    if cancelled():
+        raise ConnectionError("cancelled")
+    try:
+        if size:
+            edit["size_choice"] = settings.size_choice(job, size)
+        saved = jobs.edit_draft(studio, job["binding"], edit, copy_stopped=stopped, cancelled=cancelled)
+    except ConnectionError as exc:
+        if exc.code not in ("invalid_parameter", "invalid_resolution", "preview_changed", "job_changed"):
+            raise
+        return {"text": "未能应用这次修改。请查看卡片上可选的参数和范围，原设置已保留。" if cn else
+                "The edit was not applied. Check the card's current choices and limits. The previous settings remain.",
+                "existing_job":job["id"]}
+    if stopped:
+        reply = ("已沿用上次设置创建待确认草稿。" if cn else "Created a draft using the previous settings.")
+        if job.get("run_id") and job.get("failure_kind") != "cancelled":
+            reply += " 之前的任务可能仍在运行。" if cn else " The previous run may still be active."
+    else:
+        reply = "已更新这张任务卡，其他设置保留。尚未提交。" if cn else "Updated this draft, keeping the other settings. Not submitted."
+    return {"text":reply, "existing_job":saved["id"]}
 
 
 def _change_preset(jobs, body, target, text, name, permission, cancelled):
@@ -570,7 +766,8 @@ def draft(jobs, body, text, kind, cancelled):
                    control_vector=body.get("control_vector", ""),
                    system_prompt=system_prompt(body, owner.agent.instruction), sources=sources, **result_options(body))
     if owner.direct:
-        request.update(task="workflow", preset="Agent.json", author=True, json_text="", requested_output=kind)
+        request.update(task="workflow", preset="Agent.json", author=True, json_text="", requested_output=kind,
+                       sources=media.select(jobs, chat, text, sources))
     else:
         if studio.scopes is not None and "runs.submit" not in studio.scopes:
             raise ConnectionError("insufficient_scope")

@@ -195,8 +195,10 @@ def _actor(session, history, prompt, custom, lang, ctx, limit, intent):
 
 
 def _check(task, deadline):
-    if task.cancel.is_set() or time.monotonic() >= deadline:
+    if task.cancel.is_set():
         raise HarnessStopped("cancelled")
+    if time.monotonic() >= deadline:
+        raise HarnessStopped("task_timeout")
 
 
 def _generate(agent, task, deadline, messages, limit, *, actor=False):

@@ -16,6 +16,8 @@ WEB = ROOT / "javascript" / "standalone_agent"
 STATIC = {
     "/": (WEB / "index.html", "text/html"),
     "/chat.css": (WEB / "chat.css", "text/css"),
+    "/monitor.css": (WEB / "monitor.css", "text/css"),
+    "/monitor.js": (WEB / "monitor.js", "text/javascript"),
     "/transcript.css": (WEB / "transcript.css", "text/css"),
     "/markdown-it.js": (WEB.parent / "vendor/markdown-it/markdown-it-15.0.2.min.js", "text/javascript"),
     "/chat_rich_text.js": (WEB.parent / "chat_rich_text.js", "text/javascript"),
@@ -45,6 +47,8 @@ STATIC = {
     "/cast.js": (WEB / "cast.js", "text/javascript"),
     "/cast_samples.js": (WEB / "cast_samples.js", "text/javascript"),
     "/jobs.js": (WEB / "jobs.js", "text/javascript"),
+    "/prompt_editor.js": (WEB / "prompt_editor.js", "text/javascript"),
+    "/project_outputs.js": (WEB / "project_outputs.js", "text/javascript"),
     "/image_api.js": (WEB / "image_api.js", "text/javascript"),
     "/vlm_file_workspace.js": (WEB.parent / "vlm_file_workspace.js", "text/javascript"),
     "/vlm_workspace_preview.js?v=2": (WEB.parent / "vlm_workspace_preview.js", "text/javascript"),
@@ -112,7 +116,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(data, ensure_ascii=False).encode())
 
     def error(self, code, status=400):
-        self.reply({"error": {"message": code, "code": code}}, status)
+        error = {"message": code, "code": code}
+        if self.path == "/chat" and getattr(self, "_chat_started", None) is not None:
+            from modules.standalone_chat_diagnostics import ERRORS, TurnTrace
+            trace = TurnTrace(self.server.agent, self._chat_request, self._chat_started)
+            info = dict(trace.snapshot(), code=code if code in ERRORS else "request_rejected", http=status)
+            trace.record(info)
+            error["diagnostic"] = info
+        self.reply({"error": error}, status)
 
     def authorized(self):
         if self.headers.get("Host") != self.server.address or self.headers.get("Origin") not in (
@@ -136,6 +147,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"object": "list", "data": [{"id": agent.model, "object": "model",
                         "context_window": agent.ctx, "max_output_tokens": agent.ctx - 1,
                         "vision": agent.vision, "owned_by": "simpai"}]})
+        elif self.path == "/monitor":
+            self.reply(agent.monitor.snapshot(agent))
         elif self.path == "/status":
             background = getattr(self.server, "background", None)
             self.reply({"agent_version": "1.0.0", "model": agent.model, "state": agent.state, "vision": agent.vision, "context": agent.ctx,
@@ -165,10 +178,11 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.write(data)
                     return
             self.error("preview_unavailable", 404)
-        elif self.path.startswith("/result/"):
+        elif self.path.startswith(("/result/", "/original/")):
             from modules.standalone_references import EXTENSIONS
             try:
-                _, _, job_id, index = self.path.split("/")
+                _, route, job_id, index = self.path.split("/")
+                original = route == "original"
                 jobs = next(owner for owner in (self.server.jobs, self.server.comfy, self.server.cloud)
                             if job_id in owner.items)
                 studio = jobs.studio
@@ -179,24 +193,35 @@ class Handler(BaseHTTPRequestHandler):
                 if job["model"] != jobs.model or (job["state"] not in ("done", "review", "paused", "assessing", "stopped")
                         and not (job.get("batch_total") and job.get("assets"))):
                     raise ValueError()
-                if job.get("sample") and studio.scopes is not None and "characters.read" not in studio.scopes:
+                if original and (job.get("sample") or job["binding"] != jobs.binding or
+                                 self.headers.get("X-Chat-Id") != job["chat"]):
+                    raise ValueError()
+                if (job.get("sample") or job.get("cast")) and studio.scopes is not None and "characters.read" not in studio.scopes:
                     raise ValueError()
                 asset = job["assets"][int(index)]
-                if asset["mime"] in ("image/png", "image/jpeg", "image/webp"):
+                image = asset["mime"] in ("image/png", "image/jpeg", "image/webp")
+                if image and not original:
                     from modules.standalone_jobs import samples, webp_bytes
                     data, mime = webp_bytes(next(samples(studio, asset)), 2048), "image/webp"
-                elif asset["mime"] in EXTENSIONS:
-                    data, mime = studio.asset(asset["asset_id"])
+                elif image or asset["mime"] in EXTENSIONS:
+                    if original and jobs is self.server.jobs:
+                        data, mime = studio.asset(asset["asset_id"], original=True)
+                    else:
+                        data, mime = studio.asset(asset["asset_id"])
                     if mime != asset["mime"] and {mime, asset["mime"]} != {"audio/wav", "audio/x-wav"}:
                         raise ValueError()
                 else:
                     raise ValueError()
-                if jobs.studio is not studio or jobs.items.get(job_id) is not job:
+                if (jobs.studio is not studio or jobs.items.get(job_id) is not job
+                        or job["binding"] != jobs.binding or job["assets"][int(index)] != asset):
                     raise ValueError()
-            except (KeyError, IndexError, ValueError, RuntimeError, OSError, StopIteration):
+            except (KeyError, IndexError, ValueError, RuntimeError, OSError, StopIteration) as exc:
+                if getattr(exc, "code", "") == "asset_too_large":
+                    return self.error("asset_too_large", 413)
                 return self.error("asset_unavailable", 404)
-            self.headers_for(200, mime)
-            self.wfile.write(data)
+            with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self.headers_for(200, mime)
+                self.wfile.write(data)
         elif self.path == "/language.js":
             self.headers_for(200, "text/javascript; charset=utf-8")
             translations = json.loads((WEB / "cn.json").read_text(encoding="utf-8")) if self.server.lang == "cn" else {}
@@ -216,6 +241,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
+        if self.path == "/chat":
+            self._chat_started = time.monotonic()
+            self._chat_request = secrets.token_hex(16)
         from modules.standalone_agent import checked_messages, completion_request, CompletionParameterError
         from modules.standalone_workspace import ProjectError
         from modules.standalone_conversations import RevisionConflict, chat_effort, system_prompt
@@ -335,6 +363,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             if not api and rid.startswith("job:"):
                 raise ValueError()
+            if self.path == "/chat":
+                self._chat_request = rid
             if self.path == "/file-result":
                 if not agent.file_result(body):
                     return self.error("file_workspace_unavailable", 409)
@@ -466,8 +496,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(admission, 409)
         from modules.gpu_task_lock import GpuTaskCancelled
         try:
-            with agent.gpu_task():
-                return self.infer(agent, body, api)
+            with agent.gpu_task(), agent.monitor.track("api", agent.cancel) as meter:
+                meter.admitted()
+                return self.infer(agent, body, api, meter=meter)
         except GpuTaskCancelled:
             agent.update("idle")
             return self.error("cancelled", 409)
@@ -496,7 +527,7 @@ class Handler(BaseHTTPRequestHandler):
                 turn.subscribers -= 1
                 turn.discard_transient()
 
-    def infer(self, agent, body, api, task=None):
+    def infer(self, agent, body, api, task=None, meter=None):
         streaming = False
         started = time.monotonic()
         cancelled = task.cancel if task else agent.cancel
@@ -508,14 +539,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error("cancelled", 409)
             if api:
                 agent.update("generating")
+                meter.generating(not agent.remote)
                 if agent.control_vector:
                     body["experimental_speed_projection"] = False
             if api and not body.get("stream"):
-                return self.reply(agent.client.chat(**body))
+                result = agent.client.chat(**body)
+                meter.observe(result)
+                meter.finish()
+                return self.reply(result)
             self.headers_for(200, "text/event-stream" if api else "application/x-ndjson")
             streaming = True
             def emit(event):
-                self.wfile.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
+                try:
+                    self.wfile.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
+                except OSError:
+                    from modules.vlm_harness import HarnessStopped
+                    raise HarnessStopped("browser_disconnected") from None
             events = agent.client.chat(**body) if api else agent.turn(
                 body, jobs=getattr(self.server, "jobs", None), emit=emit, task=task)
             try:
@@ -524,27 +563,42 @@ class Handler(BaseHTTPRequestHandler):
                     if task and task.check_access and (event.get("done") or time.monotonic() - checked_at >= 5):
                         task.check_access()
                         checked_at = time.monotonic()
-                    data = json.dumps(event, ensure_ascii=False).encode()
-                    self.wfile.write(b"data: " + data + b"\n\n" if api else data + b"\n")
+                    if api:
+                        meter.observe(event)
+                        self.wfile.write(b"data: " + json.dumps(event, ensure_ascii=False).encode() + b"\n\n")
+                    else:
+                        emit(event)
                 if api:
                     self.wfile.write(b"data: [DONE]\n\n")
+                    meter.finish()
             finally:
                 events.close()
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            cancelled.set()
         except Exception as exc:
+            if task:
+                diagnostic = task.trace.failure(task, exc)
+                task.trace.record(diagnostic)
+                if diagnostic["code"] == "browser_disconnected":
+                    cancelled.set()
+                    return
+                with suppress(OSError):
+                    self.wfile.write(json.dumps({"error": diagnostic["code"], "diagnostic": diagnostic}).encode() + b"\n")
+                return
+            if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                cancelled.set()
+                return
             code = "cancelled" if cancelled.is_set() else getattr(exc, "code", None) or "inference_failed"
             if code != "cancelled":
                 notify(error=code, kind=type(exc).__name__)
             if not streaming:
                 self.error(code, 503)
-            elif api:
+            else:
                 data = json.dumps({"error": {"message": code, "code": code}}).encode()
                 self.wfile.write(b"data: " + data + b"\n\n")
-            else:
-                self.wfile.write(json.dumps({"error": code}).encode() + b"\n")
             if api and not cancelled.is_set() and code == "inference_failed":
                 agent.client.close()
+        else:
+            if task:
+                task.trace.record()
         finally:
             if api:
                 agent.report_idle(started)
@@ -641,8 +695,10 @@ def serve(options):
     shared = options.get("source") != "api" and options.get("scheduling") != "independent"
     strata_shared.configure(options.pop("channel", "") if shared else "")
     agent = load_agent(options, notify)
+    agent.monitor.capture_tasks = True
     stopped = threading.Event()
     directory = strata_shared.agent_home() / "data"
+    agent.diagnostic_dir = directory.parent / "logs"
     with opening_archive():
         archive = Conversations(directory)
     with chat_server(int(options.get("port", 0)), archive) as server:

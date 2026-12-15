@@ -2,6 +2,20 @@
 import re
 
 
+def memory_issue(event):
+    if not isinstance(event, dict):
+        return None
+    kind = str(event.get("exception_type", ""))[:160].lower()
+    text = str(event.get("exception_message", ""))[:2048].lower()
+    if ("allocation on device" in text or "cuda_error_out_of_memory" in text or "显存不足" in text
+            or ("out of memory" in text and re.search(r"cuda|gpu|vram|hip error", text))
+            or kind.endswith("cuda.outofmemoryerror")):
+        return "gpu_memory"
+    if kind.endswith("memoryerror") or "out of memory" in text or "内存不足" in text:
+        return "memory"
+    return None
+
+
 def execution_issue(event):
     """Do not forward exception text, tracebacks, file names or inputs to the model."""
     if not isinstance(event, dict):
@@ -11,7 +25,7 @@ def execution_issue(event):
         return None
     kind = str(event.get("exception_type", "")).rsplit(".", 1)[-1]
     text = str(event.get("exception_message", ""))[:2048].lower()
-    if kind in ("OutOfMemoryError", "MemoryError") or "out of memory" in text or "allocation on device" in text:
+    if memory_issue(event):
         return None
     if any(word in text for word in ("shapes cannot be multiplied", "size mismatch", "shape mismatch",
                                      "size of tensor", "sizes of tensors", "invalid shape", "dimension out of range",

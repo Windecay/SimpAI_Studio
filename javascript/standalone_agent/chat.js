@@ -39,6 +39,37 @@ const errors = {
     identity_context_changed: t("Studio identity changed. Reconnect."),
     provider_auth: t("API authorization failed. Check the Key in the launcher."),
     provider_error: t("API request failed. Check the address, model and supported options."),
+    provider_limit: t("The API rate or quota limit was reached. Check your quota or try later."),
+    provider_timeout: t("The API timed out. Check the provider and your connection."),
+    provider_connection: t("Could not reach the API. Check its address and your connection."),
+    model_load_timeout: t("Model loading timed out. Check disk activity and available memory before retrying."),
+    model_load_failed: t("The model could not load. Check the model files and inference settings."),
+    engine_start_failed: t("The inference engine failed to start. Check the runtime and model settings."),
+    engine_process_exited: t("The inference process stopped. Check the launcher log and restart Agent."),
+    gpu_memory: t("GPU memory allocation failed. Free GPU memory or reduce the context size."),
+    out_of_memory: t("Memory allocation failed. Check available RAM and GPU memory."),
+    missing_file: t("A required file was not found. Check the model and its components."),
+    dependency_missing: t("A runtime dependency is missing. Check the installed inference engine."),
+    access_denied: t("File access was denied. Check the model and cache folder permissions."),
+    disk_full: t("The disk is full. Free some space before retrying."),
+    inference_timeout: t("Model inference timed out. Check the engine log before retrying."),
+    queue_timeout: t("Timed out waiting for the model or GPU. Check running tasks."),
+    task_timeout: t("The time limit for this turn was reached."),
+    gpu_task_cancelled: t("The GPU task was interrupted."),
+    stream_disconnected: t("The model stream disconnected before the reply finished."),
+    missing_finish: t("The model stopped sending data without a finish reason."),
+    empty_response: t("The model returned no reply. Check the model and response format."),
+    reasoning_only: t("Only reasoning was received. Increase the reply limit or reduce reasoning."),
+    invalid_response: t("The response could not be decoded. Check the model and API format."),
+    context_limit: t("The model ran out of context. Shorten the input or increase context."),
+    connection_lost: t("Lost contact with Agent. Reopen the chat to check the saved result."),
+    browser_disconnected: t("The chat window disconnected."),
+    request_rejected: t("Agent could not accept this request. Check the input and connection."),
+    task_not_ready: t("Check required models and inputs in Studio."),
+    invalid_parameter: t("The preset rejected the proposed settings."),
+    models_missing: t("Required models are missing. Check the task card before retrying."),
+    studio_connection_failed: t("Could not connect to Studio. Check the service and retry."),
+    interrupted: t("No final status was saved. Check the Agent log before resending."),
     unauthorized: t("Connection expired. Reopen the chat from the launcher."),
     busy: t("The model is busy. Try again shortly."),
     memory_failed: t("Could not change GPU sleep state. Check available memory and retry."),
@@ -63,7 +94,8 @@ const errors = {
 const labels = {local_time:t("Check local time"), calculate:t("Calculate"), "vlm.list_documents":t("List documents"),
     image_api_plan:t("Prepare image API draft"),
     comfy_status:t("Check standalone ComfyD"), find_workflows:t("Search workflows"), inspect_workflow:t("Inspect workflow"),
-    generation_details:t("Read generation settings"), model_sleep:t("Sleep GPU"), model_wake:t("Wake model"),
+    generation_details:t("Read generation settings"), generation_log:t("Read generation log"),
+    inference_log:t("Read inference performance"), model_sleep:t("Sleep GPU"), model_wake:t("Wake model"),
     model_status:t("Check GPU scheduling"),
     ask_user:t("Asked for your input"), run_workspace_tests:t("Project tests"),
     update_plan:t("Task plan"), delegate_tasks:t("Subagents"), compact_context:t("Conversation summary"),
@@ -92,16 +124,22 @@ function node(tag, text, css) {
     if (css) el.className = css;
     return el;
 }
-async function request(path, body, keepalive = false) {
+async function request(path, body, keepalive = false, resultChat = "") {
     const res = await fetch(path, {
         method: body ? "POST" : "GET",
-        headers: {Authorization: `Bearer ${key}`, "Content-Type": "application/json"},
+        headers: {Authorization: `Bearer ${key}`, "Content-Type": "application/json",
+            ...(resultChat ? {"X-Chat-Id":resultChat} : {})},
         body: body && JSON.stringify(body), redirect:"error", keepalive,
-        signal: AbortSignal.timeout(path === "/chat" || path === "/task-resume" ? 1860000 : path === "/model-memory" ? 330000 :
+        signal: AbortSignal.timeout(path === "/chat" || path === "/task-resume" ? 1860000 :
+            path === "/jobs" && body?.action === "polish" ? 900000 : path === "/model-memory" ? 330000 :
             path === "/resources" && body?.action === "choose" ? 50000 :
-            path === "/conversations" || path === "/skills" || path === "/jobs" || path.startsWith("/result/") ? 90000 : 10000)
+            path === "/conversations" || path === "/skills" || path === "/jobs" || path.startsWith("/result/") ||
+            path.startsWith("/original/") ? 90000 : 10000)
     });
-    if (!res.ok) throw new Error((await res.json()).error.code);
+    if (!res.ok) {
+        const {error} = await res.json();
+        throw Object.assign(new Error(error.code), {status:res.status, diagnostic:error.diagnostic});
+    }
     return res;
 }
 const memoryButton = $("#modelMemory");
@@ -245,6 +283,42 @@ function metricDetails(m) {
     details.append(head, ...lines.map(line => node("div", line)));
     return details;
 }
+function failureDetails(info) {
+    const phases = {preparing:"Preparing request", queued:"Queued", gpu_wait:"Waiting for GPU",
+        loading:"Loading model", first_output:"Waiting for output", streaming:"Receiving output",
+        tool:"Running tool", saving:"Saving chat", connection:"Connecting to Agent", interrupted:"Interrupted"};
+    const operations = {prepare:"Preparing model files", start:"Starting engine", load:"Requesting model load",
+        status:"Reading engine status", wake:"Waking model", chat:"Sending model request", stream:"Reading model stream"};
+    const details = node("details", "", "turn-diagnostic");
+    const reason = errors[info.code] || t("Incomplete response");
+    const lines = [reason, [
+        Object.hasOwn(phases, info.stage) && t(phases[info.stage]),
+        Object.hasOwn(operations, info.operation) && t(operations[info.operation]),
+        Number.isFinite(info.elapsed_ms) && `${t("Total time")} ${seconds(info.elapsed_ms)}`,
+        Number.isFinite(info.stage_ms) && `${t("Time in stage")} ${seconds(info.stage_ms)}`
+    ], [
+        ({strata:"Strata", llamacpp:"llama.cpp", api:"API"})[info.engine],
+        info.runtime,
+        info.mode === "shared" ? t("Shared inference") : info.mode === "independent" && t("Independent inference"),
+        info.context && `${t("Context")} ${info.context}`,
+        info.call > 0 && `${t("Model call")} ${info.call}`
+    ], [
+        info.first_ms != null && `${t("First output")} ${seconds(info.first_ms)}`,
+        info.last_ms != null && `${t("Last output")} ${seconds(info.last_ms)}`,
+        info.finish && `finish_reason=${info.finish}`
+    ], [
+        info.code, info.kind && info.kind !== "HarnessStopped" && info.kind,
+        info.http && `HTTP ${info.http}`, info.errno && `errno ${info.errno}`
+    ], [
+        info.started_ms && new Date(info.started_ms).toLocaleString(),
+        info.request && `${t("Request ID")} ${info.request}`
+    ]].map(line => Array.isArray(line) ? line.filter(Boolean).join(" · ") : line).filter(Boolean);
+    const summary = node("summary", reason);
+    summary.append(node("span", t("Diagnostic details")));
+    details.append(summary, ...lines.slice(1).map(line => node("div", line)),
+        transcript.copyButton(lines.join("\n"), t("Copy diagnostics"), true));
+    return details;
+}
 function render(item) {
     if (item.job && window.jobCard) return window.jobCard(item);
     const row = node("div", "", `turn ${item.role}`);
@@ -253,7 +327,11 @@ function render(item) {
     const stream = streams.get(current);
     if (item.role === "assistant") transcript.mount(row, item, stream?.answer === item ? stream : null);
     else row.append(node("span", item.text));
-    if (stream?.answer !== item) messageActions.mount(current, item, row);
+    if (stream?.answer !== item) {
+        if (item.diagnostic) row.append(failureDetails(item.diagnostic));
+        else if (item.incomplete) row.append(node("div", t("Incomplete response"), "trace"));
+        messageActions.mount(current, item, row);
+    }
     if (item.creation?.creation_request && !item.incomplete && item.creation.creation_issue !== "creation_read_only") {
         const recovery = node("button", t("Open creation settings"), "creation-recovery");
         recovery.type = "button";
@@ -262,7 +340,6 @@ function render(item) {
     }
     if (item.metrics?.elapsed_ms != null && !item.incomplete) row.append(metricDetails(item.metrics));
     if (item.story_pending) row.append(node("div", t("Dialogue saved without a story update. The last confirmed notes still apply."), "trace"));
-    if (item.incomplete && streams.get(current)?.answer !== item) row.append(node("div", t("Incomplete response"), "trace"));
     if (item.castDraft && !item.incomplete && !current.roleplay && !current.ticket) {
         const review = node("button", t("Review cast drafts") + ` · ${item.castDraft.characters.length}`, "cast-review");
         review.onclick = () => castDesk.review(item.castDraft);
@@ -396,7 +473,8 @@ function effortFor(chat) {
 }
 function resultOptions(chat) {
     const mode = chat.result_mode || "off";
-    return {result_mode:mode, followup:mode === "off" ? "" : (chat.followup || "").trim()};
+    return {result_mode:mode, followup:mode === "off" ? "" : (chat.followup || "").trim(),
+        ...projectOutputs.destination(chat)};
 }
 function syncResultOptions() {
     const mode = current?.result_mode || "off";
@@ -620,9 +698,11 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
     if (!goal && !current.roleplay && !current.ticket && /^\/(?:cast|选角)(?:\s|$)/i.test(prompt)) {
         return castDesk.command();
     }
+    let savedOutputs = [];
     if (!current.roleplay && workspace) {
         const owner = current, draft = input.value;
         await workspace.ready(folderScope());
+        if (owner === current) savedOutputs = await projectOutputs.saved(owner,prompt);
         if (owner !== current || owner.deleted || active || reading || draft !== input.value) return;
         if (projectList.connecting()) return;
         if (current.project && !workspace.attachment()) {
@@ -634,6 +714,10 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
             $("#message").textContent = t("Restore or disconnect the selected folder before using this chat's workspace.");
             return;
         }
+    }
+    if (!current.roleplay && window.flushJobEdits) {
+        const owner = current, draft = input.value;
+        if (!await window.flushJobEdits(owner.id) || owner !== current || owner.deleted || active || draft !== input.value) return;
     }
     const plain = current.turns.filter(t => !t.job && !t.jobInput);
     const previousRows = plain.filter(t => !t.incomplete && !t.failed && !t.awaiting);
@@ -658,6 +742,7 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
         (lastPlan && !lastPlan.goal_state && lastPlan.activity.findLast(e => e.steps).steps);
     const last = plain.at(-1);
     const target = !current.roleplay && last?.existing_job && window.creationTarget?.(last.existing_job);
+    const settingsTarget = !current.roleplay && window.creationSettingsTarget?.();
     const resultOverride = target && window.jobResultOverride?.(target.id);
     let interrupted;
     if (!current.roleplay && last?.incomplete && last.activity?.length && plain.at(-2)?.role === "user") {
@@ -699,9 +784,11 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
         activity:true, metrics:true, command_review:!story && !readOnly,
         ...(grant ? {native_grant:grant} : {}),
         ...(!story ? {coordination:true, workspace_read_only:readOnly, permission:stream.permission, ...resultOptions(chat),
+            saved_outputs:savedOutputs,
             ...(resultOverride ? {result_override:resultOverride} : {}),
             ...(goal ? {goal:goal.text} : {}),
             ...(target ? {creation_target:target} : {}),
+            ...(settingsTarget ? {settings_target:settingsTarget} : {}),
             ...(results.length ? {recent_jobs:results} : {}),
             ...(interrupted ? {interrupted} : {}),
             ...(memory ? {memory} : {}), ...(plan ? {plan} : {})} : {}),
@@ -796,6 +883,8 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             // for an editor revision just because both saw the same progress.
             if (stream.native && (part.done || part.error)) stream.archived = !part.storage_failed;
             if (part.goal_state) answer.goal_state = part.goal_state;
+            if (part.diagnostic) answer.diagnostic = part.diagnostic;
+            if (part.storage_failed) chat.notice = errors.storage_failed;
             if (part.error) throw new Error(part.error);
             if (part.metrics) {
                 stream.liveMetrics = part.measured ? null : part.metrics;
@@ -897,7 +986,11 @@ async function followTurn(chat, stream, user, binding, body, saved) {
         if (stream.live?.name === "ask_user" && error.message === "question_expired") stream.live.issue = error.message;
         user.failed = true;
         transcript.complete(stream, stream.stopping || error.message === "cancelled" ? "stopped" : "failed");
-        chat.notice = errors[error.message] || t("Request failed. Check service status in the launcher.");
+        const code = Object.hasOwn(errors, error.message) ? error.message :
+            error instanceof SyntaxError ? "invalid_response" : "connection_lost";
+        answer.diagnostic ||= error.diagnostic || {code, request:stream.id, stage:"connection", http:error.status,
+            elapsed_ms:Math.round(performance.now()-stream.start)};
+        chat.notice = errors[answer.diagnostic.code] || t("Request failed. Check service status in the launcher.");
         if (!chat.draft && chat.goal?.turn !== stream.id) chat.draft = prompt;
         if (current === chat && !input.value) input.value = chat.draft;
     } finally {

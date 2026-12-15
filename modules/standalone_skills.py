@@ -1,6 +1,7 @@
 """Conversation skills for the private launcher UI. No Studio identity initialization."""
 import base64
 import json
+import re
 import threading
 
 from modules import strata_shared, vlm_skill_authoring as author, vlm_skill_runtime as runtime
@@ -9,6 +10,50 @@ from modules.vlm_system_prompt_templates import MAX_TEMPLATE_CHARS
 
 
 _lock = threading.RLock()
+
+
+def model_guidance(models, lang, budget, *, video=False, editing=False):
+    """Without a Studio preset, match only identified generator families to bundled documents."""
+    from modules.agent_mcp_client import ConnectionError
+    from modules.agent_prompting import _builtin_catalog
+    from modules.prompt_targets import image_prompting_excerpt, prompt_target_key, prompt_skill_docs_for_target
+
+    language = "cn" if lang == "cn" else "en"
+    names = set()
+    for model in models:
+        name = model.replace("\\", "/").rsplit("/", 1)[-1]
+        if not re.search(r"(?<![a-z0-9])(?:p[ ._-]?)?h3(?![a-z0-9])|minimax[ ._-]*h3|"
+                         r"(?<![a-z0-9])(?:moss|kromoss|anima|flux|qwen|wan|ideogram|illustrious|animagine|pony)"
+                         r"(?=$|[^a-z]|image|edit|turbo)", name, re.I):
+            continue
+        key = prompt_target_key("", "", name)
+        if key != "ph3_image" and re.search(r"(?<![a-z0-9])h3(?![a-z0-9])|minimax[ ._-]*h3", name, re.I):
+            key = "minimax_h3" if video else "h3_image"
+        if key == "qwen_natural" and re.search(r"qwen[ ._-]*(?:image[ ._-]*)?2[._-]?1(?!\d)", name, re.I):
+            key = "qwen_image21_i2i" if editing else "qwen_image21_t2i"
+        if key not in ("natural_en", "natural_zh"):
+            names.add(key)
+    if len(names) != 1 or len(models) > 1:
+        return {}
+    key = names.pop()
+    docs = prompt_skill_docs_for_target(key).get("default", {})
+    doc = docs.get(language, [None])[0] if isinstance(docs, dict) else None
+    doc = doc or {"minimax_h3": f"h3_prompt_writing_{language}.md", "h3_image": f"h3_image_prompting_{language}.md",
+                  "ph3_image": f"ph3_image_prompting_{language}.md", "anima_aio": "anima_prompting.md",
+                  "flux3_natural": f"flux3_prompting_{language}.md",
+                  "qwen_image21_i2i": f"qwen_image21_i2i_{language}.md",
+                  "qwen_image21_t2i": f"qwen_image21_t2i_{language}.md",
+                  "sdxl_danbooru": "danbooru_tag_prompting.md"}.get(key, "image_prompting.md")
+    row = next((item for item in _builtin_catalog() if item["_path"].name == doc), None)
+    if not row:
+        raise ConnectionError("skill_changed")
+    content = row["_path"].read_text(encoding="utf-8")
+    if doc == "image_prompting.md":
+        family = {"flux_t5_en":"flux", "qwen_natural":"qwen", "wan_video_cn":"wan"}.get(key, "general")
+        content = image_prompting_excerpt(content, family)
+    if not content or len(content) > budget:
+        raise ConnectionError("context_too_short")
+    return {"skills": [content], "_read_skills": [row["id"]]}
 
 
 def access():

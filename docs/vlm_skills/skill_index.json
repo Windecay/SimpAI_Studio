@@ -70,6 +70,22 @@
       "contract_summary": "MOSS 自然语言或区域 Layout；保留画面文字原文，由区域编辑器转换中心坐标。"
     },
     {
+      "key": "moss_edit_prompting_en",
+      "title": "MOSS-Edit image editing prompts",
+      "doc": "moss_edit_prompting_en.md",
+      "language": "en",
+      "ownership": "hybrid",
+      "contract_summary": "Describe a single-image edit in English, stating changes and what must stay unchanged."
+    },
+    {
+      "key": "moss_edit_prompting_cn",
+      "title": "MOSS-Edit 图像编辑提示词",
+      "doc": "moss_edit_prompting_cn.md",
+      "language": "cn",
+      "ownership": "hybrid",
+      "contract_summary": "单张主图的英文编辑指令，明确修改与保留内容，不加入多图编号或布局 JSON。"
+    },
+    {
       "key": "moss_reference_prompting_en",
       "title": "MOSS-Reference Prompting",
       "doc": "moss_reference_prompting_en.md",

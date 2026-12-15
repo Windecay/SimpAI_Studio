@@ -16,6 +16,7 @@ const projectList = (() => {
         open.disabled = !connected || !current || reading || opening || !workspace;
         open.hidden = connected && !workspace;
         context.hidden = !current?.project || !!current.roleplay || !!current.ticket;
+        window.syncProjectOutputs?.();
         if (context.hidden) return;
         const project = current.project;
         context.querySelector("strong").textContent = project.name;
@@ -144,6 +145,7 @@ const projectList = (() => {
                     collapsed.delete(match.id);
                     const recent = members(match)[0];
                     await archive.choose(recent);
+                    await workspace.ready(scope(recent));
                     if (current !== recent || workspace.attachment() || active) return;
                     project = match;
                     reconnecting = true;

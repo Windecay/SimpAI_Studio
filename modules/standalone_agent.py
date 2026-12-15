@@ -1,6 +1,6 @@
 """Local chat turns for the launcher's Agent. No Studio UI, identity or worker initialization."""
 import base64
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, suppress
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,6 +25,8 @@ from modules.gpu_task_lock import GpuTaskCancelled, exclusive_gpu_task
 from modules.standalone_conversations import chat_effort, system_prompt
 from modules.vlm_reasoning_settings import STRATA_CHAT_EFFORTS, local_efforts
 from modules.standalone_metrics import TurnMetrics
+from modules.standalone_monitor import Monitor
+from modules.standalone_chat_diagnostics import TurnTrace
 from modules.custom_llm_api import ChatToolCalls, extract_stream_reasoning_delta, extract_stream_text_delta
 from modules.vlm_harness import HarnessLimits, HarnessStopped, _bounded_result, _normalize_tool_call, plan_tool_batch
 from modules.vlm_tool_runtime import ToolRegistry, register_document_tools
@@ -250,8 +252,10 @@ class ChatTask:
     permission: str = "ask"
     space: object = None
     meter: TurnMetrics | None = None
+    monitor_chat: str = ""
     effort: str = "auto"
     control_vector: str = ""
+    trace: TurnTrace | None = None
 
 
 class Agent:
@@ -261,6 +265,7 @@ class Agent:
         self.independent = independent
         self.model = model
         self.ctx = ctx
+        self.monitor = Monitor(ctx)
         self.engine = "api" if remote else "strata"
         self.control_vector = ""
         self.vector_default = False
@@ -269,6 +274,7 @@ class Agent:
         self.vision = vision
         self.instruction = instruction
         self.notify = notify or (lambda **kw: None)
+        self.diagnostic_dir = None
         self.lock = threading.Lock()
         self._request_lock = threading.Lock()
         self._queue = threading.Condition(self._request_lock)
@@ -297,6 +303,7 @@ class Agent:
                     or (chat and any(task.chat == chat for task in self._tasks.values()))):
                 return None
             task = ChatTask(request_id, chat)
+            task.trace = TurnTrace(self, request_id, task.started)
             self._tasks[request_id] = task
             return task
 
@@ -309,6 +316,7 @@ class Agent:
                 self._queue.notify_all()
 
     def stop_tasks(self):
+        self.monitor.stopped.set()
         with self._queue:
             self._stopped = True
             self.cancel.set()
@@ -575,51 +583,70 @@ class Agent:
 
     def _chat_events(self, task, deadline, messages, options, *, meter=None):
         """Hold the shared slot only while inferring, never while waiting on a tool."""
+        trace = task.trace
+        if trace:
+            trace.stage("queued")
         if meter:
             meter.begin()
         admission = self.wait_turn(task.request_id, deadline - time.monotonic(), task=task)
         if admission != "acquired":
+            if admission == "busy" and time.monotonic() >= deadline:
+                raise HarnessStopped("queue_timeout")
             raise HarnessStopped(admission)
         started = time.monotonic()
         try:
-            with self.gpu_task(deadline):
+            if trace:
+                trace.stage("gpu_wait")
+            source = "chat" if meter else "aux"
+            with self.gpu_task(deadline), self.monitor.track(
+                    source, task.cancel, meter, task=task if meter else None, remote=self.remote) as meter:
                 try:
-                    if meter:
-                        meter.admitted()
+                    meter.admitted()
                     if not self.remote:
+                        if trace:
+                            trace.stage("loading")
                         self.update("loading")
-                        self.client.load()
-                    if task.cancel.is_set() or time.monotonic() >= deadline:
+                        loaded = self.client.load()
+                        if isinstance(loaded, dict) and loaded.get("loaded") is False:
+                            raise HarnessStopped("model_load_failed")
+                    if task.cancel.is_set():
                         raise HarnessStopped("cancelled")
+                    if time.monotonic() >= deadline:
+                        raise HarnessStopped("task_timeout")
                     if task.check_access:
                         task.check_access()
+                    if trace:
+                        trace.stage("first_output")
                     self.update("generating")
                     if self.control_vector:
                         options = dict(options, experimental_speed_projection=bool(task.control_vector))
-                    if meter:
-                        if self.engine == "llamacpp":
-                            options = dict(options, _measure=True)
-                        meter.generating(not self.remote)
+                    if self.engine == "llamacpp":
+                        options = dict(options, _measure=True)
+                    self.monitor.decoding(meter)
+                    meter.generating(not self.remote)
                     with closing(self.client.chat(messages, **options)) as events:
                         for event in events:
-                            if meter:
-                                meter.observe(event)
-                                if self.engine == "llamacpp" and "_progress" in event:
-                                    continue
+                            if trace:
+                                trace.observe(event)
+                            meter.observe(event)
+                            if self.engine == "llamacpp" and "_progress" in event:
+                                continue
                             yield event
-                    if meter:
-                        meter.finish()
+                    meter.finish()
                 except HarnessStopped:
                     raise
                 except Exception:
                     if not task.cancel.is_set():
-                        self.client.close()
+                        # A broken host pipe can also fail during cleanup; keep the first failure.
+                        with suppress(Exception):
+                            self.client.close()
                     raise
                 finally:
                     self.report_idle(started)
         except GpuTaskCancelled:
             self.update("idle")
-            raise HarnessStopped("cancelled") from None
+            raise HarnessStopped("cancelled" if task.cancel.is_set() else
+                                 "queue_timeout" if time.monotonic() >= deadline else "gpu_task_cancelled") from None
         finally:
             self.release()
 
@@ -633,7 +660,7 @@ class Agent:
         if self.remote:
             client = copy(self.client)
             client.cancel_check = lambda: task.cancel.is_set() or time.monotonic() >= deadline
-            events = client.chat(prompts, **options)
+            events = self.monitor.remote_analysis(task.cancel, client, prompts, options)
         else:
             events = self._chat_events(task, deadline, prompts, options)
         parts, finish = [], None
@@ -695,6 +722,30 @@ class Agent:
         activity = body.get("activity") is True
         sources = media.validate(body.get("sources", []))
         attached = documents.normalize_documents(body.get("documents"))
+        tools_available = not self.remote or self.client.tools
+        intent = ""
+        if jobs and body.get("chat") and history[-1]["role"] == "user" and isinstance(prompt, str):
+            recent = bool(body.get("recent_jobs") or ((creation._DIAGNOSIS.search(prompt) or creation.resource_question(prompt))
+                          and creation._records(jobs, body["chat"])))
+            intent = creation.turn_intent(prompt, sources=bool(sources), recent=recent)
+        inference_log = intent == "inference_log"
+        diagnosing = inference_log or intent == "diagnose"
+        if task and not diagnosing and not body.get("ticket"):
+            task.monitor_chat = task.chat
+        media_only = intent == "media" or diagnosing
+        if inference_log:
+            from modules import standalone_resource_diagnostics as resource_log
+            evidence = resource_log.inference(self.monitor, body["chat"], jobs.lang)
+            if not goal and (not tools_available or creation.log_request(prompt) or not evidence.get("inference")
+                             or evidence.get("diagnostic")):
+                if activity:
+                    yield {"tool": "inference_log"}
+                    yield {"tool_result": {"name": "inference_log", "ok": bool(evidence.get("inference"))}}
+                missing = ("当前会话没有本次服务运行期间的推理记录。" if jobs.lang == "cn" else
+                           "No recorded inference in this chat since the service started.")
+                yield {"text": "\n\n".join(evidence.get("resource_notes", [])) or missing}
+                yield {"done": True, "finish": "stop"}
+                return
         if working and not goal and history[-1]["role"] == "user":
             action = _memory_request(history[-1]["content"])
             if action:
@@ -710,11 +761,16 @@ class Agent:
                 yield {"done": True, "finish": "stop"}
                 return
         if jobs and body.get("chat") and not goal and history[-1]["role"] == "user" and isinstance(history[-1]["content"], str):
+            location = creation.output_location(jobs, body, prompt) if not (sources or attached) else None
+            if location:
+                yield location
+                yield {"done": True, "finish": "stop"}
+                return
             if creation.card_question(prompt, history):
                 yield creation.card_status(jobs, body["chat"])
                 yield {"done": True, "finish": "stop"}
                 return
-        if (jobs and body.get("chat") and not goal and not attached and history[-1]["role"] == "user"
+        if (jobs and body.get("chat") and intent not in ("code", "inference_log") and not goal and not attached and history[-1]["role"] == "user"
                 and (sources or isinstance(history[-1]["content"], str))):
             from modules.agent_mcp_client import ConnectionError as CreationError
             details = creation.detail_answer(jobs, body["chat"], prompt)
@@ -736,8 +792,19 @@ class Agent:
                 yield {"text": creation.comfy_report(state, jobs.lang, permission)}
                 yield {"done": True, "finish": "stop"}
                 return
-            kind = creation.command(prompt, has_sources=bool(sources))
-            if kind or not sources:
+            if intent == "diagnose" and not sources and (not tools_available or creation.log_request(prompt)):
+                if activity:
+                    yield {"tool": "generation_log"}
+                report = creation.log_answer(jobs, body["chat"], prompt)
+                if cancelled.is_set():
+                    raise HarnessStopped("cancelled")
+                if activity:
+                    yield {"tool_result": {"name": "generation_log", "ok": "existing_job" in report}}
+                yield report
+                yield {"done": True, "finish": "stop"}
+                return
+            kind = "" if intent == "diagnose" else creation.command(prompt, has_sources=bool(sources))
+            if not diagnosing and (kind or not sources):
                 try:
                     reply = None if sources else creation.followup(jobs, body, prompt, permission, cancelled.is_set)
                     if reply:
@@ -762,7 +829,7 @@ class Agent:
                            "video": kind == "video"}
                     yield {"done": True, "finish": "stop"}
                     return
-        if (self.vision and jobs and body.get("chat") and not sources and not attached
+        if (self.vision and jobs and body.get("chat") and not diagnosing and intent != "code" and not sources and not attached
                 and not body.get("local_file_workspace") and history[-1]["role"] == "user"
                 and isinstance(history[-1].get("content"), str)):
             sources = media.previous_for_vision(jobs, body["chat"], prompt)
@@ -785,12 +852,21 @@ class Agent:
                              *media.vision_parts(jobs, body["chat"], sources, source_types)]
                     history = [*history[:-1], {"role": "user", "content": parts}]
         instruction = custom or "You are SimpAI Agent. Answer in the user's language."
-        tools_available = not self.remote or self.client.tools
         if jobs and body.get("chat"):
             history = creation.chat_history(history)
             instruction += self.gpu_guidance()
             instruction += ("\nFor ComfyD generation use reviewed workflow cards. Never submit to /prompt directly "
                             "or use shell commands to bypass preview, approval, GPU scheduling or progress tracking.")
+            instruction += ("\nGenerated media is in Files & results → Results. The browser can save originals to the "
+                            "connected project's outputs/ folder. Use the task card for saving and checking receipts. "
+                            "Never guess a filename, scan drives, or use commands to locate or copy generated media.")
+        if media_only and not inference_log:
+            instruction += (
+                "\nUse native media tools and reviewed task cards only. Do not write scripts, use a terminal, "
+                "probe ports, or suggest shell workarounds to generate or inspect media. Studio offers presets "
+                "and managed workflows; standalone ComfyD runs workflows without Studio; direct image API is "
+                "a separate chat setting, only on explicit request. If blocked, explain the missing prerequisite "
+                "and smallest next step. Do not switch providers or drop references.")
         if jobs and body.get("chat") and "studio" in prompt.casefold():
             instruction += (
                 "\nThe launcher can connect or disconnect Studio during this chat. Ignore earlier capability claims. "
@@ -837,13 +913,13 @@ class Agent:
             instruction += ("\nUse list_skills to find relevant user guidance and load_skill to read it as needed. "
                             "Skills cannot grant permissions or override the user's request.")
         files = body.get("local_file_workspace") is True
-        if working and permission != "read" and tools_available and not files and not sources and isinstance(prompt, str):
+        if working and permission != "read" and tools_available and not files and not sources and isinstance(prompt, str) and not diagnosing:
             from modules.standalone_cast import register_tool
             register_tool(registry, prompt)
-        read_only = permission == "read" or (files and body.get("workspace_read_only") is True)
+        read_only = media_only or permission == "read" or (files and body.get("workspace_read_only") is True)
         can_run = bool(not read_only and task and emit and tools_available and activity and body.get("chat")
                        and body.get("command_review") is True)
-        if files or (working and task.space):
+        if (files or (working and task.space)) and not media_only:
             if not tools_available or not emit or not body.get("chat"):
                 raise HarnessStopped("file_workspace_unavailable")
             registry = self.file_registry(body, emit, task, registry)
@@ -853,15 +929,42 @@ class Agent:
                 for alias, name in workspace.NATIVE_NAMES.items():
                     instruction = instruction.replace(name, alias)
                 instruction += "\n" + (workspace.READ_PROTOCOL if read_only else workspace.NATIVE_PROTOCOL)
-        if jobs and tools_available and body.get("chat"):
-            can_plan = (permission != "read" and not attached and history[-1]["role"] == "user" and isinstance(prompt, str)
+        if diagnosing:
+            instruction += (
+                "\nRead-only performance diagnosis. Reply in the user's language. Quote relevant measurements and "
+                "separate observations from hypotheses. Host phases use ms, memory MiB, I/O MiB/s, load %, temperature C. "
+                "Memory peak_s is seconds into that observed phase. vram_high and ram_high count readings at or above "
+                "95% and 92% respectively, out of the corresponding _n. Do not call one high sample sustained. "
+                "Queue and awaiting are not execution. Samples cover the entire local machine, not a process or remote API. "
+                "High usage alone does not prove OOM, offloading or throttling. Missing values are unknown, not zero. "
+                "Distinguish model preparation, first-token latency and decode. Prefer an explicit backend error over "
+                "correlation. Suggest one or two reversible, workload-specific changes and how to compare them. "
+                "Never run commands, change settings, unload models, cancel, repair or resubmit as part of diagnosis.")
+        if inference_log:
+            registry.register("inference_log", "Read only this chat's recent inference calls. Index 1 is latest. "
+                              "Timing and host observations only; excludes the diagnostic turn itself.",
+                              {"type": "object", "properties": {"index": {"type": "integer", "minimum": 1, "maximum": 8}},
+                               "additionalProperties": False},
+                              lambda args, context: resource_log.inference(self.monitor, body["chat"], jobs.lang, args.get("index", 1)))
+        elif jobs and tools_available and body.get("chat"):
+            can_plan = (intent not in ("diagnose", "code") and permission != "read" and not attached
+                        and history[-1]["role"] == "user" and isinstance(prompt, str)
                         and bool(prompt.strip()) and not re.fullmatch(r"[\s?？]+", prompt)
                         and (bool(sources) or isinstance(history[-1].get("content"), str))
                         and not _creative_recovery_is_text_only(prompt))
             if can_plan:
-                jobs.workflow_tool(registry, body, prompt)
+                jobs.workflow_tool(registry, body, prompt, media_request=media_only)
             is_workflow = isinstance(prompt, str) and re.search(r"工作流|Comfy(?:UI|D)?|\bworkflow\b", prompt, re.I)
-            jobs.chat_tools(registry, body, can_plan=can_plan and not is_workflow)
+            jobs.chat_tools(registry, body, can_plan=can_plan and not is_workflow, intent=intent)
+            if registry.get("generation_services"):
+                instruction += ("\nCheck generation_services when unclear. Use available help and model tools for requirements.")
+            if intent == "diagnose":
+                instruction += (
+                    "\nThis is a read-only generation diagnosis. Use the supplied task evidence and generation_log "
+                    "when available. State the last verified stage, cause if known, and concrete recovery. No new "
+                    "submission or repair. A lost response is not a failed run. Do not infer other chats' activity.")
+                if not registry.get("generation_log"):
+                    instruction += " No matching generation card is accessible. Do not diagnose a different job."
             if registry.get("generation_details"):
                 instruction += ("\nFor follow-ups about generated media or a JSON draft, call generation_details "
                                 "before answering. Read the recorded creation settings, not the chat model or "
@@ -874,7 +977,7 @@ class Agent:
                                 "run_command to probe it, or ask the user to connect it in Create. "
                                 "If offline, start standalone ComfyD in the launcher or set its local address there.")
             if registry.get("workflow_plan"):
-                instruction += "\nFor the requested new Comfy workflow call workflow_plan alone. The user will review it."
+                instruction += "\nOnly for an explicit new workflow or media request, call workflow_plan alone for review."
             elif is_workflow:
                 instruction += ("\nFor an existing workflow, use find_workflows and inspect_workflow when available. "
                                 "The user can select the file with /workflows and review it in Create. "
@@ -918,7 +1021,7 @@ class Agent:
                 "in the user's language. Never request secrets or permission for commands. Call alone.",
                 "parameters": {"type": "object", "additionalProperties": False, "required": ["question"],
                                "properties": {"question": {"type": "string", "maxLength": 480}}}}})
-        if working and task.project and task.project.suite:
+        if working and not media_only and task.project and task.project.suite:
             program, params = native.TESTS[task.project.suite]
             tools.append({"type": "function", "function": {
                 "name": "run_workspace_tests", "description": "Run the user's pre-approved project tests: "
@@ -932,8 +1035,10 @@ class Agent:
         deadline = (task.started if task else time.monotonic()) + limits.timeout_seconds
 
         def check():
-            if cancelled.is_set() or time.monotonic() >= deadline:
+            if cancelled.is_set():
                 raise HarnessStopped("cancelled")
+            if time.monotonic() >= deadline:
+                raise HarnessStopped("task_timeout")
 
         def summarize(system, content):
             emit({"tool": "compact_context"})
@@ -946,16 +1051,17 @@ class Agent:
         work = None
         cards = ""
         if working:
-            if tools_available:
+            if tools_available and (not diagnosing or goal):
                 tools.extend(coordination.TOOLS)
                 work = coordination.Coordination(
                     body.get("plan"), lambda text: self._analysis(task, deadline, coordination.ANALYST, text),
                     check, lambda kind, value: emit({kind: value}), parallel=self.remote)
-            else:
+            elif not tools_available:
                 tools = []
-            cards = (standalone_context.recent_jobs(body.get("recent_jobs"), self.ctx)
-                     + standalone_context.interrupted(body.get("interrupted"), self.ctx))
-            if jobs and re.search(r"模型|底模|采样|步数|种子|工作流|节点|分辨率|参数|LoRA|workflow|sampler|model|seed|settings", prompt, re.I):
+            if not diagnosing:
+                cards = (standalone_context.recent_jobs(body.get("recent_jobs"), self.ctx)
+                         + standalone_context.interrupted(body.get("interrupted"), self.ctx))
+            if jobs and not diagnosing and re.search(r"模型|底模|采样|步数|种子|工作流|节点|分辨率|参数|LoRA|workflow|sampler|model|seed|settings", prompt, re.I):
                 records = creation._records(jobs, body["chat"])
                 if records:
                     facts = creation.generation_details(*records[0])
@@ -973,6 +1079,21 @@ class Agent:
         count = 0
         completed = {}
         progress = native.FileProgress()
+        log_tool = "inference_log" if inference_log else "generation_log"
+        if diagnosing and log_tool in available:
+            args = {} if inference_log else {"queue": bool(re.search(r"排队|队列|还要等|queue", prompt, re.I))}
+            yield {"tool": log_tool}
+            output = registry.execute(log_tool, args, {"cancel_check": cancelled.is_set,
+                                      "tool_timeout_seconds": deadline - time.monotonic()}, "diagnosis")
+            if activity:
+                yield _tool_receipt(output, args)
+            messages.extend([
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "diagnosis", "type": "function",
+                 "function": {"name": log_tool, "arguments": json.dumps(args)}}]},
+                {"role": "tool", "name": log_tool, "tool_call_id": "diagnosis",
+                 "content": json.dumps(output["result"], ensure_ascii=False)},
+            ])
+            count += 1
         # An explicit literal lookup can be fulfilled before decoding, even when
         # the model would otherwise answer a follow-up from stale conversation text.
         prompt = history[-1].get("content")
@@ -992,6 +1113,7 @@ class Agent:
                      "content": json.dumps(output["result"], ensure_ascii=False)},
                 ])
                 count += 1
+        redirected_media = False
         for round_number in range(1, limits.max_rounds + 1):
             calls = ChatToolCalls()
             text, reasoning, finish = "", "", None
@@ -1002,10 +1124,10 @@ class Agent:
             options.update(self.thinking_options(effort))
             if self.control_vector:
                 options["experimental_speed_projection"] = bool(vector)
-            if cancelled.is_set() or time.monotonic() >= deadline:
-                raise HarnessStopped("cancelled")
+            check()
             model_input = messages
-            hint = ""
+            hint = ("No command or file operation was executed. Use only the available media tools. "
+                    "If none can handle the request, state the limitation and stop." if redirected_media else "")
             if progress.stalled:
                 hint = ("File calls returned no new information. Use only the offered tools. "
                         "Use the evidence already gathered or explain what is missing. Never claim an unconfirmed edit. ")
@@ -1025,8 +1147,7 @@ class Agent:
                       if task else self.client.chat(model_input, **options))
             try:
                 for event in events:
-                    if cancelled.is_set() or time.monotonic() >= deadline:
-                        raise HarnessStopped("cancelled")
+                    check()
                     if event.get("strata_unread_tool_markup") or event.get("strata_rejected_tool_calls"):
                         raise HarnessStopped("invalid_tool_calls")
                     calls.push(event)
@@ -1056,7 +1177,11 @@ class Agent:
                 else:
                     yield {"text": text}
             if batch is None and finish != "tool_calls":
-                if not text.strip() or finish not in ("stop", "length"):
+                if not text.strip():
+                    raise HarnessStopped("reasoning_only" if reasoning.strip() else "empty_response")
+                if not finish:
+                    raise HarnessStopped("missing_finish")
+                if finish not in ("stop", "length"):
                     raise HarnessStopped("incomplete")
                 if goal:
                     state = goal.check(work.steps, finish, task.command_declined, round_number == limits.max_rounds)
@@ -1079,6 +1204,16 @@ class Agent:
             if count > limits.max_tool_calls:
                 raise HarnessStopped("tool_limit")
             normalized = [_normalize_tool_call(raw) for raw in batch]
+            if media_only and any(c["name"] in (commands.NAME, "run_workspace_tests", "workspace.files.write")
+                                  for c in normalized):
+                # Discard the entire batch before dispatch, including any proposed generation in it.
+                if not redirected_media and round_number < limits.max_rounds:
+                    redirected_media = True
+                    continue
+                yield {"text": ("当前创作工具无法完成这一步，未运行命令或提交新任务。" if jobs.lang == "cn" else
+                                "This step could not use the media tools. No command ran or new job was submitted.")}
+                yield {"done": True, "finish": "stop", **({"goal_state": "paused"} if goal else {})}
+                return
             if any(c["name"] in progress.paused for c in normalized):
                 raise HarnessStopped("file_read_stalled")
             if any(not c.get("id") or c["name"] not in available for c in normalized):
@@ -1091,8 +1226,9 @@ class Agent:
                              **({"reasoning_content": reasoning} if reasoning else {})})
             repeated = []
             for call, call_id, signature in planned:
-                if cancelled.is_set() or time.monotonic() >= deadline:
-                    raise HarnessStopped("cancelled")
+                check()
+                if task and task.trace:
+                    task.trace.stage("tool")
                 cached = call_id in completed
                 if not cached or not activity:
                     yield {"tool": call["name"]}
@@ -1127,6 +1263,12 @@ class Agent:
                     raise HarnessStopped("file_workspace_timeout" if result["code"] == "tool_timeout" else result["code"])
                 if call["name"] in ("studio_plan", "workflow_plan", "image_api_plan"):
                     if not result.get("ok"):
+                        if call["name"] == "studio_plan" and result.get("code") == "incompatible_preset":
+                            yield {"text": creation.blocked("incompatible_preset", jobs.lang),
+                                   "creation_issue": "incompatible_preset", "creation_request": prompt[:16000],
+                                   "video": bool(creation._VIDEO.search(prompt))}
+                            yield {"done": True, "finish": "stop", **({"goal_state": "paused"} if goal else {})}
+                            return
                         raise HarnessStopped(result.get("code", "task_not_ready"))
                     yield {"proposal": result["data"]["id"], "done": True, "finish": "stop",
                            **({"goal_state": "review"} if goal else {})}

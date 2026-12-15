@@ -9,7 +9,7 @@ import threading
 from urllib.parse import urlencode
 
 from modules.agent_mcp_client import ConnectionError, CredentialStore, StudioConnection
-from modules import agent_lora_intent, vlm_creative_planner as planner
+from modules import agent_lora_intent, standalone_diagnostics as diagnostics, vlm_creative_planner as planner
 from modules.lora_stack import TAG_PATTERN
 from modules.prompt_targets import image_prompting_excerpt
 
@@ -20,8 +20,34 @@ CREATIVE_READS = frozenset({
     "simpai.presets.list", "simpai.presets.get", "simpai.models.list", "simpai.models.status",
     "simpai.parameter_profiles.list", "simpai.parameter_profiles.get", "simpai.prompts.guidance",
     "simpai.prompts.validate", "simpai.prompts.tags", "simpai.skills.read",
+    "simpai.help.search", "simpai.help.read",
 })
 PLAN_READS = frozenset({"simpai.routes.preview", "simpai.presets.get", "simpai.prompts.validate"})
+
+
+def _explicit_settings(plan):
+    """Only unambiguous numeric controls override a preset or saved profile."""
+    from modules.constants import MAX_SEED
+
+    text = plan["instruction"]
+    fields = {"seed": r"种子(?:值)?|(?<![a-z])seed", "overwrite_step": r"(?:采样)?步数|(?<![a-z])steps?",
+              "guidance_scale": r"引导系数|引导强度|提示词相关性|(?<![a-z])cfg(?:[ _]scale)?|guidance_scale"}
+    for name, label in fields.items():
+        matches = re.findall(rf"(?:{label})\s*(?:设置为|设为|改为|为|[:：=])?\s*(-?\d+(?:\.\d+)?)(?![\d.])",
+                             text, re.I)
+        if not matches:
+            continue
+        if len(set(matches)) != 1 or len(matches[0]) > 24:
+            raise ConnectionError("invalid_parameter")
+        if name == "seed":
+            if "." in matches[0] or not -1 <= int(matches[0]) <= MAX_SEED:
+                raise ConnectionError("invalid_parameter")
+            plan.setdefault("output", {})["seed"] = int(matches[0])
+        else:
+            value = float(matches[0])
+            if name == "overwrite_step" and (not value.is_integer() or value < 1):
+                raise ConnectionError("invalid_parameter")
+            plan.setdefault("parameters", {})[name] = int(value) if value.is_integer() else value
 
 
 def model_data(value):
@@ -83,13 +109,13 @@ class Studio:
             if self.pairing is not None and not self.pairing.get("error"):
                 return
             self.pairing = {}
-            scopes = ["read", "roleplay.read"] if roleplay else ["read", "assets.write", "runs.submit"]
+            scopes = ["read", "roleplay.read"] if roleplay else ["read", "assets.write", "runs.submit", "runs.cancel"]
             if visual:
-                scopes = ["read", "characters.read", "characters.create", "runs.submit"]
+                scopes = ["read", "characters.read", "characters.create", "runs.submit", "runs.cancel"]
             # One connection, one Studio identity. Keep previously approved app
             # features on the new consent screen without widening old grants.
             scopes.extend(s for s in (self.scopes or []) if s not in scopes and s in
-                          ("roleplay.read", "characters.read", "characters.create", "assets.write", "runs.submit"))
+                          ("roleplay.read", "characters.read", "characters.create", "assets.write", "runs.submit", "runs.cancel"))
 
         def run():
             def display(url, code):
@@ -166,16 +192,21 @@ class Studio:
                 break
         return result
 
-    def named_preset(self, task, instruction, *, correction=""):
+    def named_preset(self, task, instruction, *, correction="", suggested=""):
         """Resolve explicit choices against this user's live catalog, including older Studio servers."""
         names = (correction,) if correction else tuple(planner.preset_directives(instruction))
-        if not names:
+        if not names and not suggested:
             return ""
         available = {name.casefold(): name for name in self.presets(task, automatic=True)}
         candidates = planner.preset_choices(names, available)
         if not candidates:
             if not correction:
-                return ""
+                # A tool argument is only a suggestion. Unknown or task-incompatible IDs must
+                # not bypass Studio's route preview. Never silently replace a named choice.
+                key = suggested.strip().casefold()
+                if key and key in instruction.casefold() and key not in available:
+                    raise ConnectionError("incompatible_preset")
+                return available.get(key, "")
             family = planner._explicit_preset_family(instruction)
             candidates = planner.PRESET_FAMILY_ALIASES.get(family, ())
         for item in candidates:
@@ -215,22 +246,24 @@ class Studio:
             if detail.get("scene_theme"):
                 plan["theme"] = detail["scene_theme"]
         if not plan.get("preset_id"):
-            route = self.tool("simpai.routes.preview", **plan)
+            lookup = plan
+            if plan.get("output", {}).get("aspect_ratio") in ("7:4", "4:7"):
+                # These planner ratios require pixels; the preset determines their area and step.
+                lookup = dict(plan, output={k:v for k,v in plan["output"].items() if k != "aspect_ratio"})
+            route = self.tool("simpai.routes.preview", **lookup)
             resolved = route.get("plan") or {}
             if (not route.get("preset_id") or resolved.get("task") != plan["task"]
                     or resolved.get("status") not in ("ready", "needs_prompt")):
-                raise ConnectionError("task_not_ready")
+                raise ConnectionError(diagnostics.preview_code(route))
             if (route["preset_id"] == "GeneralAPIImage" or route.get("cloud_binding")
                     or resolved.get("task_method") in ("cloud_image_generate", "scene_cloud_image_generate")):
                 raise ConnectionError("choose_image_provider")
             plan["preset_id"] = route["preset_id"]
             if resolved.get("theme"):
                 plan["theme"] = resolved["theme"]
-        if selected:
-            status = self.tool("simpai.models.status", **{k: plan[k] for k in (
-                "preset_id", "theme", "parameter_profile", "expected_parameter_profile_fingerprint") if k in plan})
-            if not status.get("ready"):
-                raise ConnectionError("task_not_ready")
+        # The route API accepts preset-specific controls only after a preset has been selected.
+        if not job.get("cast") and not job.get("sample"):
+            _explicit_settings(plan)
         if (not selected and not job.get("selected_lora") and
                 (job.get("choose_lora") or agent_lora_intent.requests_lora(instruction))):
             rows = self.choices("lora", plan["preset_id"], plan.get("theme", ""))
@@ -263,18 +296,33 @@ class Studio:
                 return rows
         raise ConnectionError("catalog_limit")
 
-    def guidance(self, plan, budget, *, controls=None):
+    def prompt_spec(self, plan):
         spec = self.tool("simpai.presets.get", preset_id=plan["preset_id"], lang=plan["lang"], theme=plan.get("theme", ""))
         if (plan["task"] not in spec["tasks"] or spec["preset_id"] != plan["preset_id"]
                 or spec.get("prompt_mode") in ("none", "preset_fixed")):
             raise ConnectionError("incompatible_preset")
+        if plan.get("parameter_profile"):
+            status = self.tool("simpai.models.status", **{k: plan[k] for k in (
+                "preset_id", "theme", "lang", "parameter_profile", "expected_parameter_profile_fingerprint") if k in plan})
+            if not status.get("ready"):
+                raise ConnectionError("models_missing" if status.get("missing_count") else "task_not_ready")
+            if status.get("prompt_guidance"):
+                spec = dict(spec, prompt_guidance=status["prompt_guidance"])
+        return spec
+
+    def guidance(self, plan, budget, *, controls=None):
+        spec = self.prompt_spec(plan)
         if controls is not None and not plan.get("parameter_profile"):
             from modules.standalone_iteration import QUALITY_FIELDS
             for name, field in spec.get("parameter_schema", {}).get("properties", {}).items():
                 if name in QUALITY_FIELDS and field.get("type") == "number" and not field.get("readOnly"):
                     controls[name] = {k: field[k] for k in ("minimum", "maximum", "multipleOf", "x-step", "default") if k in field}
         guide = spec["prompt_guidance"]
-        material = {k: guide[k] for k in ("format", "prompt_language", "workflow", "reference_format") if k in guide}
+        from modules.standalone_resolution import policy
+        from modules.standalone_settings import controls as editable_controls
+        material = {k: guide[k] for k in ("format", "prompt_language", "preferred_prompt_language", "workflow", "reference_format") if k in guide}
+        material["_resolution"] = policy(plan, spec)
+        material["_editable"] = editable_controls(plan, spec)
         target = guide.get("target") or {}
         if target.get("prompt_compiler"):
             material["prompt_compiler"] = target["prompt_compiler"]
@@ -287,6 +335,7 @@ class Studio:
             tags = self.tool("simpai.prompts.tags", query=plan["instruction"][:4000], limit=20)
             material["tags"] = [row.get("prompt_tag") for row in tags.get("matches", [])]
         material["skills"] = []
+        material["_read_skills"] = []
         for skill in guide.get("skill_ids", []):
             args = {"skill_id": skill, "max_chars": 8000}
             parts = []
@@ -294,10 +343,12 @@ class Studio:
             while args:
                 part = self.tool("simpai.skills.read", **args)
                 remaining -= len(part["content"])
-                if remaining < 0 or not part["content"] and part.get("next_read"):
+                if remaining < 0 or not part["content"] or (part.get("id") and part["id"] != skill):
                     raise ConnectionError("context_too_short")
                 parts.append(part["content"])
                 args = part.get("next_read")
+                if args and (args.get("skill_id") != skill or args.get("offset") != sum(map(len, parts))):
+                    raise ConnectionError("skill_changed")
             content = "".join(parts)
             if skill == "builtin:image_prompting":
                 key = (guide.get("target") or {}).get("key")
@@ -309,6 +360,7 @@ class Studio:
             if budget < 0:
                 raise ConnectionError("context_too_short")
             material["skills"].append(content)
+            material["_read_skills"].append(skill)
         return material
 
     def preview(self, plan):
@@ -331,19 +383,33 @@ class Studio:
             if not any(item.get("prompt_tag") == f"<lora:{name}:1>" and item.get("path_exists") is not False
                        for item in files["items"]):
                 raise ConnectionError("lora_unavailable")
-        validation = self.tool("simpai.prompts.validate", **{
-            k: plan[k] for k in ("preset_id", "instruction", "prompt", "lang", "theme") if k in plan})
-        if validation.get("state") == "block":
-            raise ConnectionError("needs_prompt")
+        # The route preview validates the applied profile. An unqualified validation
+        # would reject a prompt using the base preset's (different) encoder rules.
+        if not plan.get("parameter_profile"):
+            validation = self.tool("simpai.prompts.validate", **{
+                k: plan[k] for k in ("preset_id", "instruction", "prompt", "lang", "theme") if k in plan})
+            if validation.get("state") == "block":
+                raise ConnectionError("needs_prompt")
         preview = self.tool("simpai.routes.preview", **plan)
         if (not preview.get("ready_to_submit") or preview.get("preset_id") != plan["preset_id"]
                 or preview.get("requires_upload") or preview.get("unbound_inputs")):
-            raise ConnectionError("task_not_ready")
+            raise ConnectionError(diagnostics.preview_code(preview))
+        if any((preview.get("parameter_values") or {}).get(key) != value
+               for key, value in plan.get("parameters", {}).items()):
+            raise ConnectionError("preview_changed")
         route = preview.get("plan") or {}
+        canvas, output = preview.get("resolution") or {}, plan.get("output") or {}
+        if output.get("width") and canvas and any(canvas.get(k) != output.get(k) for k in ("width", "height")):
+            raise ConnectionError("preview_changed")
         if (route.get("task", plan["task"]) != plan["task"] or
                 route.get("parameter_profile_fingerprint") != plan.get("expected_parameter_profile_fingerprint")):
             raise ConnectionError("preview_changed")
+        names = [str(row["name"]).replace("\\", "/").rsplit("/", 1)[-1][:180]
+                 for row in (preview.get("models") or {}).get("selected_models", []) if row.get("name")]
         return {**{key: preview.get(key) for key in ("preset_id", "prompt", "parameter_values")},
+                **({"selected_models": list(dict.fromkeys(names))[:12]} if names else {}),
+                **({"resolution": preview["resolution"]} if preview.get("resolution") else {}),
+                **({"profile_output":preview["profile_output"]} if preview.get("profile_output") else {}),
                 **({"cloud_binding": preview["cloud_binding"]} if preview.get("cloud_binding") else {}),
                 "model_fingerprint": (preview.get("models") or {}).get("model_fingerprint"),
                 "route": {key: route.get(key) for key in ("task", "theme", "task_method", "parameter_profile_fingerprint",
@@ -377,6 +443,16 @@ class Studio:
             raise ConnectionError("unexpected_run")
         return result
 
-    def asset(self, asset_id):
+    def cancel_run(self, run_id):
+        if self.scopes is not None and "runs.cancel" not in self.scopes:
+            raise ConnectionError("insufficient_scope")
+        result = self.tool("simpai.runs.cancel", run_id=run_id)
+        if result.get("run_id") != run_id:
+            raise ConnectionError("unexpected_run")
+        return result
+
+    def asset(self, asset_id, *, original=False):
         with self.lock:
+            if original:
+                return self.client.asset(asset_id, max_bytes=256 * 1024 * 1024)
             return self.client.asset(asset_id)

@@ -1368,10 +1368,14 @@ def start_comfyui(asyncio_loop=None, *, gpu_host=None):
                 if not success:
                     events = [item for item in status.get("messages") or []
                               if isinstance(item, (list, tuple)) and len(item) == 2]
-                    if not any(name == "execution_interrupted" for name, _ in events):
+                    if any(name == "execution_interrupted" for name, _ in events):
+                        info["failure_kind"] = "cancelled"
+                    else:
                         for name, event in reversed(events):
                             if name == "execution_error":
                                 info["workflow_issue"] = diagnostics.execution_issue(event)
+                                if reason := diagnostics.memory_issue(event):
+                                    info["failure_kind"] = reason
                                 break
             else:
                 info["state"] = ("running" if any(item[1] == prompt_id for item in running) else

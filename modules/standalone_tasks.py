@@ -229,7 +229,8 @@ class Turn:
             return self.sequence, frames, bool(self.terminal)
 
     def run(self, agent, body, jobs, archive):
-        final = {"error": "incomplete"}
+        from modules.vlm_harness import HarnessStopped
+        trace = self.task.trace
         self.report("running")
         try:
             if self.task.project:
@@ -240,27 +241,37 @@ class Turn:
                         if event.get("done"):
                             final = event
                             break
+                        if event.get("error"):
+                            raise HarnessStopped(event["error"])
+                        if event.get("tool"):
+                            trace.stage("tool")
                         self.emit(event)
+                    else:
+                        raise HarnessStopped("incomplete")
             except Exception as exc:
-                final = {"error": "cancelled" if self.task.cancel.is_set() else getattr(exc, "code", None) or "inference_failed"}
+                diagnostic = trace.failure(self.task, exc)
+                final = {"error": diagnostic["code"], "diagnostic": diagnostic}
             if body.get("goal") and final.get("error"):
                 final["goal_state"] = "limit" if final["error"] == "tool_limit" else "paused"
             with self.condition:
+                if final.get("diagnostic"):
+                    self.answer["diagnostic"] = final["diagnostic"]
                 self.emit(final)
                 try:
                     archive.complete_task(self.task.chat, self.task.request_id, self.answer, self.memory, final.get("error", ""))
-                except Exception:
+                except Exception as exc:
                     # A connected editor can still save the visible result. Do not rerun the turn.
                     final["storage_failed"] = True
+                    trace.stage("saving")
+                    storage = dict(trace.failure(self.task, exc), code="storage_failed")
+                    trace.record(storage)
+                    if not final.get("error"):
+                        final["diagnostic"] = storage
                 self.discard_transient()
                 self.report("stopped" if final.get("error") == "cancelled" else
                             "failed" if final.get("error") or final.get("storage_failed") else "completed")
-            if self.notify and (final.get("error") or final.get("storage_failed")):
-                # The launcher needs the failure category, never the chat, title or model output.
-                try:
-                    self.notify(turn_error=final.get("error") or "storage_failed")
-                except OSError:
-                    pass
+            if final.get("error") or not final.get("storage_failed"):
+                trace.record(final.get("diagnostic"))
         finally:
             agent.end_chat(self.task)
 

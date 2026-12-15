@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/controls.css">
   <link rel="stylesheet" href="/explorer.css">
   <link rel="stylesheet" href="/projects.css">
+  <link rel="stylesheet" href="/monitor.css">
   <script defer src="/language.js"></script>
   <script defer src="/markdown-it.js"></script>
   <script defer src="/chat_rich_text.js"></script>
@@ -34,7 +35,10 @@
   <script defer src="/skills.js"></script>
   <script defer src="/conversations.js"></script>
   <script defer src="/image_api.js"></script>
+  <script defer src="/project_outputs.js"></script>
+  <script defer src="/prompt_editor.js"></script>
   <script defer src="/jobs.js"></script>
+  <script defer src="/monitor.js"></script>
 </head>
 <body>
   <div id="dropLayer" hidden role="status">
@@ -52,6 +56,7 @@
       <span>Open project</span>
     </button>
     <button id="rpNew" disabled aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C8 3 5 3 2 4v15c3-1 6-1 10 2 4-3 7-3 10-2V4c-3-1-6-1-10 2Zm0 0v15"/></svg><span>Roleplay</span></button>
+    <button id="monitorOpen" type="button" aria-controls="monitorPage" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><span>Resource monitor</span></button>
     <section id="rpPrivate" hidden><h2>Private Studio stories</h2><div></div></section>
     <label class="chat-search">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg>
@@ -96,6 +101,7 @@
     </header>
     <div id="projectContext" hidden>
       <strong dir="auto"></strong><span></span><button type="button" id="projectReconnect" hidden>Reconnect folder</button>
+      <label id="projectAutosave" hidden><input type="checkbox" checked> <span>Save new results to outputs/</span></label>
     </div>
     <section id="rpStrip" hidden>
       <div><strong id="rpSpeaker"></strong><span id="rpScene"></span></div>
@@ -212,6 +218,50 @@
       </form>
     </footer>
   </main>
+  <section id="monitorPage" hidden aria-labelledby="monitorTitle">
+    <div class="mon-wrap">
+      <div class="mon-tools">
+        <button id="monitorBack" aria-label="Back to chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+        <h1 id="monitorTitle">Resource monitor</h1>
+        <div class="mon-modes" role="group" aria-label="Monitor view">
+          <button id="monitorOverview" aria-pressed="true">Overview</button>
+          <button id="monitorDetails" aria-pressed="false">Details</button>
+        </div>
+        <button id="monitorPause" aria-pressed="false">Pause refresh</button>
+        <button id="monitorSave" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>Save snapshot</span></button>
+      </div>
+      <div id="monitorError" role="status"></div>
+      <div class="mon-state">
+        <div class="mon-model"><strong id="monModel"></strong><span id="monPhase"></span></div>
+        <div id="monActivity"></div>
+        <select id="monitorGpu" aria-label="Monitor GPU" hidden></select>
+        <div id="monScope"></div>
+      </div>
+      <div id="monMetrics"></div>
+      <div id="monSensors" hidden></div>
+      <div class="mon-lower">
+        <section class="mon-memory">
+          <h2>Context usage</h2>
+          <div class="mon-context">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <circle cx="60" cy="60" r="52"/><circle id="monArc" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 60 60)"/>
+            </svg>
+            <strong id="monPercent">—</strong>
+          </div>
+          <div id="monTokens"></div>
+          <div class="mon-ram"><span>System RAM</span><b id="monRam"></b></div>
+          <div class="mon-track"><div id="monRamFill"></div></div>
+        </section>
+        <section class="mon-calls">
+          <div class="mon-heading"><h2 id="monRequestTitle">Last request</h2><span id="monWhen"></span></div>
+          <div id="monSummary"></div>
+          <div id="monTable" hidden><table><thead></thead><tbody></tbody></table></div>
+          <div id="monNote"></div>
+        </section>
+      </div>
+      <div class="mon-foot"><span id="monLegend"></span><span id="monUpdated"></span></div>
+    </div>
+  </section>
   <section id="fileDesk" hidden aria-labelledby="deskOpen">
     <div class="desk-head">
       <button id="deskFiles" type="button" aria-pressed="true">Files</button>

@@ -8,6 +8,8 @@ Qwen TTS 使用独立 `tts` 工具，不需要 preset。通过 capabilities 返�
 
 选择预置后先读取 `GET /api/v1/prompts/guidance?preset_id=...&theme=...`，或预置详情中的 `prompt_guidance`。它返回最终提示词的语言、格式、图片编号规则、推荐技能、可用提示词工具和预置默认风格。不要将预置中的文本编码器名称直接当成提示词格式，也不要根据一次未复核的结果判定模型只适合人物或不适合风景。
 
+选择私有参数预设后，将 `selection`、主题和语言传给 `simpai.models.status`，优先读取返回的 `prompt_guidance`；旧服务未提供时使用预置详情。`routes.preview` 按实际应用的参数预设验证最终提示词，并在可确定时返回 `resolution`（宽高、量化步长和倍率）及 `profile_output`（张数和固定种子）。显式传入 `output.width` 和 `output.height` 时以这组像素为准，不再次乘以保存的倍率；仍应按目标步长对齐。比例与 MP 的换算由独立聊天处理，HTTP 调用方使用原有 `output` 字段。
+
 | HTTP 接口 | 工具 | 用途 |
 | --- | --- | --- |
 | `GET /api/v1/skills` | `simpai.skills.list` | 查询内建规范、项目技能和当前身份自己的技能；带 `preset_id` 时优先列出推荐技能 |

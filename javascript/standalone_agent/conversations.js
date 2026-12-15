@@ -96,6 +96,9 @@ const archive = (() => {
                 const user = plainTurns(chat).at(-2);
                 if (user?.role === "user") {
                     user.failed = true;
+                    if (!last.diagnostic && /^[0-9a-f-]{36}$/.test(user.turnId || "")) {
+                        last.diagnostic = {code:"interrupted", request:user.turnId, stage:"interrupted"};
+                    }
                     if (!chat.draft && chat.goal?.turn !== user.turnId) chat.draft = user.text;
                 }
             }

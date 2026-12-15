@@ -27,6 +27,7 @@ class TurnMetrics:
     def begin(self):
         self.calls += 1
         self.values = {"calls": self.calls, "context": self.context}
+        self.latest, self.completed, self.finish_reason = {}, False, None
         self.queued = self.clock()
         self.last_sent = None
         self.native = {}
@@ -44,8 +45,13 @@ class TurnMetrics:
 
     def observe(self, event):
         now = self.clock()
-        choice = (event.get("choices") or [{}])[0]
-        delta = choice.get("delta") or {}
+        if not isinstance(event, dict):
+            return
+        choices = event.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        if choice.get("finish_reason"):
+            self.finish_reason = choice["finish_reason"]
+        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
         first = "first_ms" not in self.values and any(delta.get(k) for k in (
             "content", "reasoning_content", "reasoning", "tool_calls"))
         if first:
@@ -90,6 +96,9 @@ class TurnMetrics:
         data = clean(dict(self.values, elapsed_ms=(now-self.start)*1000))
         if not done:
             data = {**self.progress, **data}
+        # Keep live engine measurements out of the launcher's completed benchmark samples.
+        self.latest = data if done else {**data, **self.native}
+        self.completed = done
         self.notify(metrics=data, measured=done)
         if self.emit:
             self.emit({"metrics": data, "measured": done})

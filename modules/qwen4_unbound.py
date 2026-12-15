@@ -9,9 +9,17 @@ VERSION = "Qwen4-35B-A3B-Unbound-RCO-IQ3_XXS"
 LABEL = "Qwen4 35B A3B Unbound RCO-IQ3_XXS"
 REPO = f"nokeepai/{DIRECTORY}"
 REVISION = "5602bf05badf05ff423cefbda65ce652deeab713"
+MODELSCOPE_REPO = "windecay/SimpAI_dev"
+MODELSCOPE_REVISION = "master"
+MODELSCOPE_DIRECTORY = "SimpleModels/LLM/Qwen4-35B-A3B-Converted-GGUF"
 FIRST = f"{VERSION}-00001-of-00002.gguf"
 SECOND = f"{VERSION}-00002-of-00002.gguf"
 PROJECTOR = "mmproj-Q8_0.gguf"
+MODELSCOPE_NAMES = {
+    FIRST: FIRST.replace("Unbound", "Converted"),
+    SECOND: SECOND.replace("Unbound", "Converted"),
+    PROJECTOR: PROJECTOR,
+}
 FILES = {
     FIRST: (15537913984, "dbfa12307ca2a0ce80e933ec33da40b6f69b51a774454390b19954326014ca6d"),
     SECOND: (11520258240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"),
@@ -25,16 +33,25 @@ def remote_path(name):
     return f"/{REPO}/resolve/{REVISION}/{subdir}{name}"
 
 
+def modelscope_path(name):
+    return (
+        f"/models/{MODELSCOPE_REPO}/resolve/{MODELSCOPE_REVISION}/"
+        f"{MODELSCOPE_DIRECTORY}/{MODELSCOPE_NAMES[name]}"
+    )
+
+
 def urls(name):
-    path = remote_path(name)
-    return "https://hf-mirror.com" + path, "https://huggingface.co" + path
+    return (
+        "https://modelscope.cn" + modelscope_path(name),
+        "https://huggingface.co" + remote_path(name),
+    )
 
 
 def checksum(url):
     path = urlsplit(url).path
-    name = path.rsplit("/", 1)[-1]
-    if name in FILES and path == remote_path(name):
-        return FILES[name][1]
+    for name in FILES:
+        if path in {remote_path(name), modelscope_path(name)}:
+            return FILES[name][1]
     return None
 
 

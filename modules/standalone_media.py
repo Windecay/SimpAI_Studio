@@ -15,6 +15,10 @@ PREVIOUS_AV = re.compile(r"(?:(?:上|前)一?(?:段|条|个|首|次)|刚才|刚�
                          r"\b(?:last|previous|this|that) (video|clip|audio|music|song)\b", re.I)
 PREVIOUS = re.compile(r"(?:上|前)一?[张幅]|(?:上次|刚才|刚生成|上一轮|这张|那张).{0,8}(?:图|照片|结果|画)|"
                       r"\b(?:last|previous|this|that) (?:image|photo|picture|result)\b", re.I)
+_ORDINAL = re.compile(r"第\s*([0-9一二两三四五六七八九十]{1,4})\s*[张幅]|"
+                      r"\b(first|second|third|fourth|\d{1,3}(?:st|nd|rd|th))\s+(?:image|picture|photo)\b", re.I)
+_NEW_BATCH = re.compile(r"(?:画|出|生成|制作|绘制|做)\s*[0-9一二两三四五六七八九十]+\s*[张幅]|"
+                        r"\b(?:generate|draw|make|create)\s+(?:\d+|two|three|four)\s+(?:images|pictures|photos)\b", re.I)
 
 
 def catalog(jobs, chat):
@@ -49,6 +53,26 @@ def select(jobs, chat, text, sources, refs=None):
     if sources:
         return sources
     rows, choices = catalog(jobs, chat)
+    ordinals = list(_ORDINAL.finditer(text))
+    if ordinals and not re.search(r"分镜|故事板|连环画|漫画分格|storyboard", text, re.I):
+        prefix = text[:ordinals[0].start()]
+        if _NEW_BATCH.search(prefix) and not re.search(r"参考|刚才|上次|上一批|用|根据|using|previous", prefix, re.I):
+            return []
+        matching = [choices[row["ref"]] for row in rows if row["type"] == "image"]
+        if not matching or len(ordinals) > 4:
+            raise ConnectionError("choose_image")
+        batch = [item for item in matching if item["job"] == matching[-1]["job"]]
+        picked = []
+        for match in ordinals:
+            number = (match[1] or match[2]).lower()
+            n = {"first": 1, "second": 2, "third": 3, "fourth": 4}.get(number)
+            n = n or planner._creative_semantic_number(re.sub(r"(st|nd|rd|th)$", "", number))
+            if not n or not 1 <= n <= len(batch):
+                raise ConnectionError("choose_image")
+            item = batch[int(n) - 1]
+            if item not in picked:
+                picked.append(item)
+        return picked
     if refs:
         if (not isinstance(refs, list) or len(refs) > 4 or any(not isinstance(ref, str) or ref not in choices for ref in refs)
                 or len(set(refs)) != len(refs)):

@@ -30,6 +30,16 @@ body>aside .brand{margin-bottom:7px}
 #projectContext span{min-width:0}
 #projectReconnect,#leaveProject{color:var(--accent);padding:4px 7px;font-size:13px;flex:none;background:var(--tint)}
 #projectReconnect{margin-left:auto}
+#projectAutosave{display:flex;align-items:center;gap:5px;margin-left:auto;cursor:pointer}
+#projectAutosave input{margin:0}
+.project-output{display:flex;align-items:center;flex-wrap:wrap;gap:2px 5px;font-size:12px;color:var(--muted);min-width:0;max-width:100%}
+.project-output:has(.output-path){flex:1 1 160px;flex-wrap:nowrap}
+.project-output:has(.output-path) span{white-space:nowrap}
+.project-output:empty{display:none}
+.project-output .output-warning{color:var(--error)}
+.job :is(.job-actions,.job-output-tools) .project-output button{margin:0;padding:3px 5px;color:var(--accent);font-size:12px;min-height:28px}
+.job .project-output .output-path{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.project-output .turn-copy{flex:none}
 #leaveProject{margin:6px 0}
 #projectMatch{width:min(450px,94vw)}
 #projectMatch .rp-body button{display:grid;gap:4px;width:100%;margin:5px 0;padding:12px;text-align:left;background:var(--rail)}
@@ -39,7 +49,7 @@ body>aside .brand{margin-bottom:7px}
 #projectSeparate{margin-left:auto;color:var(--accent)}
 body>aside>small{margin:6px 8px}
 @media(max-width:540px){
-    #projectContext{padding:5px 10px;gap:6px}
+    #projectContext{padding:5px 10px;gap:6px;flex-wrap:wrap}
     #projectContext strong{max-width:33%}
     #projectContext span{line-height:1.4}
 }

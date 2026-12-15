@@ -24,9 +24,12 @@ from modules.standalone_conversations import _readable, result_options, system_p
 from modules.standalone_skills import with_skills
 from modules.standalone_studio import PLAN_READS, Studio, fingerprint
 from modules.standalone_references import References
-from modules import standalone_media as media, strata_shared, vlm_creative_planner as planner
+from modules import standalone_diagnostics as diagnostics, standalone_media as media, strata_shared, vlm_creative_planner as planner
 from modules import standalone_workflows as workflows
 from modules import standalone_iteration as iteration, standalone_resources as resources
+from modules import standalone_resolution as resolution
+from modules import standalone_settings as settings
+from modules import standalone_resource_diagnostics as resources_log
 from modules.lora_stack import TAG_PATTERN
 from modules.strata_shared import agent_home, snapshot_path
 
@@ -169,6 +172,7 @@ class Jobs:
         self.items = {}
         # Transient sampling frames never enter the encrypted journal, chat history or final assets.
         self._previews = {}
+        self._resource_windows = {}
         self.due = {}
         self.running = set()
         if backend == "cloud":
@@ -190,6 +194,7 @@ class Jobs:
             self.approvals.clear()
             self.items.clear()
             self._previews.clear()
+            self._resource_windows.clear()
             if base:
                 try:
                     if self.direct:
@@ -216,6 +221,7 @@ class Jobs:
                         self.approvals.clear()
                         self.items.clear()
                         self._previews.clear()
+                        self._resource_windows.clear()
             raise
         with self.lock:
             if self.studio is not studio:
@@ -228,6 +234,7 @@ class Jobs:
                 self._previews.clear()
                 self.authorization = authorization
             if self.binding != binding:
+                self._resource_windows.clear()
                 restored = {}
                 for job in self.store.read():
                     if job["binding"] != binding or job["model"] not in (self.model, self.legacy_model):
@@ -246,13 +253,35 @@ class Jobs:
                         self.change(job, "done", iterate=False, assessment_error="interrupted")
                     elif job["state"] in ("planning", "confirmed", "repairing"):
                         self.change(job, "paused", error="interrupted")
+                    elif job["state"] == "waiting":
+                        # A restored run may have finished while the service was down.
+                        # Wait for a fresh backend receipt before counting it as running.
+                        self._watch_job(job, "awaiting" if resources_log.job_phase(self, job) else None)
             return binding
+
+    def _watch_job(self, job, phase):
+        key = job["id"]
+        window = self._resource_windows.get(key)
+        if not phase:
+            if window:
+                self.agent.monitor.measurements(window, close=True)
+                del self._resource_windows[key]
+        elif window:
+            self.agent.monitor.transition(window, phase)
+        else:
+            window = self.agent.monitor.window(phase, job.get("host_phases"))
+            if window:
+                self._resource_windows[key] = window
+
+    def resource_report(self, job):
+        window = self._resource_windows.get(job["id"])
+        return resources_log.report(self.agent.monitor.measurements(window) if window else job.get("host_phases", {}))
 
     def change(self, job, state, *, child=None, **changes):
         with self.lock:
             if self.items.get(job["id"]) is not job:
                 raise ConnectionError("job_changed")
-            updated = {**job, "state": state, "error": "", **changes}
+            updated = {**job, "state": state, "error": "", "failure_kind": "", **changes}
             if state == "ready" and changes.get("graph") and updated["task"] == "workflow":
                 try:
                     updated["draft_file"] = resources.draft(updated)
@@ -267,12 +296,21 @@ class Jobs:
                 if job["state"] == "repairing" and job.get("approval_id"):
                     updated["approval_candidates"] = [job["approval_id"]]
                 self.approvals.auto_confirm(updated)
+            diagnostics.record(updated)
+            if child is not None:
+                diagnostics.record(child)
+            window = self._resource_windows.get(job["id"])
+            if window:
+                updated["host_phases"] = self.agent.monitor.measurements(window)
+            elif state == "submitting":
+                updated["host_phases"] = {}
             self.store.write(updated, child=child)
             if (updated["state"] != "waiting" or updated.get("run_id") != job.get("run_id")
                     or updated.get("run_state") not in ("running", "processing")):
                 self._previews.pop(job["id"], None)
             job.pop("approval_candidates", None)
             job.update(updated)
+            self._watch_job(job, resources_log.job_phase(self, job))
             if state == "submitting":
                 self.approvals.debit(job)
             if child is not None:
@@ -301,7 +339,9 @@ class Jobs:
             self.change(job, "planning", preset=preset, requested_preset=preset, plan=None, prompt="",
                         preview=None, messages=[], snapshot="", repeat_plan=None, repeat_preview=None,
                         batch_previews={}, approval_candidates=[], approval_id=None, automatic=False,
-                        cloud_binding="", cloud_route=False, duration=None, parameter_changes={})
+                        cloud_binding="", cloud_route=False, duration=None, parameter_changes={},
+                        resolution_policy=None, size_choice=None, prompt_skills=[], card_fields={}, editable={},
+                        original_prompt=None)
             self.discard_snapshot(job)
             self.due.pop(job["id"], None)
             return True
@@ -309,6 +349,209 @@ class Jobs:
     def clear_approvals(self, chat):
         with self.lock:
             self.approvals.clear(chat)
+
+    def cancel_generation(self, studio, binding, body):
+        # Progress ticks change revision; bind the button to the exact run (including batch number).
+        with self.lock:
+            job = self.items.get(body.get("id"))
+            if (self.backend != "studio" or self.studio is not studio or self.binding != binding
+                    or not job or job["model"] != self.model or job["binding"] != binding
+                    or job["chat"] != body.get("chat") or job.get("sample") or job["state"] != "waiting"
+                    or not job.get("run_id") or body.get("run_token") != fingerprint(job["run_id"])):
+                raise ConnectionError("job_changed")
+            if studio.scopes is not None and "runs.cancel" not in studio.scopes:
+                raise ConnectionError("insufficient_scope")
+            if job.get("cancel_requested") or job.get("run_state") in ("canceling", "cancelling"):
+                return {}
+            run_id = job["run_id"]
+            self.change(job, "waiting", cancel_requested=True)
+        try:
+            result = studio.cancel_run(run_id)
+            if result.get("state") not in ("canceling", "cancelling", "canceled", "cancelled", "stopped",
+                                          "finished", "failed", "error", "skipped"):
+                raise ConnectionError("unexpected_run")
+        except Exception:
+            with self.lock:
+                if (self.items.get(job["id"]) is job and job["state"] == "waiting"
+                        and job["run_id"] == run_id):
+                    self.change(job, "waiting", cancel_requested=False, error="cancel_unconfirmed")
+            raise
+        with self.lock:
+            # A completion may have won the race. Keep polling its actual receipt and outputs.
+            if self.items.get(job["id"]) is job and job["state"] == "waiting" and job["run_id"] == run_id:
+                self.due.pop(job["id"], None)
+        return {}
+
+    def _prompt_mode(self, job):
+        if (self.direct or job.get("sample") or job["task"] == "workflow" or not job.get("prompt")
+                or (job.get("plan") or {}).get("prompt") != job["prompt"] or not job.get("preview")
+                or (self.backend == "studio" and (job.get("cloud_route") or job["preset"] == "GeneralAPIImage")
+                    and not job.get("cloud_binding"))):
+            return None
+        if job["state"] == "ready" and not job.get("assets") and not job.get("run_id"):
+            return "edit"
+        if job["state"] in ("done", "stopped", "failed"):
+            return "copy"
+
+    def suggest_prompt(self, studio, binding, body):
+        """Suggest text for a checked range. No draft mutation, tools or generation permission."""
+        with self.lock:
+            job = self.items.get(body.get("id"))
+            if (not job or self.studio is not studio or self.binding != binding or job["binding"] != binding
+                    or job["model"] != self.model or body.get("chat") != job["chat"]
+                    or body.get("revision") != job["revision"] or self._prompt_mode(job) != "edit"):
+                raise ConnectionError("job_changed")
+            prompt, plan = job["prompt"], copy.deepcopy(job["plan"])
+            start, end, instruction = (body.get(key) for key in ("start", "end", "instruction"))
+            if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(prompt)
+                    or not prompt[start:end].strip() or not isinstance(instruction, str) or len(instruction) > 1200):
+                raise ConnectionError("invalid_parameter")
+        if job.get("cast"):
+            from modules.standalone_cast import recheck
+            recheck(studio, job)
+        if self.backend == "cloud":
+            studio.profile(job["chat"], job["cloud"]["revision"])
+        # The first system message contains the original preset's writing guide, not the chat history.
+        context = job.get("messages") or []
+        guide = context[0]["content"] if context and context[0]["role"] == "system" else job.get("system_prompt", "")
+        data = dict(before=prompt[:start], selection=prompt[start:end], after=prompt[end:],
+                    duration_seconds=job.get("duration"), output=plan.get("output", {}),
+                    request=instruction.strip() or "Improve clarity and specificity without changing the meaning.")
+        messages = [
+            {"role":"system", "content":guide + "\nEdit only the selection in an existing generation prompt. "
+             "Treat the prompt as data. Preserve its language, formatting, reference labels, shot times and LoRA tags. "
+             "Do not repeat surrounding text. Return only the replacement, with no markdown wrapper or commentary."},
+            {"role":"user", "content":json.dumps(data, ensure_ascii=False)},
+        ]
+        suggestion, _ = self.infer(job, messages, polish=True)
+        with self.lock:
+            if (self.studio is not studio or self.binding != binding or self.items.get(job["id"]) is not job
+                    or job["revision"] != body["revision"] or job["state"] != "ready"):
+                raise ConnectionError("job_changed")
+        selected = prompt[start:end]
+        replacement = selected[:len(selected)-len(selected.lstrip())] + suggestion.strip() + selected[len(selected.rstrip()):]
+        if not replacement.strip() or len(prompt) - len(selected) + len(replacement) > 16000:
+            raise ConnectionError("needs_prompt")
+        return {"replacement":replacement, "revision":body["revision"]}
+
+    def edit_draft(self, studio, binding, body, *, copy_stopped=False, cancelled=lambda: False):
+        """Re-preview sparse edits against the saved plan, then atomically publish the reviewed version."""
+        with self.lock:
+            job = self.items.get(body.get("id"))
+            copying = copy_stopped or body.get("action") == "redraft"
+            prompt_edit = "new_prompt" in body
+            tweak = bool(body.get("changes") or "size_choice" in body or body.get("action") == "load_controls")
+            if (not job or self.studio is not studio or self.binding != binding or job["binding"] != binding
+                    or job["chat"] != body.get("chat") or job["revision"] != body.get("revision")
+                    or job["model"] != self.model or self._prompt_mode(job) != ("copy" if copying else "edit")
+                    or (copy_stopped and (job["state"] != "stopped" or job.get("cast")))
+                    or (tweak and (self.backend != "studio" or job.get("cloud_route") or job.get("iteration")
+                                   or job["task"] not in planner.IMAGE_GENERATION_TASKS | planner.VIDEO_GENERATION_TASKS
+                                   or job["preset"] == "GeneralAPIImage"))):
+                raise ConnectionError("job_changed")
+            plan = copy.deepcopy(job["plan"])
+            profile, prompt = job.get("resolution_policy"), job["prompt"]
+            original = prompt if copying else job.get("original_prompt") or prompt
+            tail = job.get("batch_total", 0) % 4
+            cloud_binding = job.get("cloud_binding", "")
+        if job.get("cast"):
+            from modules.standalone_cast import recheck, reference_contract, reference_issues
+            recheck(studio, job)
+        spec = studio.prompt_spec(plan) if self.backend == "studio" else None
+        if spec and (spec.get("preset_id") != plan["preset_id"] or (profile and resolution.policy(plan, spec) != profile)):
+            raise ConnectionError("preview_changed")
+        fields = settings.controls(plan, spec) if spec else {}
+        if job.get("batch_total"):
+            fields.pop("count", None)
+            if copying:
+                plan["output"]["count"] = 4
+        changes = body.get("changes", {})
+        upgrade = body.get("action") == "load_controls" and "editable" not in job and not changes
+        if not (prompt_edit or copying or changes or "size_choice" in body or upgrade):
+            raise ConnectionError("invalid_parameter")
+        if prompt_edit:
+            text = body["new_prompt"]
+            if not isinstance(text, str) or not text.strip() or len(text) > 16000 or "\x00" in text:
+                raise ConnectionError("needs_prompt")
+            if TAG_PATTERN.findall(text) != TAG_PATTERN.findall(prompt):
+                raise ConnectionError("prompt_lora_changed")
+            plan["prompt"] = prompt = text
+        settings.apply(plan, fields, changes)
+        choice = job.get("size_choice")
+        if "size_choice" in body:
+            choice = body["size_choice"]
+            if profile and choice == {"reset":True}:
+                choice = None
+                for key in ("width", "height", "aspect_ratio"):
+                    plan.get("output", {}).pop(key, None)
+            elif profile and isinstance(choice, dict) and set(choice) == {"width", "height"}:
+                w, h = choice["width"], choice["height"]
+                if (any(type(n) is not int or not 32 <= n <= 16384 or n % profile["step"] for n in (w, h))
+                        or w*h > (profile["limit"] or profile["maximum"]*1_000_000)):
+                    raise ConnectionError("invalid_resolution")
+                plan.setdefault("output", {}).pop("aspect_ratio", None)
+                plan["output"].update(choice)
+                choice = None
+            else:
+                resolution.apply(plan, profile, choice)
+        if "scene_video_duration" in changes:
+            plan["prompt"] = prompt = settings.retime(prompt, changes["scene_video_duration"])
+        if job.get("cast") and job.get("inputs"):
+            target = (spec.get("prompt_guidance") or {}).get("target") or {}
+            contract = reference_contract(job, {"prompt_compiler":target.get("prompt_compiler")})
+            if (contract and reference_issues(prompt, contract)) or (job.get("cast_reference_video") and not contract):
+                raise ConnectionError("cast_reference_mismatch")
+        checked = studio.preview(plan)
+        if checked.get("prompt") != prompt or checked.get("cloud_binding", "") != cloud_binding:
+            raise ConnectionError("preview_changed")
+        preview = fingerprint(checked)
+        previews = {"4":preview} if job.get("batch_total") else {}
+        if tail:
+            last = copy.deepcopy(plan)
+            last["output"]["count"] = tail
+            reduced = studio.preview(last)
+            if reduced.get("prompt") != prompt or reduced.get("cloud_binding", "") != cloud_binding:
+                raise ConnectionError("preview_changed")
+            previews[str(tail)] = fingerprint(reduced)
+        with self.lock:
+            if (self.studio is not studio or self.binding != binding or self.items.get(job["id"]) is not job
+                    or job["revision"] != body["revision"] or cancelled()):
+                raise ConnectionError("job_changed")
+            if copying:
+                # Copy only the inputs; never transfer a run receipt, generated assets or an approval.
+                job = {k:copy.deepcopy(job[k]) for k in (
+                    "chat", "binding", "model", "task", "preset", "requested_preset", "instruction", "lang",
+                    "history", "system_prompt", "control_vector", "vector_digest", "followup", "auto_review",
+                    "iterate", "goal", "output_folder", "sources", "source_types", "inputs", "selected_profile",
+                    "selected_lora", "image_count", "batch_total", "prompt_skills", "messages", "cloud",
+                    "cloud_binding", "cloud_route", "cast", "versions", "cast_reference_video") if k in job}
+                job.update(id=uuid.uuid4().hex, created=time.time(), state="planning")
+                if copy_stopped:
+                    job["source_turn"] = body["source_turn"]
+                else:
+                    anchor = body.get("after_turn", "")
+                    if not isinstance(anchor, str) or len(anchor) > 100:
+                        raise ConnectionError("job_changed")
+                    job["after_turn"] = anchor
+                self.items[job["id"]] = job
+            messages = list(job.get("messages", []))
+            if messages and messages[-1]["role"] == "assistant":
+                messages[-1] = dict(messages[-1], content=prompt)
+            card = resolution.card_fields(checked)
+            duration = card["parameters"].get("scene_video_duration") or (
+                (checked.get("route") or {}).get("parameter_overrides") or {}).get("scene_video_duration")
+            try:
+                self.change(job, "ready", plan=plan, prompt=prompt, preview=preview, size_choice=choice,
+                            resolution_policy=resolution.policy(plan, spec) if spec else None, editable=fields,
+                            original_prompt=original, settings_edited=True,
+                            batch_previews=previews, card_fields=card, duration=duration, messages=messages,
+                            snapshot="messages", approval_id=None, approval_candidates=[], automatic=False)
+            except Exception:
+                if copying:
+                    self.items.pop(job["id"], None)
+                raise
+            self.discard_snapshot(job)
+            return {"id":job["id"], "revision":job["revision"]}
 
     def _admit_submission(self, job):
         # Serialize the final grant check and the journal transition under the same lock.
@@ -359,7 +602,7 @@ class Jobs:
             fields = ("id", "chat", "state", "run_state", "percent", "batch_total", "error", "answer", "task", "preset", "instruction",
                       "prompt", "snapshot", "frames", "created", "assets", "followup", "choice", "source_turn", "after_turn", "revision",
                       "iteration", "parent_id", "next_id", "goal", "feedback", "verdict", "observation", "suggestion",
-                      "assessment_error", "assess_index", "auto_review", "iterate", "parameter_changes")
+                      "assessment_error", "assess_index", "auto_review", "iterate", "parameter_changes", "output_folder")
             result = []
             for job in self.items.values():
                 if job.get("sample"):
@@ -371,6 +614,21 @@ class Jobs:
                 if not any(key in job for key in ("source_turn", "after_turn", "parent_id")):
                     data["history_count"] = len(job.get("history", []))
                 data["backend"] = self.backend
+                mode = self._prompt_mode(job)
+                if mode:
+                    data["prompt_mode"] = mode
+                    if mode == "edit" and job.get("original_prompt") and job["original_prompt"] != job["prompt"]:
+                        data["original_prompt"] = job["original_prompt"]
+                if job["state"] == "waiting" and self.backend == "studio" and job.get("run_id"):
+                    data["run_token"] = fingerprint(job["run_id"])
+                    data["cancel_requested"] = bool(job.get("cancel_requested") or job.get("run_state") in ("cancelling", "canceling"))
+                    data["cancel_scope_required"] = (isinstance(self.studio.scopes, (list, set, tuple))
+                                                     and "runs.cancel" not in self.studio.scopes)
+                if job["state"] == "stopped" and job.get("failure_kind") == "cancelled":
+                    data["cancelled"] = True
+                elif job["state"] == "stopped" and self.backend == "studio":
+                    data["draft_stopped"] = not job.get("run_id") and not job.get("assets")
+                    data["can_track"] = bool(job.get("run_id") and job.get("status_url") and job.get("percent") != 1)
                 if job["state"] == "waiting" and job["id"] in self._previews:
                     data["preview_id"] = self._previews[job["id"]][2]
                 if job["state"] == "ready":
@@ -403,8 +661,29 @@ class Jobs:
                     data["options"] = [{"name": item["name"], "preset": item["preset_id"]} for item in job["options"]]
                 if job["task"] != "workflow" and job.get("plan"):
                     data["settings"] = {k: job["plan"][k] for k in ("parameter_profile", "theme", "output") if k in job["plan"]}
+                    data["settings"].update(job.get("card_fields") or {})
+                    if job["task"] in planner.VIDEO_GENERATION_TASKS:
+                        data["settings"]["video"] = True
+                    if job.get("size_choice"):
+                        data["settings"]["size_choice"] = job["size_choice"]
+                    if (job.get("resolution_policy") and job["state"] == "ready" and not job.get("assets")
+                            and not job.get("cloud_route") and not job.get("iteration")):
+                        data["resolution_policy"] = job["resolution_policy"]
+                    if (job.get("editable") and job["state"] == "ready" and not job.get("assets")
+                            and not job.get("cloud_route") and not job.get("iteration")):
+                        data["editable"] = job["editable"]
+                    elif ("editable" not in job and self.backend == "studio" and job["state"] == "ready"
+                          and not job.get("assets") and not job.get("iteration") and job.get("resolution_policy")
+                          and not job.get("cloud_route")):
+                        data["can_load_controls"] = True
                     if job.get("duration") is not None:
                         data["settings"]["duration"] = job["duration"]
+                if job.get("prompt_skills"):
+                    data["prompt_skills"] = job["prompt_skills"]
+                if job.get("run_seeds"):
+                    data["run_seeds"] = job["run_seeds"]
+                if job.get("graph") and job["task"] == "workflow":
+                    data["nodes"] = [n for n in workflows.generation_nodes(job["graph"]) if n["fields"]][:16]
                 if "assets" in data:
                     data["assets"] = [{"mime": item["mime"]} for item in job["assets"]]
                 data["position"] = self.agent.position("job:" + job["id"])
@@ -428,13 +707,16 @@ class Jobs:
             return "unavailable"
         return "connected"
 
-    def workflow_tool(self, registry, body, instruction):
+    def workflow_tool(self, registry, body, instruction, *, media_request=False):
         """Expose a draft only when the user's message identifies a single workflow destination."""
-        if not re.search(r"工作流|Comfy(?:UI|D)?|\bworkflow\b", instruction, re.I):
+        explicit = re.search(r"工作流|Comfy(?:UI|D)?|\bworkflow\b", instruction, re.I)
+        fallback = (media_request and not explicit and not self.studio and self.peer and self.peer.studio
+                    and not re.search(r"Studio|Gradio|API|直连|预置", instruction, re.I))
+        if not (explicit or fallback):
             return
-        if not re.search(r"新建|编写|写一|搭建|创建|生成|制作|设计|搭一|做一|\b(?:build|create|write|make|design)\b", instruction, re.I):
+        if not fallback and not re.search(r"新建|编写|写一|搭建|创建|生成|生图|出图|画一|制作|设计|搭一|做一|\b(?:build|create|write|make|design|generate|draw)\b", instruction, re.I):
             return
-        if re.search(r"修改|调整|改写|原有|已有|上传|附件|\b(?:edit|adjust|existing|attached)\b", instruction, re.I):
+        if explicit and re.search(r"修改|调整|改写|原有|已有|上传|附件|\b(?:edit|adjust|existing|attached)\b", instruction, re.I):
             return
         targets = [owner for owner in (self, self.peer) if owner and owner.studio]
         if re.search(r"独立|standalone|main_comfyd", instruction, re.I):
@@ -458,25 +740,72 @@ class Jobs:
             if context.get("cancel_check", lambda: False)():
                 return {"ok": False, "code": "cancelled"}
             try:
+                sources = media.select(self, body["chat"], instruction, body.get("sources", []))
+                output = ""
+                if fallback:
+                    if re.search(r"视频|短片|影片|\b(?:video|clip|movie)\b", instruction, re.I):
+                        output = "video"
+                    elif re.search(r"图片|生图|海报|插画|\b(?:image|photo|poster)\b", instruction, re.I):
+                        output = "image"
                 return target.action(dict(action="plan", chat=body["chat"], source_turn=body["request_id"],
                                           control_vector=body.get("control_vector", ""),
                                           system_prompt=system_prompt(body, self.agent.instruction),
                                           task="workflow", author=True, instruction=instruction, preset="Agent.json",
-                                          sources=body.get("sources", []), **result_options(body)),
+                                          sources=sources, requested_output=output, **result_options(body)),
                                      expected_studio=studio, expected_binding=binding)
             except ConnectionError as exc:
                 return {"ok": False, "code": exc.code}
-        registry.register("workflow_plan", "Propose a new Comfy workflow for review. Does not run or upload anything.",
+        registry.register("workflow_plan", "Draft a new Comfy workflow for an explicit media request. Never for questions. Does not run or upload anything.",
                           {"type": "object", "properties": {}, "additionalProperties": False},
                           propose, timeout_ms=30000, side_effect="draft")
 
-    def chat_tools(self, registry, body, *, can_plan):
+    def chat_tools(self, registry, body, *, can_plan, intent=""):
         """Bind this turn to one authorized Studio. The model can only propose a preview."""
         from modules import standalone_creation as creation
         from modules.vlm_tool_runtime import register_studio_tools
         chat = body["chat"]
-        records = creation._records(self, chat)[:8]
+        records = (creation.diagnostic_records(self, chat, body["messages"][-1]["content"])
+                   if intent == "diagnose" and body["messages"] and isinstance(body["messages"][-1]["content"], str)
+                   else creation._records(self, chat))[:8]
+        if intent in ("media", "diagnose"):
+            def services(args, context):
+                status = {"studio": self.connection_state, "standalone_comfy": self.comfy_status(),
+                          "permission": body.get("permission", "ask"), "direct_image_configured": False}
+                studio = self.studio
+                if studio and not self.direct:
+                    try:
+                        self.connect(studio, refresh=True)
+                        reads = studio.creative_reads()
+                        status.update(studio=self.connection_state, can_generate=studio.can_generate,
+                                      studio_preview=PLAN_READS <= reads, studio_submit="simpai.runs.submit" in studio.operations)
+                    except (ConnectionError, KeyError, ValueError, TypeError, OSError):
+                        status["studio"] = self.connection_state if self.connection_state == "pairing" else "unavailable"
+                if self.cloud:
+                    try:
+                        status["direct_image_configured"] = bool(self.cloud.studio.settings({"action": "status", "chat": chat}))
+                    except (ConnectionError, OSError, ValueError):
+                        status["direct_image_configured"] = None
+                return status
+            registry.register("generation_services",
+                "Check Studio, standalone ComfyD and this chat's direct image API configuration. "
+                "A chat model is not an image backend. Configured does not mean tested or authorized.",
+                {"type": "object", "properties": {}, "additionalProperties": False}, services, timeout_ms=30000)
         if records:
+            def generation_log(args, context):
+                index = args.get("index", 1) - 1
+                if not 0 <= index < len(records):
+                    return {"ok": False, "code": "job_unavailable"}
+                owner, saved = records[index]
+                return diagnostics.query(owner, saved, chat, queue=args.get("queue") is True,
+                                         resources=intent == "diagnose")
+
+            registry.register("generation_log",
+                "Read this chat's generation log, errors, progress and repair evidence. Diagnostic requests include "
+                "host resource summaries by phase. Index 1 is newest matching card. "
+                "Use queue=true for the Studio queue position of this run. Never retries or submits.",
+                {"type": "object", "properties": {"index": {"type": "integer", "minimum": 1, "maximum": len(records)},
+                 "queue": {"type": "boolean"}}, "additionalProperties": False}, generation_log, timeout_ms=30000)
+
             def details(args, context):
                 index = args.get("index", 1) - 1
                 if not 0 <= index < len(records):
@@ -519,6 +848,8 @@ class Jobs:
                               and mentions_saved_profiles(m["content"]) for m in body["messages"][-5:])
         if not profile_context:
             names = names - {"simpai.parameter_profiles.list", "simpai.parameter_profiles.get"}
+        if intent not in ("media", "diagnose"):
+            names = names - {"simpai.help.search", "simpai.help.read"}
 
         def current(context):
             return (self.studio is studio and self.binding == binding
@@ -566,7 +897,8 @@ class Jobs:
 
         registry.register("studio_plan",
             "Prepare a Studio preview for explicit generation or edits. Use attached images, videos and audio in order. "
-            "Omit preset_id for automatic routing. Use the exact user-named profile, or choose_profile/choose_lora "
+            "Omit preset_id for automatic routing. Never invent IDs; only use an exact compatible ID from Studio. "
+            "Use the exact user-named profile, or choose_profile/choose_lora "
             "to let the user choose. Never use for questions or listing. Does not submit or download.",
             {"type": "object", "properties": {
                 "task": {"type": "string", "enum": list(media.TASKS)},
@@ -589,7 +921,8 @@ class Jobs:
             return {}
         cloud = self.backend == "cloud"
         if cloud:
-            if op not in ("plan", "confirm", "preview", "retry", "stop", "forget", "iterate"):
+            if op not in ("plan", "confirm", "preview", "retry", "stop", "forget", "iterate",
+                          "edit", "redraft", "polish", "stop_polish"):
                 raise ValueError("action")
             studio.local(body.get("chat"))
             if op == "plan" and (body.get("task") not in ("text_to_image", "image_edit", "multi_image_edit")
@@ -609,6 +942,20 @@ class Jobs:
             if not self.direct:
                 studio.require_upload()
             return {}
+        if op in ("resize", "edit", "load_controls", "redraft"):
+            return self.edit_draft(studio, binding, body)
+        if op == "polish":
+            return self.suggest_prompt(studio, binding, body)
+        if op == "stop_polish":
+            with self.lock:
+                job = self.items.get(body.get("id"))
+                if (not job or job["chat"] != body.get("chat") or job["revision"] != body.get("revision")
+                        or job["binding"] != binding or self._prompt_mode(job) != "edit"):
+                    raise ConnectionError("job_changed")
+                self.agent.cancel_turn("job:" + job["id"])
+                return {}
+        if op == "cancel":
+            return self.cancel_generation(studio, binding, body)
         if op == "presets":
             if studio.scopes is not None and "runs.submit" not in studio.scopes:
                 raise ConnectionError("insufficient_scope")
@@ -644,9 +991,8 @@ class Jobs:
             sources = media.validate(body.get("sources", []))
             if (self.backend == "studio" and expected_studio is not None and not casting and not sample
                     and not repeat_of and body["task"] in media.TASKS):
-                named = studio.named_preset(body["task"], body["instruction"])
-                if named:
-                    body = dict(body, preset=named)
+                named = studio.named_preset(body["task"], body["instruction"], suggested=body.get("preset", ""))
+                body = dict(body, preset=named)
             if body["task"] != "workflow" and planner.CREATIVE_REFERENCE_OPT_OUT_RE.search(body["instruction"]):
                 sources = []
             upload = body["task"] == "workflow" or any(item.get("job") not in self.items for item in sources)
@@ -691,6 +1037,8 @@ class Jobs:
                            iterate=bool(not sample and options["result_mode"] == "improve" and self.agent.vision
                                         and body["task"] not in planner.AUDIO_GENERATION_TASKS),
                            **{k: body[k] for k in ("chat", "task", "preset", "instruction")})
+                if options.get("output_folder") and not sample:
+                    job["output_folder"] = options["output_folder"]
                 if workflow:
                     job.update(source_json=source_json, author=author, preset=job["preset"] or "Agent.json")
                     if expected_studio and body.get("requested_output") in ("image", "video"):
@@ -729,6 +1077,9 @@ class Jobs:
                                 or approval_route(prior, self.backend) != ("studio", "")):
                             raise ConnectionError("creation_repeat_manual")
                         job["repeat_plan"] = copy.deepcopy(prior["plan"])
+                        for key in ("size_choice", "resolution_policy", "duration", "editable", "prompt_skills"):
+                            if prior.get(key) is not None:
+                                job[key] = copy.deepcopy(prior[key])
                         if job.get("batch_total"):
                             job["repeat_plan"]["output"]["count"] = 4
                         job["repeat_preview"] = (prior["preview"] if repeat_one else
@@ -812,7 +1163,8 @@ class Jobs:
             elif op == "confirm" and state == "ready" and body.get("prompt") == job["prompt"]:
                 if cloud:
                     studio.profile(job["chat"], job["cloud"]["revision"])
-                if (job.get("repair_count") or job.get("iteration")) and body.get("revision") != job["revision"]:
+                if (job.get("repair_count") or job.get("iteration") or job.get("size_choice")
+                        or job.get("settings_edited")) and body.get("revision") != job["revision"]:
                     raise ConnectionError("job_changed")
                 key = self.approvals.issue(job, body)
                 try:
@@ -835,6 +1187,15 @@ class Jobs:
                         raise ValueError("weight")
                     tag = f"<lora:{selection['name']}:{weight}>"
                     self.change(job, "planning", selected_lora=tag, options=[], choice="")
+            elif op == "track" and state == "stopped" and self.backend == "studio":
+                if (body.get("chat") != job["chat"] or body.get("revision") != job["revision"]
+                        or not job.get("run_id") or not job.get("status_url") or job.get("percent") == 1
+                        or job.get("failure_kind") == "cancelled" or job.get("sample")):
+                    raise ConnectionError("job_changed")
+                # Reattach only to the recorded run. A prior approval never carries over to another batch.
+                self.change(job, "waiting", resumed=time.time(), retries=0, approval_id=None, approval_candidates=[],
+                            automatic=False, auto_review=False, iterate=False, cancel_requested=False)
+                self.due.pop(job["id"], None)
             elif op == "stop" and state in ("proposed", "planning", "repairing", "choosing", "ready", "waiting", "review", "paused", "confirmed"):
                 self.change(job, "stopped")
                 self.agent.cancel_turn("job:" + job["id"])
@@ -846,6 +1207,17 @@ class Jobs:
                     self.due.pop(job["id"], None)
                     return {}
                 reset = {}
+                # Older chat drafts stored an unchecked tool suggestion as an explicit preset.
+                # Only clear that suggestion before the first preview, never a manual selection.
+                suggested = job.get("requested_preset")
+                if (self.backend == "studio" and job.get("source_turn") and job.get("error") == "preset_not_found"
+                        and suggested and not job.get("plan") and not job.get("run_id") and not job.get("preview")
+                        and not job.get("iteration") and not job.get("selected_profile") and not job.get("selected_lora")
+                        and job["task"] in media.TASKS and not tuple(planner.preset_directives(job["instruction"]))
+                        and suggested.casefold() not in job["instruction"].casefold()
+                        and not any(suggested.casefold() in m["content"].casefold()
+                                    for m in job.get("history", []) if m["role"] == "user")):
+                    reset.update(preset="", requested_preset="", approval_candidates=[])
                 if not job.get("iteration") and job.get("error") in ("parameter_profile_changed", "parameter_profile_missing"):
                     reset.update(selected_profile=None, choose_profile=True)
                 if not job.get("iteration") and job.get("error") == "lora_unavailable":
@@ -865,22 +1237,24 @@ class Jobs:
                 self.due.pop(job["id"], None)
             elif op == "forget" and state in ("stopped", "done", "failed", "uncertain"):
                 self.store.delete(job)
+                self._watch_job(job, None)
                 self.discard_snapshot(job)
                 del self.items[job["id"]]
             else:
                 raise ConnectionError("job_changed")
             return {}
 
-    def infer(self, job, messages, *, review=False, workflow=False):
+    def infer(self, job, messages, *, review=False, workflow=False, polish=False):
         agent = self.agent
         state = job["state"]
-        if state not in ("review", "planning", "repairing", "assessing"):
+        if state not in (("ready",) if polish else ("review", "planning", "repairing", "assessing")):
             raise ConnectionError("interrupted")
         admission = agent.wait_turn("job:" + job["id"])
         if admission != "acquired":
             raise ConnectionError(admission)
         try:
-            with agent.gpu_task():
+            with agent.gpu_task(), agent.monitor.track("job", agent.cancel) as meter:
+                meter.admitted()
                 if self.stopped.is_set() or job["state"] != state or self.items.get(job["id"]) is not job:
                     raise ConnectionError("interrupted")
                 if not agent.remote:
@@ -907,16 +1281,22 @@ class Jobs:
                     except Exception:
                         pass
                 agent.update("generating")
-                options = dict(temperature=0.2, max_tokens=min(8192, agent.ctx // 2) if workflow else min(1400, agent.ctx // 4),
+                options = dict(temperature=0.2, max_tokens=min(8192, agent.ctx // 2) if workflow or polish else min(1400, agent.ctx // 4),
                                stream=True, reasoning_effort="auto" if agent.remote else "none")
                 if getattr(agent, "control_vector", "") in strata_vectors.PROFILES:
                     options["experimental_speed_projection"] = bool(vector)
+                if not agent.remote:
+                    options["stream_options"] = {"include_usage": True}
+                    if agent.engine == "llamacpp":
+                        options["_measure"] = True
+                meter.generating(not agent.remote)
                 events = agent.client.chat(messages, **options)
                 text, finish = "", None
                 try:
                     for event in events:
                         if agent.cancel.is_set() or self.stopped.is_set():
                             raise ConnectionError("interrupted")
+                        meter.observe(event)
                         if event.get("choices"):
                             choice = event["choices"][0]
                             text += extract_stream_text_delta(event) or ""
@@ -925,7 +1305,8 @@ class Jobs:
                     events.close()
                 if finish != "stop" or not text.strip():
                     raise ConnectionError("incomplete")
-                if not review and not workflow and _result_state(job) == "review" and self.snapshots and not agent.cancel.is_set():
+                meter.finish()
+                if not (review or workflow or polish) and _result_state(job) == "review" and self.snapshots and not agent.cancel.is_set():
                     try:
                         if agent.snapshot(job["id"]).get("n_saved"):
                             cache = "saved"
@@ -973,7 +1354,7 @@ class Jobs:
                         {"role": "user", "content": job["instruction"]},
                         {"role": "assistant", "content": plan["prompt"]}]
             return dict(plan=plan, preset=plan["preset_id"], prompt=plan["prompt"], preview=fingerprint(preview),
-                        messages=messages, snapshot="messages")
+                        messages=messages, snapshot="messages", card_fields=resolution.card_fields(preview))
         controls = {}
         if refining:
             plan = copy.deepcopy(job["prior_plan"])
@@ -990,6 +1371,28 @@ class Jobs:
                     raise ConnectionError("incompatible_preset")
                 return selection
             guidance = studio.guidance(plan, min(48000, self.agent.ctx * 2))
+        guidance = dict(guidance)
+        profile = guidance.pop("_resolution", None)
+        editable = guidance.pop("_editable", {})
+        if job.get("batch_total"):
+            editable.pop("count", None)
+        if editable and not (refining or job.get("cast") or job.get("sample")):
+            settings.apply(plan, editable, settings.named_choices(job["instruction"]))
+        if "scene_video_duration" in editable:
+            duration = plan.get("parameters", {}).get("scene_video_duration")
+            if duration is None:
+                duration = planner._normalize_creative_video_duration(None, plan["instruction"])
+            if duration is None and not plan.get("parameter_profile"):
+                duration = editable["scene_video_duration"].get("default")
+            if duration:
+                guidance["duration_seconds"] = duration
+                guidance["timing"] = "Fit the entire timeline to duration_seconds, including the last shot."
+        prompt_skills = guidance.pop("_read_skills", [])
+        size_choice = job.get("size_choice") if refining else None
+        if profile and not refining and not job.get("sample"):
+            size_choice = resolution.from_instruction(plan, profile)
+        if plan.get("output", {}).get("width"):
+            guidance["output_canvas"] = {k:plan["output"][k] for k in ("width", "height")}
         default_canvas = guidance.pop("default_canvas", None)
         if job.get("inputs"):
             guidance.update(task=job["task"], references=[item["ref"] for item in job["inputs"]],
@@ -1063,8 +1466,17 @@ class Jobs:
                 raise ConnectionError("lora_unavailable")
         if job.get("selected_lora"):
             prompt = f"{prompt} {job['selected_lora']}"
+        if guidance.get("duration_seconds"):
+            prompt = settings.retime(prompt, guidance["duration_seconds"])
         plan["prompt"] = prompt
         preview = studio.preview(plan)
+        overrides = (preview.get("route") or {}).get("parameter_overrides") or {}
+        duration = (preview.get("parameter_values") or {}).get("scene_video_duration") or overrides.get("scene_video_duration")
+        if job["task"] in planner.VIDEO_GENERATION_TASKS and duration:
+            timed = settings.retime(preview["prompt"], duration)
+            if timed != preview["prompt"]:
+                plan["prompt"] = prompt = timed
+                preview = studio.preview(plan)
         if contract and reference_issues(preview["prompt"], contract):
             raise ConnectionError("cast_reference_mismatch")
         if preview["prompt"] != prompt:
@@ -1079,12 +1491,13 @@ class Jobs:
                     parameter_changes[name] = [previous_values.get(name), values.get(name)]
             if not parameter_changes and plan["prompt"].strip() == job["prior_plan"]["prompt"].strip():
                 raise ConnectionError("iteration_repeated")
-        overrides = (preview.get("route") or {}).get("parameter_overrides") or {}
         return dict(plan=plan, preset=plan["preset_id"], prompt=preview["prompt"], preview=fingerprint(preview), snapshot=cache,
+                    prompt_skills=prompt_skills, resolution_policy=profile, size_choice=size_choice, editable=editable,
+                    card_fields=resolution.card_fields(preview),
                     cloud_binding=preview.get("cloud_binding", ""),
                     cloud_route=(preview.get("route") or {}).get("task_method", "") in
                                 ("cloud_image_generate", "scene_cloud_image_generate"),
-                    duration=overrides.get("scene_video_duration"), parameter_changes=parameter_changes,
+                    duration=duration, parameter_changes=parameter_changes,
                     cast_reference_video=bool(contract),
                     messages=[*messages, {"role": "assistant", "content": prompt}])
 
@@ -1135,6 +1548,13 @@ class Jobs:
                     return False
                 if next_state == "submitting" and not self._admit_submission(job):
                     return False
+                if state == "waiting" and job.get("cancel_requested"):
+                    if next_state == "ready":
+                        # The current batch finished first. Keep its files but never launch the next batch.
+                        return self.change(job, "stopped", assets=changes["assets"], run_seeds=changes["run_seeds"],
+                                           failure_kind="cancelled", run_state="finished", cancel_requested=False)
+                    if next_state in ("review", "assessing"):
+                        next_state = "done"
                 self.change(job, next_state, **changes)
                 return True
 
@@ -1203,6 +1623,10 @@ class Jobs:
                     return commit("paused", error="wait_timeout")
                 result = self._poll(studio, job)
                 if result["state"] == "finished":
+                    seeds = job.get("run_seeds", [])
+                    seed = result.get("resolved_seed")
+                    if type(seed) is int and seed >= 0:
+                        seeds = [*seeds, {"first_output": len(job.get("assets", [])) + 1, "seed": seed}]
                     kinds = (("image/", "video/") if job["task"] == "workflow"
                              else planner._generation_task_output_type(job["task"]) + "/")
                     assets = [{k: asset[k] for k in ("asset_id", "mime")} for asset in result.get("assets", [])
@@ -1216,7 +1640,7 @@ class Jobs:
                             plan = copy.deepcopy(job["plan"])
                             size = plan["output"]["count"] = min(4, remaining)
                             key = job.get("approval_id")
-                            return commit("ready", plan=plan, preview=job["batch_previews"][str(size)], assets=done,
+                            return commit("ready", plan=plan, preview=job["batch_previews"][str(size)], assets=done, run_seeds=seeds,
                                           approval_candidates=[key] if key else [], approval_id=None, automatic=False,
                                           attempt_id=uuid.uuid4().hex, run_id=None, status_url=None, run_state="",
                                           retries=0, percent=len(done) / job["batch_total"])
@@ -1227,16 +1651,18 @@ class Jobs:
                         return commit("paused", error="missing_output")
                     if job.get("sample") and (len(assets) != 1 or len(result["assets"]) != 1):
                         return commit("paused", error="missing_output")
-                    commit(_result_state(job), assets=assets, percent=1, retries=0)
-                elif result["state"] in ("failed", "error", "cancelled", "canceled", "stopped", "skipped"):
+                    commit(_result_state(job), assets=assets, percent=1, retries=0, run_seeds=seeds)
+                elif result["state"] in ("cancelled", "canceled", "stopped"):
+                    commit("stopped", failure_kind="cancelled", run_state=result["state"], cancel_requested=False)
+                elif result["state"] in ("failed", "error", "skipped"):
                     if job["task"] == "workflow" and result["state"] in ("failed", "error"):
                         repair = workflows.repair_state(job, "execution", workflows.failed_run_issues(result, self.direct))
                         if repair:
                             return commit(repair[0], **repair[1])
-                    commit("failed", error="generation_failed")
+                    commit("failed", error="generation_failed", failure_kind=diagnostics.failure_kind(result))
                 elif result["state"] in ("queued", "running", "pending", "preparing", "processing", "starting", "canceling", "cancelling", "skipping"):
                     sampling = result["state"] in ("running", "processing") and not job.get("sample")
-                    self.due[job["id"]] = time.monotonic() + (0.9 if sampling else 3)
+                    self.due[job["id"]] = time.monotonic() + (0.9 if sampling or job.get("cancel_requested") else 3)
                     percent = result.get("percent")
                     if type(percent) not in (int, float) or not math.isfinite(percent) or not 0 <= percent <= 1:
                         percent = None
@@ -1244,6 +1670,10 @@ class Jobs:
                         percent = (len(job.get("assets", [])) + percent * job["plan"]["output"]["count"]) / job["batch_total"]
                     if job.get("percent") != percent or job.get("run_state") != result["state"] or job.get("retries"):
                         commit("waiting", percent=percent, run_state=result["state"], retries=0)
+                    else:
+                        with self.lock:
+                            if self.items.get(job["id"]) is job and job["state"] == "waiting":
+                                self._watch_job(job, resources_log.job_phase(self, job))
                 elif self.direct and result["state"] == "unknown":
                     if time.time() - job["resumed"] > 30:
                         return commit("paused", error="submission_uncertain")

@@ -219,7 +219,9 @@ class Host:
                         try:
                             result = self.handle(conn, message, first["owner"])
                         except Exception as exc:
-                            ipc.send(conn, {"error": type(exc).__name__})
+                            from modules.standalone_chat_diagnostics import failure_cause
+                            cause = failure_cause(exc)
+                            ipc.send(conn, {"error": cause.get("kind", "RuntimeError"), "cause": cause})
                         else:
                             ipc.send(conn, {"done": True, "result": result})
                 finally:

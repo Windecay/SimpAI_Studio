@@ -298,6 +298,19 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 #creation p,#connection{color:var(--muted);margin:6px 0 0;overflow-wrap:anywhere}
 #connection:empty,#creationHint:empty{display:none}
 .job-state{font-size:13px;color:var(--muted);margin:4px 0}
+.job .job-spec{color:var(--ink);font-variant-numeric:tabular-nums}
+.job .job-state{overflow-wrap:anywhere}
+.job :is(.job-size,.job-tuning){display:flex;flex-wrap:wrap;align-items:center;gap:7px 14px;margin:8px 0}
+.job :is(.job-size,.job-tuning) label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);margin:0;white-space:nowrap}
+.job :is(.job-size,.job-tuning) :is(input,select){margin:0;font-size:13px;min-height:32px;padding:4px 6px;font-variant-numeric:tabular-nums}
+.job .job-tuning select{field-sizing:content;max-width:min(15em,50vw)}
+.job :is(.job-size,.job-tuning) input{width:5.3em}
+.job .job-tuning input[data-setting=seed]{width:13em}
+.job :is(.job-size,.job-tuning) input:invalid{border-color:var(--error)}
+.job .job-size .job-state{font-variant-numeric:tabular-nums;order:1}
+.job .job-check{color:var(--accent)}
+.job :is(.job-check,.job-size .job-state):empty{display:none}
+.job details.job-extra{border:0;padding:0;font-size:13px;margin:6px 0}
 .choices{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #creation select,#nextStep,.job select,.job input{min-width:0;color:var(--ink);background:var(--panel);font:inherit;padding:6px;border:1px solid var(--line);border-radius:8px}
 .job select,.job label{display:block;font-size:14px;margin:8px 0;max-width:100%}
@@ -307,10 +320,8 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 .job .iteration-options label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .job .iteration-options select{margin:0;max-width:100%}
 .job .iteration-options input[type=text]{width:100%;padding:7px 10px}
-.job .generation-approval{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0}
-.job .generation-approval select{margin:0}
-.job .generation-approval select[hidden]{display:none}
-.generation-approval .job-state{flex-basis:100%;margin:0}
+.job .job-actions :is(.iteration-options,.generation-approval){display:contents}
+.job-actions .iteration-options>div,.generation-approval .job-state{order:2;flex-basis:100%;margin:0}
 .generation-approval .job-state:empty{display:none}
 #generationGrants{max-height:18dvh;overflow:auto;margin:0 4px 8px;color:var(--muted);font-size:13px}
 #generationGrants>div{display:flex;align-items:center;gap:8px;justify-content:space-between}
@@ -335,15 +346,17 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 #resultOptions input:disabled{opacity:.45}
 #reviewScope{color:var(--muted)}
 #nextStep{margin:5px 0 0;width:100%}
-.job{border-left:3px solid var(--primary);padding-left:16px}
+.job{border-left:3px solid var(--primary);padding-left:16px;container-type:inline-size}
 .job strong{display:block;font-size:14px}
 .job .job-status{font-weight:600;color:var(--accent)}
 .job:is([data-state=failed],[data-state=uncertain],[data-state=paused]) .job-status{color:var(--error)}
 .job[data-state=done] .job-status{color:var(--ink)}
 .job progress{display:block;width:100%;height:8px;margin:6px 0 12px;accent-color:var(--primary)}
-.job .job-sampling{position:relative;width:fit-content;max-width:100%;margin:0;min-height:1px}
-.job .job-sampling img{display:block;width:auto;max-width:100%;max-height:min(38dvh,360px);object-fit:contain;margin:10px 0;border-radius:10px}
-.job-sampling figcaption{display:none;position:absolute;bottom:8px;left:8px;padding:3px 9px;border-radius:7px;background:#10141dcc;color:white;font-size:12px;font-weight:600;pointer-events:none}
+.job .job-sampling{max-width:100%;margin:10px 0;min-height:1px;cursor:zoom-in}
+.job .job-sampling img{display:block;width:min(100%,520px,calc(min(42dvh,420px) * var(--frame-ratio)));height:auto;margin:0;border-radius:9px}
+.job .job-sampling.enlarged{cursor:zoom-out}
+.job .job-sampling.enlarged img{width:min(100%,calc(75dvh * var(--frame-ratio)))}
+.job-sampling figcaption{display:none;margin-top:4px;color:var(--muted);font-size:12px}
 .job-sampling img+figcaption{display:block}
 .job-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:10px;margin:10px 0}
 .job-gallery figure{margin:0;min-width:0}
@@ -358,6 +371,46 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 .repair-report div+div{margin-top:4px}
 .job pre{max-height:36vh;overflow:auto;background:var(--rail);padding:12px;color:var(--ink);white-space:pre;font:13px/1.6 Consolas,monospace}
 .job button{font-size:14px;margin:5px 6px 5px 0;background:var(--rail)}
+.job .prompt-editor{padding:0;border:0}
+.job .prompt-editor summary{width:fit-content}
+.job .prompt-text{min-height:4.5em;max-height:min(42dvh,450px);resize:vertical;margin:6px 0 0;padding:9px 12px;
+  font:14px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif;color:var(--ink);background:var(--input);
+  border:1px solid var(--line);border-radius:9px;overflow-y:auto;scrollbar-gutter:stable}
+.job .prompt-text:focus{border-color:var(--primary);box-shadow:0 0 0 2px var(--tint)}
+.job .prompt-text[aria-invalid=true]{border-color:var(--error)}
+.job .prompt-actions,.job-prompt-copy{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+.job .prompt-actions{padding:0;border:0;margin:4px 0}
+.job .prompt-actions button,.job .job-prompt-copy>button{font:inherit;font-size:13px;padding:4px 7px;margin:0;background:transparent}
+.job .prompt-actions button:first-of-type,.job .job-prompt-copy>button{color:var(--accent);background:var(--tint)}
+.job .prompt-actions button:hover:enabled,.job .job-prompt-copy>button:hover:enabled{color:var(--accent);background:var(--rail)}
+.job .prompt-status{margin-inline-start:auto;font-size:12px;color:var(--muted)}
+.job .prompt-text[aria-invalid=true]+.prompt-actions .prompt-status,.job .prompt-error{color:var(--error)}
+.job .prompt-suggestion{margin:6px 0;padding:4px 0 4px 12px;border-inline-start:2px solid var(--primary)}
+.job .prompt-suggestion input{min-width:min(100%,200px);flex:1 1 210px;margin:0;font:inherit}
+.job .prompt-replacement{color:var(--ink);font-size:14px;line-height:1.65;white-space:pre-wrap;margin:6px 0;max-height:30dvh;overflow:auto}
+.job .job-prompt-copy{gap:6px}
+.job .job-prompt-copy details[open]{flex:1 0 100%;min-width:0}
+.job .job-prompt-copy details:not([open]){padding-right:2px}
+.job-actions,.job-buttons,.job-output-tools{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.job-actions{margin-top:10px}
+.job-output-tools{margin-top:6px}
+.job .job-actions label{display:flex;align-items:center;gap:6px;margin:0;font-size:13px;color:var(--muted);white-space:nowrap}
+.job .job-actions :is(button,select,input){margin:0;font-size:13px;min-height:34px;line-height:1.5}
+.job .job-actions select{field-sizing:content;max-width:100%;padding:5px 7px}
+.job .job-actions button,.job .job-output-tools button{white-space:nowrap;padding:6px 10px;margin:0;font-size:13px}
+.job .job-buttons .job-interrupt{color:var(--error);border:1px solid currentColor;font-weight:600}
+.job .job-buttons .job-interrupt::before{content:"";display:inline-block;width:9px;height:9px;margin-right:7px;border-radius:2px;background:currentColor}
+.job .job-buttons{margin-inline-start:auto}
+.job .job-buttons:only-child{margin-inline-start:0}
+.job .job-buttons button.primary{padding-inline:16px}
+.job .job-actions>select{max-width:min(100%,21em)}
+.job .job-actions .iteration-options label{flex-wrap:nowrap}
+.job .job-actions .iteration-options>div{padding-top:2px}
+@container (max-width:660px){
+  .job-actions .iteration-options label span{display:none}
+  .job-actions,.job-buttons{gap:5px}
+  .job .job-actions button,.job .job-buttons button.primary{padding-inline:8px}
+}
 .job img,.job video{display:block;max-width:100%;max-height:55vh;border-radius:8px;margin:12px 0}
 #connection a{color:var(--accent)}
 main{position:relative}

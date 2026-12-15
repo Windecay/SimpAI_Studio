@@ -6,6 +6,9 @@
     workflowFile.onclick = () => workflow.click();
     const isWorkflow = () => ["studio_workflow","workflow"].includes(medium.value);
     const jobs = new Map();
+    const pendingEdits = new Map();
+    const checkedRevisions = new Map();
+    const resultPreferences = new Map();
     const states = {
         proposed:"Approve preview to send the selected references to the generation service.",
         choosing:"Choose settings before preview",
@@ -33,11 +36,15 @@
         assessment_stopped:"Iteration stopped. The result is still available.",
         choose_output:"Select one result to assess.",
         invalid_parameter:"The preset rejected the proposed settings.",
+        prompt_lora_changed:"Keep the selected LoRA tags unchanged.",
+        invalid_resolution:"This size is outside the preset's range. Choose a supported ratio and MP value.",
+        cancel_unconfirmed:"Studio has not confirmed cancellation. Still tracking this run.",
         parameter_profile_changed:"The saved profile changed. Retry and select it again.",
         parameter_profile_missing:"No matching saved profile. Check the selected preset.",
         lora_unavailable:"No matching installed LoRA. Check the file or select another.",
         catalog_limit:"Too many results. Select a more specific preset.",
         incompatible_preset:"The selected preset does not support this task.",
+        preset_not_found:"Preset not found in Studio. Check the preset name and task type in Create.",
         no_compatible_preset:"No compatible presets.",
         choose_image_provider:"Only an image API route was found. Select it in Create to use that provider.",
         comfy_connection_failed:"Cannot reach standalone ComfyD. Check its local address.",
@@ -74,7 +81,9 @@
         const choice = node("select");
         const finalVersion = job.iteration === job.iteration_limit;
         if (!after) {
-            const label = node("label", t("After this task"));
+            const label = node("label");
+            label.append(node("span", t("After this task")));
+            choice.ariaLabel = t("After this task");
             choice.className = "result-mode";
             choice.append(new Option(t("Finish without review"),"off"),
                 new Option(t(vision && job.task !== "audio_to_music" ? "Review only" : "Summarize only"),"review"));
@@ -106,6 +115,17 @@
             t("The API model receives sampled results and, if needed, the graph and node settings."), "job-state"));
         fields.hidden = !after && choice.value !== "improve";
         choice.onchange = () => { fields.hidden = choice.value !== "improve"; };
+        if (!after) {
+            const remembered = resultPreferences.get(job.id);
+            if (remembered && [...choice.options].some(o => o.value === remembered.mode)) {
+                choice.value = remembered.mode;
+                goal.value = remembered.goal;
+                choice.onchange();
+            }
+            const remember = () => resultPreferences.set(job.id,{mode:choice.value,goal:goal.value});
+            choice.addEventListener("change",remember);
+            goal.addEventListener("input",remember);
+        }
         panel.append(fields);
         return {panel, values:() => ({auto_review:after || choice.value !== "off", iterate:after || choice.value === "improve", goal:goal.value.trim(),
             ...(pick.value ? {index:Number(pick.value)} : {})})};
@@ -227,9 +247,24 @@
     };
     window.creationTarget = id => {
         const job = jobs.get(id);
+        if (pendingEdits.has(id) || promptEditor.blocked(id)) return;
         if (job?.chat === current?.id && job.state === "ready" && job.approval_route === "studio") {
             return {id, revision:job.revision};
         }
+    };
+    window.creationSettingsTarget = () => {
+        const latest = [...jobs.values()].filter(job => job.chat === current?.id && !job.cast)
+            .sort((a,b) => b.created - a.created)[0];
+        if (latest?.backend === "studio" && ["ready","stopped"].includes(latest.state) &&
+            !pendingEdits.has(latest.id) && !promptEditor.blocked(latest.id)) {
+            return {id:latest.id, revision:latest.revision};
+        }
+    };
+    window.flushJobEdits = async chat => {
+        for (const edit of pendingEdits.values()) {
+            if (edit.chat === chat && !await edit.flush()) return false;
+        }
+        return true;
     };
     window.jobResultOverride = id => [...messages.querySelectorAll(".job[data-state=ready]")]
         .find(row => row.dataset.job === id)?.resultOptions?.();
@@ -258,6 +293,7 @@
             image.src = url = URL.createObjectURL(await response.blob());
             await image.decode();
             if (!figure.isConnected || figure.dataset.frame !== frame || jobs.get(job)?.preview_id !== frame) return;
+            image.style.setProperty("--frame-ratio", String(image.naturalWidth/image.naturalHeight));
             const pane = $("#scroll"), bottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 100;
             const old = figure.querySelector("img");
             if (old) {
@@ -279,6 +315,22 @@
         const figure = old || node("figure", "", "job-sampling");
         if (!old) {
             figure.dataset.job = job.id;
+            figure.tabIndex = 0;
+            figure.setAttribute("role","button");
+            figure.setAttribute("aria-label",t("Enlarge sampling preview"));
+            figure.setAttribute("aria-expanded","false");
+            figure.onclick = () => {
+                const enlarged = figure.classList.toggle("enlarged");
+                figure.setAttribute("aria-expanded",String(enlarged));
+                figure.setAttribute("aria-label",t(enlarged ? "Shrink sampling preview" : "Enlarge sampling preview"));
+                figure.scrollIntoView({block:"nearest"});
+            };
+            figure.onkeydown = event => {
+                if (event.key === "Enter" || event.key === " " || (event.key === "Escape" && figure.classList.contains("enlarged"))) {
+                    event.preventDefault();
+                    figure.click();
+                }
+            };
             figure.append(node("figcaption", t(job.task.includes("video") ? "Video sampling preview" : "Sampling preview")));
             sampling.observe(figure);
         }
@@ -351,7 +403,7 @@
         attachmentsChanged();
         input.focus();
     };
-    function outputs(job, row) {
+    function outputs(job, row, controls) {
         const gallery = node("div", "", "job-gallery");
         const old = [...messages.querySelectorAll(".job")].find(card => card.dataset.job === job.id);
         for (const [index, asset] of job.assets.entries()) {
@@ -365,12 +417,15 @@
                 figure.append(view);
                 if (asset.mime.startsWith("image/")) previews.observe(view);
             }
+            const tools = job.assets.length === 1 ? controls : node("figcaption", "", "job-output-tools");
             const label = {image:"Use image",video:"Use video",audio:"Use audio"}[asset.mime.split("/")[0]];
             if (job.state === "done" && label) {
                 const reuse = node("button", `${t(label)} ${index + 1}`);
                 reuse.onclick = () => window.useJobReference(job, index);
-                figure.append(reuse);
+                tools.append(reuse);
             }
+            projectOutputs.mount(job, index, tools);
+            if (tools !== controls) figure.append(tools);
             gallery.append(figure);
         }
         row.append(gallery);
@@ -721,6 +776,226 @@
         }
         finally { if (serial === generation) plan.disabled = false; }
     };
+    // Coalesce keystrokes, serialize previews for a single card and never submit an unchecked edit.
+    function cardEditor(row, job, result) {
+        const id = job.id;
+        function update(key, value) {
+            let edit = pendingEdits.get(id);
+            if (!edit) {
+                edit = {chat:job.chat, revision:checkedRevisions.get(id) ?? job.revision, changes:{}, invalid:new Set()};
+                pendingEdits.set(id, edit);
+                edit.flush = async () => {
+                    clearTimeout(edit.timer);
+                    if (edit.flight) return edit.flight;
+                    if (edit.invalid.size) return false;
+                    edit.flight = (async () => {
+                        try {
+                            while (pendingEdits.get(id) === edit && !edit.invalid.size) {
+                                const {changes, size_choice, new_prompt} = edit;
+                                if (!size_choice && new_prompt == null && !Object.keys(changes).length) break;
+                                edit.changes = {};
+                                delete edit.size_choice;
+                                delete edit.new_prompt;
+                                const response = await call({action:"edit", backend:job.backend, id, chat:job.chat,
+                                    revision:edit.revision, changes, ...(size_choice ? {size_choice} : {}),
+                                    ...(new_prompt != null ? {new_prompt} : {})});
+                                edit.revision = response.revision;
+                                checkedRevisions.set(id, response.revision);
+                                if (new_prompt != null) promptEditor.checked(id, new_prompt, edit.revision);
+                            }
+                            if (edit.invalid.size || pendingEdits.get(id) !== edit) return false;
+                            clearTimeout(edit.timer);
+                            pendingEdits.delete(id);
+                            await refresh();
+                            return jobs.get(id)?.revision === edit.revision;
+                        } catch (e) {
+                            if (pendingEdits.get(id) !== edit) return false;
+                            pendingEdits.delete(id);
+                            const inline = promptEditor.rejected(id, t(reasons[e.message] || "The prompt could not be checked. Retry or undo the edit."));
+                            // Restore the checked parameters, retaining any unaccepted text for correction.
+                            if (current?.id === job.chat) {
+                                if (!inline) error(e);
+                                if (row.isConnected) replaceCard(row, jobCard({job:id}));
+                            }
+                            await refresh().catch(error);
+                            return false;
+                        } finally { edit.flight = null; }
+                    })();
+                    return edit.flight;
+                };
+            }
+            clearTimeout(edit.timer);
+            if (value == null) edit.invalid.add(key);
+            else {
+                edit.invalid.delete(key);
+                if (key === "new_prompt") edit.new_prompt = value;
+                else if (key === "size_choice") edit.size_choice = value;
+                else edit.changes[key] = value;
+            }
+            const confirm = row.querySelector("button.primary");
+            if (confirm) confirm.disabled = true;
+            result.textContent = key === "new_prompt" ? "" :
+                t(edit.invalid.size ? "Check the highlighted value." : "Checking settings…");
+            if (!edit.invalid.size) edit.timer = setTimeout(edit.flush, key === "new_prompt" ? 650 : 350);
+        }
+        return update;
+    }
+    function replaceCard(old, next) {
+        if (old.dataset.state === "ready" && next.dataset.state === "ready") {
+            for (const selector of [".result-mode", ".iteration-options input", ".generation-approval select:first-child",
+                                    ".generation-approval select:nth-child(2)"]) {
+                const from = old.querySelector(selector), to = next.querySelector(selector);
+                if (from && to && (to.tagName !== "SELECT" || [...to.options].some(o => o.value === from.value))) {
+                    to.value = from.value;
+                    to.onchange?.();
+                }
+            }
+            for (const details of old.querySelectorAll("details[data-editor]")) {
+                const target = next.querySelector(`details[data-editor="${details.dataset.editor}"]`);
+                if (target) target.open = details.open;
+            }
+        }
+        const focused = old.contains(document.activeElement) && document.activeElement.dataset.setting;
+        const cursor = focused === "prompt" && document.activeElement;
+        old.replaceWith(next);
+        if (focused) {
+            const control = next.querySelector(`[data-setting="${focused}"]`);
+            control?.focus({preventScroll:true});
+            if (control && cursor) {
+                control.setSelectionRange(cursor.selectionStart,cursor.selectionEnd,cursor.selectionDirection);
+                control.scrollTop = cursor.scrollTop;
+            }
+        }
+    }
+    function generationSettings(row, job) {
+        const {theme, parameter_profile, duration, parameters = {}, models = [],
+            resolution = {}, size_choice} = job.settings || {};
+        const output = {...job.settings?.profile_output,...job.settings?.output};
+        const policy = job.resolution_policy;
+        const unit = t(policy?.video || job.settings?.video ? "MP/frame" : "MP");
+        const pixels = (w,h) => `${w} × ${h} · ${+(w*h/1e6).toFixed(3)} ${unit}`;
+        const {width, height} = resolution.width ? resolution : output;
+        const taskLabel = job.task !== "workflow" && [...medium.options].find(item => item.value === job.task)?.textContent;
+        const summary = [taskLabel,theme,parameter_profile,output.count && `× ${job.batch_total || output.count}`,
+            size_choice?.ratio || output.aspect_ratio, width && height && pixels(width,height),
+            (duration || parameters.scene_video_duration) && `${duration || parameters.scene_video_duration} s`,
+            parameters.scene_video_fps && `${parameters.scene_video_fps} fps`].filter(Boolean);
+        if (summary.length) row.append(node("div", summary.join(" · "), "job-state job-spec"));
+        const seed = job.run_seeds?.length ? job.run_seeds.map(v => `#${v.first_output}: ${v.seed}`).join(", ") : output.seed ?? parameters.seed;
+        const fields = job.editable || {};
+        const entries = [["Steps",parameters.overwrite_step ?? parameters.steps,"overwrite_step"],
+            ["CFG",parameters.guidance_scale ?? parameters.cfg,"guidance_scale"],["Sampler",parameters.sampler_name,"sampler_name"],
+            ["Scheduler",parameters.scheduler_name,"scheduler_name"],["Denoise",parameters.denoise,"denoise"],
+            ["Sharpness",parameters.sharpness,"sharpness"],["Seed",seed,"seed"]];
+        const settings = entries.filter(([,v,k]) => !fields[k] && v != null && v !== "").map(([name,v]) => `${t(name)} ${v}`);
+        if (settings.length) row.append(node("div", settings.join(" · "), "job-state job-parameters"));
+        if (models.length) row.append(node("div", `${t("Models")}: ${models.join(" · ")}`, "job-state job-models"));
+        if (job.prompt_skills?.length) row.append(node("div",
+            `${t("Prompt skills read")}: ${job.prompt_skills.map(s => s.replace(/^builtin:/,"")).join(" · ")}`, "job-state job-skills"));
+        if (job.nodes?.length) {
+            const details = node("details");
+            details.append(node("summary", t("Workflow settings")));
+            for (const item of job.nodes) details.append(node("div", `#${item.id} ${item.type} · ` +
+                Object.entries(item.fields).map(([k,v]) => `${k}: ${v}`).join(" · "), "job-state"));
+            row.append(details);
+        }
+        if (!policy && !job.editable && job.prompt_mode !== "edit") return;
+        const result = node("span", "", "job-state job-check");
+        result.setAttribute("aria-live","polite");
+        const update = cardEditor(row, job, result);
+        row.updateSetting = update;
+        const box = node("div", "", "job-size"), sampling = node("div", "", "job-tuning");
+        const more = node("div", "", "job-tuning");
+        function control(parent, name, value, key) {
+            const field = fields[key];
+            if (!field) return;
+            const label = node("label",t(name)), el = node(field.choices ? "select" : "input");
+            el.dataset.setting = key;
+            el.setAttribute("aria-label",t(name));
+            if (field.choices) {
+                for (const option of field.choices) el.append(new Option(option,option));
+                el.onchange = () => update(key, el.value);
+            } else {
+                el.type = "number";
+                el.required = true;
+                el.step = field.step;
+                if (field.minimum != null) el.min = field.minimum;
+                if (field.maximum != null) el.max = field.maximum;
+                el.oninput = () => update(key, el.validity.valid ? el.valueAsNumber : null);
+                el.onkeydown = event => {
+                    if (event.key === "Escape" && pendingEdits.has(job.id)) {
+                        event.preventDefault();
+                        el.value = String(value ?? field.default ?? "");
+                        el.oninput();
+                    }
+                };
+                el.onblur = () => {
+                    if (!el.validity.valid && el.isConnected) {
+                        el.value = String(value ?? field.default ?? "");
+                        el.oninput();
+                    }
+                };
+                if (key === "seed") el.title = t("Use -1 for a random seed");
+            }
+            el.value = String(value ?? field.default ?? "");
+            label.append(el);
+            parent.append(label);
+        }
+        if (policy) sizeControls();
+        control(box,"Duration (s)",duration ?? parameters.scene_video_duration,"scene_video_duration");
+        control(box,"FPS",parameters.scene_video_fps,"scene_video_fps");
+        control(box,"Image count",output.count,"count");
+        for (const entry of entries) control(["seed","sharpness","denoise"].includes(entry[2]) ? more : sampling, ...entry);
+        if (box.childElementCount) row.append(box);
+        if (sampling.childElementCount) row.append(sampling);
+        if (more.childElementCount) {
+            const details = node("details", "", "job-extra");
+            details.dataset.editor = "more";
+            details.append(node("summary",t("More settings")),more);
+            row.append(details);
+        }
+        row.append(result);
+        function sizeControls() {
+            const ratio = node("select"), mp = node("select");
+            ratio.dataset.setting = "ratio";
+            mp.dataset.setting = "mp";
+            const [w,h] = width && height ? [width,height] : policy.base;
+            const distance = r => {
+                const [a,b] = r.split(":");
+                return Math.abs(Math.log((a/b)/(w/h)));
+            };
+            const initialRatio = size_choice?.ratio || (policy.ratios.includes(output.aspect_ratio) ? output.aspect_ratio :
+                policy.ratios.reduce((best,r) => distance(r) < distance(best) ? r : best));
+            const initialMP = size_choice?.mp || Math.min(w*h/1e6,policy.maximum);
+            const follow = !width && !size_choice && !output.aspect_ratio;
+            const options = [...new Set([...policy.choices, initialMP])].sort((a,b) => a-b);
+            if (follow) ratio.append(new Option(t("Preset or source"),""));
+            for (const r of policy.ratios) ratio.append(new Option(r,r));
+            for (const n of options) mp.append(new Option(`${+n.toFixed(3)} ${unit}`,String(n)));
+            ratio.value = follow ? "" : initialRatio;
+            mp.value = String(initialMP);
+            for (const [name, select] of [["Aspect ratio",ratio],["Pixel budget",mp]]) {
+                const label = node("label",t(name));
+                label.append(select);
+                box.append(label);
+            }
+            const fallback = follow ? (policy.preset_area && !job.references?.length ? `${t("Preset base")}: ${pixels(w,h)}` :
+                t("Follow preset or source")) : "";
+            const hint = node("span",fallback,"job-state");
+            box.append(hint);
+            ratio.onchange = mp.onchange = event => {
+                if (!ratio.value && event.target === mp) ratio.value = initialRatio;
+                if (!ratio.value) mp.value = String(initialMP);
+                const [a,b] = (ratio.value || initialRatio).split(":").map(Number);
+                const scale = Math.sqrt(Number(mp.value)*1e6/(a*b));
+                const align = (v,round = Math.round) => Math.max(32,policy.step,round(v*scale/policy.step)*policy.step);
+                let x = align(a), y = align(b);
+                if (policy.limit && x*y > policy.limit) [x,y] = [align(a,Math.floor),align(b,Math.floor)];
+                hint.textContent = ratio.value ? pixels(x,y) : fallback;
+                update("size_choice",ratio.value ? {ratio:ratio.value,mp:Number(mp.value)} : {reset:true});
+            };
+        }
+    }
     window.jobCard = item => {
         const job = jobs.get(item.job);
         const row = node("div", "", "turn assistant job");
@@ -747,12 +1022,7 @@
         if (job.references?.length) row.append(node("div", job.references.map((ref, i) =>
             `#${i+1} ${t(({video:"Video",audio:"Audio"})[ref.type] || "Image")}${ref.job ? ` · ${t("Result")} ${ref.index+1} · ${jobs.get(ref.job)?.instruction?.slice(0,32) || ref.job.slice(0,6)}` : ""}`
         ).join(" / "), "job-state"));
-        if (job.settings) {
-            const {theme, parameter_profile, duration, output = {}} = job.settings;
-            const items = [theme, parameter_profile, output.count && `× ${job.batch_total || output.count}`, output.aspect_ratio, duration && `${duration} s`,
-                output.width && `${output.width} × ${output.height}`].filter(Boolean);
-            if (items.length) row.append(node("div", items.join(" · "), "job-state"));
-        }
+        generationSettings(row,job);
         const workflowStates = {proposed:"Approve drafting with the selected model and saving the workflow for preview.",
             planning:"Checking workflow", repairing:"Repairing the workflow and checking it again",
             ready:job.repair_count ? "Revised draft passed preview. Confirm to run it." : "Review the workflow before generating",
@@ -765,7 +1035,10 @@
             submitting:"Generating with the image provider", stopped:"Stopped",
             uncertain:"Submission uncertain. Check provider history before retrying.",
             failed:reasons[job.error] || "Generation failed"};
-        const label = job.state === "stopped" && job.assets?.length && job.percent === 1 ? t("Review stopped. Results are available.") :
+        const label = job.draft_stopped ? t("Draft cancelled. Nothing was submitted.") :
+            job.cancelled ? t(job.run_state === "finished" ? "Batch stopped. Completed images kept." : "Generation cancelled by Studio.") :
+            job.cancel_requested ? t("Stopping generation · Waiting for Studio") :
+            job.state === "stopped" && job.assets?.length && job.percent === 1 ? t("Review stopped. Results are available.") :
             job.position ? `${t("Queued")} · ${job.position}` : queued ? t("Queued") :
             job.state === "waiting" && job.run_state === "submitted" ? t("Submitted · Awaiting progress") :
             t((cloud && cloudStates[job.state]) || (direct && workflowStates[job.state]) || states[job.state]) + percent;
@@ -790,11 +1063,34 @@
         if (job.error && !job.can_repair && !["uncertain","failed"].includes(job.state)) {
             row.append(node("div", errors[job.error] || t(reasons[job.error] || "Check the service and permissions."), "job-state"));
         }
-        if (job.prompt) {
+        if (job.prompt_mode === "edit") {
+            row.append(promptEditor.mount(job, row, call, () => pendingEdits.has(job.id)));
+        } else if (job.prompt) {
             const details = node("details");
             details.open = job.state === "ready";
+            details.dataset.editor = "prompt";
             details.append(node("summary", t(direct ? "Workflow summary" : "Generation prompt")), node("div", job.prompt));
-            row.append(details);
+            if (job.prompt_mode === "copy") {
+                const line = node("div", "", "job-prompt-copy");
+                const copy = node("button", t("Edit as new draft"));
+                copy.onclick = async () => {
+                    copy.disabled = true;
+                    try {
+                        const after_turn = current.turns.findLast(item => item.turnId)?.turnId || "";
+                        const {id} = await call({action:"redraft",backend:job.backend,chat:job.chat,id:job.id,
+                            revision:job.revision,after_turn});
+                        await refresh();
+                        if (current?.id === job.chat) {
+                            const editor = messages.querySelector(`.job[data-job="${id}"] .prompt-text`);
+                            editor?.focus({preventScroll:true});
+                            editor?.scrollIntoView({block:"center"});
+                        }
+                    } catch (e) { error(e); }
+                    finally { copy.disabled = false; }
+                };
+                line.append(details,copy);
+                row.append(line);
+            } else row.append(details);
         }
         if (job.has_graph) {
             if (job.draft_file !== undefined) {
@@ -836,6 +1132,8 @@
             };
             row.append(details);
         }
+        const controls = node("div", "", "job-actions");
+        const buttons = node("div", "", "job-buttons");
         function action(label, name, values = () => ({})) {
             const button = node("button", t(label), name === "confirm" ? "primary" : "");
             button.onclick = async () => {
@@ -846,7 +1144,7 @@
                     await refresh();
                 } catch (e) { error(e); button.disabled = false; }
             };
-            row.append(button);
+            buttons.append(button);
             return button;
         }
         if (job.state === "choosing") {
@@ -856,14 +1154,14 @@
             choose.append(new Option(label,""));
             job.options.forEach((item,index) => choose.append(new Option(
                 lora ? item.name : `${item.preset} · ${item.name}`, String(index))));
-            row.append(choose);
+            controls.append(choose);
             const weight = node("input");
             if (lora) {
                 weight.type = "number"; weight.step = "any"; weight.value = "1";
                 weight.ariaLabel = t("Weight");
                 const field = node("label", t("Weight") + " ");
                 field.append(weight);
-                row.append(field);
+                controls.append(field);
             }
             const select = action("Use and preview", "select", () => lora ?
                 {index:Number(choose.value),weight:weight.valueAsNumber} : {index:Number(choose.value)});
@@ -872,20 +1170,40 @@
             choose.onchange = weight.oninput = validate;
             validate();
         }
+        if (job.can_track) action("Resume tracking", "track");
+        if (job.can_load_controls) action("Edit settings", "load_controls");
         if (job.state === "proposed") action(direct ? "Draft and preview" : "Use references and preview", "preview").classList.add("primary");
         if (job.state === "ready") {
             const options = iterationOptions(job, false);
             row.resultOptions = options.values;
-            row.append(options.panel);
-            const permission = job.approval_route ? approvals(job, row) : () => ({});
-            action("Confirm generation", "confirm", () => ({...options.values(), ...permission()}));
+            controls.append(options.panel);
+            const permission = job.approval_route ? approvals(job, controls) : () => ({});
+            action("Confirm generation", "confirm", () => ({...options.values(), ...permission()})).disabled =
+                pendingEdits.has(job.id) || promptEditor.blocked(job.id);
         }
         if (job.can_repair && ["paused","failed"].includes(job.state)) {
             action("Repair with Agent", "repair", () => ({chat:job.chat})).classList.add("primary");
         }
         if (job.state === "paused" && job.can_retry !== false) action(job.can_repair ? "Recheck original" : "Retry", "retry");
-        if (["proposed","ready","choosing","planning","repairing","confirmed","waiting","review","paused"].includes(job.state)) {
-            action(job.state === "waiting" ? "Stop follow-up only" : job.state === "review" ? "Stop review" : "Stop", "stop");
+        if (job.run_token && !job.cancel_requested) {
+            if (job.cancel_scope_required) {
+                const pair = node("button", t("Authorize cancellation"));
+                pair.onclick = () => {
+                    medium.value = direct ? "studio_workflow" : job.task;
+                    studio.hidden = false;
+                    pairPrompt(++generation,"insufficient_scope");
+                    guide.textContent = t("Allow the Agent to cancel your Studio tasks, then click Stop generation.");
+                };
+                buttons.append(pair);
+            } else {
+                const cancel = action(queued ? "Cancel queued task" : "Stop generation", "cancel",
+                    () => ({run_token:job.run_token}));
+                cancel.classList.add("job-interrupt");
+            }
+        }
+        if (!job.cancel_requested && ["proposed","ready","choosing","planning","repairing","confirmed","waiting","review","paused"].includes(job.state)) {
+            action(job.state === "waiting" ? "Stop follow-up only" : job.state === "review" ? "Stop review" :
+                job.state === "ready" && !job.assets?.length ? "Cancel draft" : "Stop", "stop");
         }
         if (job.answer) row.append(node("div", job.answer));
         if (job.verdict) {
@@ -901,8 +1219,8 @@
         if (job.assets?.length) {
             const inspect = node("button", t("View in side panel"));
             inspect.onclick = () => explorer.result(job.id);
-            row.append(inspect);
-            outputs(job, row);
+            controls.append(inspect);
+            outputs(job, row, controls);
         }
         if (job.state === "done" && job.parent_id) comparison(job, row);
         if (job.state === "done" && job.can_iterate && job.assets?.length) {
@@ -913,6 +1231,8 @@
             row.append(details);
         }
         if (["stopped","done","failed","uncertain"].includes(job.state)) action("Delete record", "forget");
+        if (buttons.childElementCount) controls.append(buttons);
+        if (controls.childElementCount) row.append(controls);
         return row;
     };
     let polling = null, requested = false;
@@ -963,7 +1283,16 @@
         const pane = $("#scroll"), bottom = pane.scrollHeight-pane.scrollTop-pane.clientHeight < 100;
         for (const job of data.jobs.slice().reverse()) {
             const prior = jobs.get(job.id);
-            if (job.preview_id && prior?.preview_id && job.revision === prior.revision) {
+            if (pendingEdits.has(job.id) && job.state === "ready") continue;
+            if (job.state === "ready" && job.revision < checkedRevisions.get(job.id)) continue;
+            checkedRevisions.delete(job.id);
+            if (job.state !== "ready") {
+                pendingEdits.delete(job.id);
+                resultPreferences.delete(job.id);
+                promptEditor.clear(job.id);
+            }
+            if (job.preview_id && prior?.preview_id && job.revision === prior.revision &&
+                job.cancel_scope_required === prior.cancel_scope_required) {
                 jobs.set(job.id, job);
                 if (job.chat === current?.id) {
                     const figure = [...messages.querySelectorAll(".job-sampling")].find(el => el.dataset.job === job.id);
@@ -1002,7 +1331,7 @@
                 if (chat === current) {
                     const old = messages.children[chat.turns.indexOf(item)];
                     if (old?.dataset.job !== job.id) continue;
-                    old.replaceWith(render(item));
+                    replaceCard(old,render(item));
                 }
             }
             changed = true;
@@ -1010,6 +1339,10 @@
         for (const id of jobs.keys()) {
             if (data.jobs.some(x => x.id === id)) continue;
             jobs.delete(id);
+            pendingEdits.delete(id);
+            checkedRevisions.delete(id);
+            resultPreferences.delete(id);
+            promptEditor.clear(id);
             for (const chat of chats) {
                 chat.turns = chat.turns.filter((x, index) => {
                     if (x.job !== id && x.jobInput !== id) return true;
@@ -1020,6 +1353,7 @@
             for (const el of messages.querySelectorAll("[data-removed]")) el.remove();
             changed = true;
         }
+        projectOutputs.observe(jobs);
         if (changed) {
             if (addedCards) window.orderJobCards(current, true);
             explorer.jobs(jobs);

@@ -1074,7 +1074,17 @@ class AgentService:
     def model_status(self, request, context):
         entry, spec, node = self._model_request_node(request, context)
         result = _backend_ok(self.backend.model_status(node, context), "model_status_failed")
-        return self._public_model_status(result, context, entry["name"], spec["theme"], node)
+        status = self._public_model_status(result, context, entry["name"], spec["theme"], node)
+        if request.parameter_profile:
+            status["prompt_guidance"] = self._profile_guidance(entry, spec, request, context, node)
+        return status
+
+    @staticmethod
+    def _profile_guidance(entry, spec, request, context, node):
+        from modules.agent_prompting import guidance
+        models = node["models_config"]
+        return guidance(entry, spec, request.lang or context.state.get("__lang") or "en", context,
+                        applied_models={**models["defaults"], **models["overrides"]})
 
     def download_models(self, request, context):
         from modules.access_mode import user_can_download_models
@@ -1255,6 +1265,17 @@ class AgentService:
         if size:
             overrides.update({"width": size[0], "height": size[1], "aspect_ratio": f"{size[0]}*{size[1]}",
                               "random_aspect_ratio": False, "use_input_aspect": False})
+            if request.output.width is not None:
+                # Explicit pixels are the requested final size, not a base for a profile's second scaling pass.
+                overrides["multiplier"] = 1.0
+                overrides["manual"] = True
+                control = resolution.get("profile") or {}
+                if not isinstance(control, dict):
+                    control = {}
+                if isinstance(control.get(spec["theme"]), dict):
+                    control = control[spec["theme"]]
+                if control.get("quantize") in (1, 8, 16, 32, 64):
+                    overrides["quantize"] = control["quantize"]
         elif scene_aspect is not None:
             overrides.update({
                 "width": None, "height": None, "aspect_ratio": scene_aspect, "random_aspect_ratio": False,
@@ -1368,6 +1389,7 @@ class AgentService:
                                         else "This function uses a fixed preset prompt; Agents cannot replace it.", 422)
                 node["params"]["prompt"] = fixed
             if profile:
+                spec["prompt_guidance"] = self._profile_guidance(entry, spec, request, context, node)
                 generation = {**node["generation_config"]["defaults"], **node["generation_config"]["overrides"]}
                 count = generation.get("image_number", node["params"].get("image_number", 1))
                 if type(count) not in {int, float} or not 1 <= count <= 4 or int(count) != count:
@@ -1455,6 +1477,15 @@ class AgentService:
         if plan["preset"] == "GeneralAPIImage" or spec["task_method"] in ("cloud_image_generate", "scene_cloud_image_generate"):
             from modules.cloud_image import generation_binding
             provider["cloud_binding"] = generation_binding(context.user_id)
+        canvas = {**node["resolution_config"]["defaults"], **node["resolution_config"]["overrides"]}
+        if not canvas.get("use_input_aspect") and not canvas.get("random_aspect_ratio") and all(
+                type(canvas.get(key)) is int and canvas[key] > 0 for key in ("width", "height")):
+            provider["resolution"] = {key: canvas[key] for key in ("width", "height", "quantize", "multiplier") if key in canvas}
+        if request.parameter_profile:
+            values = {**node["generation_config"]["defaults"], **node["generation_config"]["overrides"]}
+            provider["profile_output"] = {"count": values.get("image_number", node["params"].get("image_number", 1))}
+            if node["params"].get("seed_random") is False and type(node["params"].get("image_seed")) is int:
+                provider["profile_output"]["seed"] = node["params"]["image_seed"]
         return {**provider, "plan": plan, "preset_id": plan["preset"], "instruction": node["params"]["prompt"],
                 "source_instruction": request.instruction, "prompt": node["params"]["prompt"], "prompt_guidance": spec["prompt_guidance"],
                 "parameter_values": {item["id"]: request.parameters.get(item["id"],

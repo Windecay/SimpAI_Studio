@@ -8,7 +8,10 @@ const imageAPI = (() => {
     $("#imageClose").ariaLabel = t("Close");
     size.ariaLabel = t("Image size");
     for (const value of ["1024x1024","1024x1536","1536x1024","2048x1024","1024x2048","2048x2048"]) {
-        size.append(new Option(value.replace("x"," × "), value));
+        const [w,h] = value.split("x").map(Number);
+        const gcd = (a,b) => b ? gcd(b,a%b) : a;
+        const d = gcd(w,h);
+        size.append(new Option(`${w/d}:${h/d} · ${+(w*h/1e6).toFixed(2)} MP · ${w} × ${h}`, value));
     }
     let serial = 0, profile = {}, owner = null;
     const call = async data => (await request("/image-api", data)).json();

@@ -69,6 +69,7 @@ const controls = (() => {
         grants.delete(current);
         current.permission = value;
         if (value === "read") projects.disarm(current);
+        window.syncProjectOutputs?.();
         archive.save(current);
         projects.sync();
         sync();

@@ -606,6 +606,7 @@
                 owner: String(session.scope.owner || ''),
                 conversation: String(session.scope.conversation || ''),
                 id: session.id,
+                outputId: session.outputId || session.id,
                 name: sessionName(session),
                 root: session.root,
                 readOnly: session.readOnly === true,
@@ -697,6 +698,7 @@
                 }
                 const session = {
                     id: String(record.id || ''),
+                    outputId: String(record.outputId || record.id || ''),
                     scope: { ...scope },
                     root,
                     readOnly: record.readOnly === true,
@@ -1266,7 +1268,8 @@
             }
             if (!valid() || sessionFor(scope) !== previous) return false;
             const selected = sameFolder
-                ? { ...previous, id: crypto.randomUUID(), scope, root, name: root.name, permission }
+                ? { ...previous, id: crypto.randomUUID(), outputId: previous.outputId || previous.id,
+                    scope, root, name: root.name, permission }
                 : { id: crypto.randomUUID(), scope, root, name: root.name, permission, readOnly,
                     lastWrite: null, receipts: new Map() };
             if (onFolderSelected && !await onFolderSelected(scope, root, project, sameFolder, valid)) return false;
@@ -1367,7 +1370,7 @@
                     const permission = await session.root.requestPermission({mode});
                     if (permission !== 'granted') fail('permission_denied');
                     if (!dialog.open || !sameScope(scope, current()) || sessionFor(scope) !== session || activeWrites) return;
-                    const updated = {...session, readOnly, permission, id:crypto.randomUUID()};
+                    const updated = {...session, readOnly, permission, id:crypto.randomUUID(), outputId:null};
                     sessions.set(key(scope), updated);
                     try { await persistSession(updated, !!onFolderSelected); }
                     catch {
@@ -1742,6 +1745,8 @@
                 return permission === 'granted';
             },
             browseFolder: () => attachment() ? browse('') : open(),
+            browseOutput: path => attachment() && browse(path, true),
+            outputFolder: scope => attachment(scope) && (sessionFor(scope).outputId || sessionFor(scope).id),
             selectedRoot: scope => attachment(scope) ? sessionFor(scope).root : null,
             projectDirectory(scope, folder, directory) {
                 if (!folder || attachment(scope) !== folder) return Promise.resolve('');
