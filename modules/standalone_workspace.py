@@ -24,7 +24,8 @@ _PRIVATE = re.compile(r"(?:^|[._-])(?:secrets?|credentials?|tokens?|api[_-]?keys
 _SKIP = {"node_modules", "__pycache__", "venv", "dist", "build"}
 _MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
           ".gif": "image/gif", ".mp4": "video/mp4", ".webm": "video/webm", ".wav": "audio/wav",
-          ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg"}
+          ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
+          ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".weba": "audio/webm"}
 
 
 class ProjectError(ValueError):
@@ -242,7 +243,7 @@ class Project:
         parts = _parts(relative, file=not mime)
         path = self._directory(parts[:-1]) / parts[-1]
         if mime:
-            return _read_bytes(path, 64 * 1024 * 1024), mime
+            return _read_bytes(path, (64 if mime.startswith("image/") else 80) * 1024 * 1024), mime
         return _read(path), "text/plain; charset=utf-8"
 
     def _write(self, args, check):

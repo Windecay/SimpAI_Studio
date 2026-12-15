@@ -72,7 +72,11 @@ def _asset_root(project_id, state_params):
 
 
 def _extension_for_mime(mime):
-    ext = mimetypes.guess_extension(str(mime or "").split(";")[0].strip())
+    mime = str(mime or "").split(";")[0].strip()
+    # Windows machine-specific MIME registrations may omit FLAC or prefer a nonstandard extension.
+    ext = {"audio/flac": ".flac", "audio/webm": ".weba", "video/x-matroska": ".mkv",
+           "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/ogg": ".ogg",
+           "audio/mp4": ".m4a"}.get(mime) or mimetypes.guess_extension(mime)
     if ext == ".jpe":
         ext = ".jpg"
     return ext or ".bin"

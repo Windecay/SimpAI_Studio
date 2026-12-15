@@ -134,7 +134,8 @@ class Handler(BaseHTTPRequestHandler):
         agent = self.server.agent
         if self.path == "/v1/models":
             self.reply({"object": "list", "data": [{"id": agent.model, "object": "model",
-                        "context_window": agent.ctx, "vision": agent.vision, "owned_by": "simpai"}]})
+                        "context_window": agent.ctx, "max_output_tokens": agent.ctx - 1,
+                        "vision": agent.vision, "owned_by": "simpai"}]})
         elif self.path == "/status":
             background = getattr(self.server, "background", None)
             self.reply({"agent_version": "1.0.0", "model": agent.model, "state": agent.state, "vision": agent.vision, "context": agent.ctx,
@@ -152,7 +153,20 @@ class Handler(BaseHTTPRequestHandler):
                         "approvals": [grant for owner in (self.server.jobs, self.server.comfy, self.server.cloud)
                                       for grant in owner.approval_status()],
                         "studio": bool(self.server.jobs.studio), "comfy": bool(self.server.comfy.studio), "cloud": True})
+        elif self.path.startswith("/sampling-preview/"):
+            parts = self.path.split("/")
+            if len(parts) != 4:
+                return self.error("preview_unavailable", 404)
+            for owner in (self.server.jobs, self.server.comfy):
+                data = owner.sampling_preview(parts[2], parts[3])
+                if data:
+                    with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        self.headers_for(200, "image/webp")
+                        self.wfile.write(data)
+                    return
+            self.error("preview_unavailable", 404)
         elif self.path.startswith("/result/"):
+            from modules.standalone_references import EXTENSIONS
             try:
                 _, _, job_id, index = self.path.split("/")
                 jobs = next(owner for owner in (self.server.jobs, self.server.comfy, self.server.cloud)
@@ -171,8 +185,7 @@ class Handler(BaseHTTPRequestHandler):
                 if asset["mime"] in ("image/png", "image/jpeg", "image/webp"):
                     from modules.standalone_jobs import samples, webp_bytes
                     data, mime = webp_bytes(next(samples(studio, asset)), 2048), "image/webp"
-                elif asset["mime"] in ("video/mp4", "video/webm") or (
-                        job.get("sample") and asset["mime"] in ("audio/wav", "audio/x-wav", "audio/mpeg", "audio/flac")):
+                elif asset["mime"] in EXTENSIONS:
                     data, mime = studio.asset(asset["asset_id"])
                     if mime != asset["mime"] and {mime, asset["mime"]} != {"audio/wav", "audio/x-wav"}:
                         raise ValueError()
@@ -203,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
-        from modules.standalone_agent import checked_messages
+        from modules.standalone_agent import checked_messages, completion_request, CompletionParameterError
         from modules.standalone_workspace import ProjectError
         from modules.standalone_conversations import RevisionConflict, chat_effort, system_prompt
         from modules.standalone_stories import PRIVATE_PREFIX
@@ -212,6 +225,28 @@ class Handler(BaseHTTPRequestHandler):
         from modules.agent_mcp_client import ConnectionError
         agent = self.server.agent
         api = self.path == "/v1/chat/completions"
+        if self.path == "/references":
+            from modules.standalone_references import EXTENSIONS, MAX_ASSET_BYTES
+            from urllib.parse import unquote
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= MAX_ASSET_BYTES:
+                    return self.error("invalid_size", 413)
+                mime = self.headers.get_content_type()
+                if mime not in EXTENSIONS:
+                    return self.error("invalid_media", 415)
+                chat = unquote(self.headers.get("X-Chat-Id", ""))
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    return self.error("invalid_size", 400)
+                handle = self.server.jobs.references.put(chat, mime, raw)
+                return self.reply({"local": handle, "type": mime.partition("/")[0]})
+            except ValueError:
+                return self.error("invalid_request")
+            except ConnectionError as exc:
+                return self.error(exc.code, 409)
+            except (sqlite3.Error, OSError):
+                return self.error("storage_failed", 503)
         if self.path not in ("/chat", "/task-resume", "/task-reply", "/workspace", "/resources", "/cancel", "/jobs", "/image-api", "/position", "/file-result", "/command-decision", "/conversations", "/roleplay", "/skills", "/model-memory") and not api:
             return self.error("not_found", 404)
         try:
@@ -268,6 +303,7 @@ class Handler(BaseHTTPRequestHandler):
                         result = (background.conversation(body, agent.instruction) if background else
                                   self.server.conversations.action(body, agent.instruction, self.server.lang))
                         if body.get("action") == "delete" and hasattr(self.server, "cloud"):
+                            self.server.jobs.references.delete_chat(body["id"])
                             for owner in (self.server.jobs, self.server.comfy, self.server.cloud):
                                 owner.clear_approvals(body["id"])
                             self.server.cloud.studio.delete_chat(body["id"])
@@ -325,7 +361,10 @@ class Handler(BaseHTTPRequestHandler):
             if api and body.get("model") != agent.model:
                 return self.error("model_not_found", 404)
             working = not api and bool(chat) and body.get("coordination") is True and "roleplay" not in body and not body.get("cast_script")
-            checked_messages(body["messages"], agent.vision, working=working)
+            if api:
+                body = completion_request(body, agent)
+            else:
+                checked_messages(body["messages"], agent.vision, working=working)
             if working:
                 from modules import standalone_context
                 if body["messages"][-1]["role"] != "user":
@@ -342,14 +381,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.error("goal_requires_tools")
                 if "native_grant" in body and body.get("permission") == "read":
                     raise ValueError("permission")
-            if api:
-                allowed = {"model", "messages", "temperature", "top_p", "top_k", "max_tokens", "stream",
-                           "stream_options", "seed", "stop", "tools", "tool_choice", "reasoning_effort",
-                           "response_format", "repeat_penalty", "presence_penalty", "frequency_penalty"}
-                if set(body) - allowed or not isinstance(body.get("stream", False), bool):
-                    raise ValueError()
-                body.pop("model")
-            else:
+            if not api:
                 from modules.vlm_document_runtime import normalize_documents
                 body["system_prompt"] = system_prompt(body, agent.instruction)
                 from modules.strata_vectors import selection
@@ -390,6 +422,9 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("story")
                     body["roleplay"] = snapshot(body["roleplay"], chat)
                 normalize_documents(body.get("documents"))
+        except CompletionParameterError as exc:
+            return self.reply({"error": {"type": "invalid_request_error", "code": "invalid_request",
+                                         "param": exc.param, "message": f"{exc.param}: {exc}"}}, 400)
         except HarnessStopped as exc:
             return self.error(exc.code)
         except (ValueError, TypeError, OSError, KeyError, RecursionError, OverflowError):

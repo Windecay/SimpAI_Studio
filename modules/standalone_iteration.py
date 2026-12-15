@@ -128,9 +128,10 @@ def child(parent, review):
     data = {k: copy.deepcopy(parent[k]) for k in (
         "binding", "model", "lang", "chat", "system_prompt", "control_vector", "vector_digest",
         "instruction", "followup", "history", "task", "preset",
-        "inputs", "sources", "cloud", "requested_output", "cast", "versions", "selected_lora", "selected_profile",
+        "inputs", "sources", "source_types", "cloud", "requested_output", "cast", "versions", "selected_lora", "selected_profile",
         "goal", "assess_index") if k in parent}
     data.update(id=uuid.uuid4().hex, created=time.time(), state="planning", parent_id=parent["id"],
+                auto_review=True, iterate=True,
                 iteration=parent.get("iteration", 0) + 1, prior_preview=parent["preview"],
                 prior_plan=copy.deepcopy(parent["plan"]), feedback={
                     "observation": review["observation"], "change": review["suggestion"],

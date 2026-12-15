@@ -1097,7 +1097,10 @@ def build_rewrite_request(prompt, target_or_compiler, context=None):
                 target_context.get("video_reference_index"),
                 fallback=_motion_picture_fallback(target_context),
             )
-    source_shots = list(_SHOT_RE.finditer(source_prompt))
+    # Alignment and retention sections also cite [Shot N], but only the timeline defines shots.
+    sections = _section_values(source_prompt, BASE_SECTIONS + REFERENCE_SECTIONS)[3]
+    timeline = (sections.get("detailed_description") or sections.get("integrated_multimodal_description") or [source_prompt])[0]
+    source_shots = list(_SHOT_RE.finditer(timeline))
     storyboard_lock = ""
     if source_shots:
         runtime_duration = normalize_context(target_context).get("duration_seconds")
@@ -1116,6 +1119,13 @@ def build_rewrite_request(prompt, target_or_compiler, context=None):
                 "Do not return the original shorter timeline or merely repeat its wording. Split a shot into additional "
                 "chronological shots only when needed for natural pacing, and do not add unrelated events. The final shot "
                 "must end exactly at the runtime target."
+            )
+        elif _shot_errors(timeline, runtime_duration):
+            storyboard_lock = (
+                "\n\nRepair the source storyboard timing:\n"
+                f"Keep the {len(source_shots)} shots and their action order. Correct invalid markers and missing "
+                "times instead of copying them. Begin with [Shot 1] without a timestamp, then use [Shot N] "
+                "At MM:SS.mmm, with strictly increasing start times inside the runtime duration."
             )
         else:
             markers = []
@@ -1203,23 +1213,24 @@ def _shot_errors(text, duration):
         else:
             if minute_text is None:
                 errors.append(f"[Shot {number}] must include a START-ENDs interval or legacy At MM:SS.mmm timestamp.")
-                timestamp = previous_time
+                timestamp = None
             else:
                 timestamp = int(minute_text) * 60 + float(second_text)
             end = None
-        if index > 0 and timestamp <= previous_time:
-            errors.append("Shot start times must be strictly increasing.")
-        if index > 0 and duration is not None and timestamp >= duration:
-            errors.append(f"[Shot {number}] starts at or after the {duration:.3f}-second target duration.")
+        if timestamp is not None:
+            if index > 0 and timestamp <= previous_time:
+                errors.append("Shot start times must be strictly increasing.")
+            if index > 0 and duration is not None and timestamp >= duration:
+                errors.append(f"[Shot {number}] starts at or after the {duration:.3f}-second target duration.")
+            previous_time = timestamp
         intervals.append((timestamp, end, number))
-        previous_time = timestamp
         expected_number += 1
     for index, (start, end, number) in enumerate(intervals):
         if end is None:
             continue
         if index + 1 < len(intervals):
             next_start = intervals[index + 1][0]
-            if abs(end - next_start) > 0.001:
+            if next_start is not None and abs(end - next_start) > 0.001:
                 errors.append(f"[Shot {number}] interval must end where the next shot starts.")
         elif duration is not None and abs(end - duration) > 0.001:
             errors.append(f"The final shot must end at the {duration:.3f}-second target duration.")

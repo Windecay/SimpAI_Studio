@@ -33,14 +33,19 @@ $picker.ShowNewFolderButton = $false
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $owner.ShowInTaskbar = $false
+$owner.StartPosition = 'CenterScreen'
+$owner.FormBorderStyle = 'None'
+$owner.Size = New-Object System.Drawing.Size(1,1)
 try {
+    $owner.Show()
+    $owner.Activate()
     if ($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
         [Console]::Out.Write($picker.SelectedPath)
     }
 } finally { $picker.Dispose(); $owner.Dispose() }
 """
         result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-STA", "-Command", script],
-                                stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=120,
+                                stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=45,
                                 creationflags=subprocess.CREATE_NO_WINDOW, check=True)
         return {"directory": result.stdout}
     except (KeyError, OSError, ValueError, subprocess.SubprocessError):

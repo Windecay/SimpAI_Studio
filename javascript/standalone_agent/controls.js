@@ -53,6 +53,7 @@ const controls = (() => {
             directory.disabled = false;
             issue.textContent = "";
             directory.value = folderChoice.remembered(current, pendingFolder) || grants.get(current)?.directory || "";
+            delete directory.dataset.edited;
             directory.placeholder = pendingFolder ? t("Select {folder} on this computer").replace("{folder}",
                 $("[data-file-workspace-name]").textContent) : t("Chat workspace (default)");
             $("#accessHelp").textContent = t(pendingFolder ?
@@ -61,6 +62,8 @@ const controls = (() => {
             $("#accessRisk").textContent = t("Programs run as your system user and may change any accessible file or use the network. Output goes to the selected model. Only this chat in this tab, until reload or a folder change.");
             locationChoice();
             access.showModal();
+            const draft = accessDraft;
+            void folderChoice.prefill(owner, pendingFolder, directory, () => liveDraft() === draft);
             return;
         }
         grants.delete(current);
@@ -230,7 +233,7 @@ const controls = (() => {
             `${t(({pending:"Pending", ...states, in_progress:"In progress"})[row.status])} · ${row.step}`)));
         action.hidden = state === "completed";
         action.textContent = t(running ? "Pause goal" : "Resume goal");
-        action.disabled = stopping || reading || !connected || (!!active && !running) || !$("#creation").hidden;
+        action.disabled = stopping || reading || !connected || (!!active && !running);
         action.onclick = running ? () => sendMessage() : resume;
         clear.disabled = !!active;
     }

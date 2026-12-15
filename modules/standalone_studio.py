@@ -152,17 +152,36 @@ class Studio:
                 self.calls[name] = detail["call_url"]
             return self.client.call("POST", self.calls[name], {"name": name, "arguments": args})
 
-    def presets(self, task):
-        if task not in planner.IMAGE_GENERATION_TASKS | planner.VIDEO_GENERATION_TASKS:
+    def presets(self, task, *, automatic=False):
+        if task not in planner.IMAGE_GENERATION_TASKS | planner.VIDEO_GENERATION_TASKS | {"audio_to_music"}:
             raise ValueError("task")
         result = []
         for offset in range(0, 1000, 100):
             data = self.tool("simpai.presets.list", task=task, limit=100, offset=offset)
             result.extend(item["preset_id"] for item in data["items"]
-                          if task in item["tasks"] and item.get("prompt_mode") not in ("none", "preset_fixed"))
+                          if task in item["tasks"] and item.get("prompt_mode") not in ("none", "preset_fixed")
+                          and (not automatic or (item.get("automatic_routing") is not False
+                                                and item["preset_id"] != "GeneralAPIImage")))
             if data["total"] <= offset + 100:
                 break
         return result
+
+    def named_preset(self, task, instruction, *, correction=""):
+        """Resolve explicit choices against this user's live catalog, including older Studio servers."""
+        names = (correction,) if correction else tuple(planner.preset_directives(instruction))
+        if not names:
+            return ""
+        available = {name.casefold(): name for name in self.presets(task, automatic=True)}
+        candidates = planner.preset_choices(names, available)
+        if not candidates:
+            if not correction:
+                return ""
+            family = planner._explicit_preset_family(instruction)
+            candidates = planner.PRESET_FAMILY_ALIASES.get(family, ())
+        for item in candidates:
+            if item.casefold() in available:
+                return available[item.casefold()]
+        raise ConnectionError("incompatible_preset")
 
     def resolve_plan(self, job):
         """Only the live Studio resolves available routes, models, and private settings."""
@@ -339,15 +358,21 @@ class Studio:
         return self.tool("simpai.runs.submit", **plan, request_id=request_id, **options)
 
     def upload(self, url):
-        return self.tool("simpai.assets.upload", data_url=url, name="reference.webp")["asset_id"]
+        from modules.standalone_references import EXTENSIONS
+        mime = url[5:].partition(";")[0]
+        ext = EXTENSIONS.get(mime, "webp")
+        return self.tool("simpai.assets.upload", data_url=url, name="reference." + ext)["asset_id"]
 
     def node_types(self, names):
         return [row for i in range(0, len(names), 32)
                 for row in self.tool("simpai.workflows.node_types", class_types=names[i:i + 32])["nodes"]]
 
     def status(self, job):
+        url = job["status_url"]
+        if "after_preview_serial" in job:
+            url += ("&" if "?" in url else "?") + urlencode({"after_preview_serial": job["after_preview_serial"]})
         with self.lock:
-            result = self.client.call("GET", job["status_url"], timeout_seconds=20)
+            result = self.client.call("GET", url, timeout_seconds=20)
         if result.get("run_id") != job["run_id"]:
             raise ConnectionError("unexpected_run")
         return result

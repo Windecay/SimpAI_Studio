@@ -67,13 +67,25 @@ const commandReview = (() => {
         preference.hidden = !(binding && proposal.reusable);
         const issue = node("p", "", "command-issue");
         issue.setAttribute("role", "alert");
+        let editor = label;
         if (proposal.fixed_directory) label.append(directory);
         else {
             const row = node("div", "", "folder-choice"), pick = node("button");
             pick.type = "button";
             folderChoice.attach(pick, directory, issue, () => currentRequest() && card);
             row.append(directory, pick);
-            label.append(row);
+            if (binding) {
+                editor = node("details", "", "command-directory");
+                const summary = node("summary");
+                const update = () => {
+                    summary.textContent = `${t("Working directory")} · ${directory.value || binding.folderName}`;
+                    if (!directory.dataset.edited) editor.open = !directory.value;
+                };
+                update();
+                directory.addEventListener("input", update);
+                editor.append(summary, row, node("p", t("Select this project folder once. Its path is remembered in this browser, not permission to run commands.")));
+                directory.setAttribute("aria-label", t("Working directory"));
+            } else label.append(row);
         }
         const actions = node("div", "", "command-actions");
         const reject = node("button", t("Decline"));
@@ -84,11 +96,12 @@ const commandReview = (() => {
         }
         reject.type = allow.type = "button";
         actions.append(node("span", t("Timeout: {n}s").replace("{n}", proposal.timeout)), reject, allow);
-        card.append(why, line, binary, label, warning);
+        card.append(why, line, binary, editor, warning);
         if (proposal.expires_at) card.append(node("p", deadlineLabel(proposal)));
         if (!preference.hidden) card.append(preference);
         card.append(issue, actions);
         stream.commandCard = card;
+        if (binding && !proposal.fixed_directory) void folderChoice.prefill(chat, stream.attachment, directory, currentRequest);
         function currentRequest() {
             return streams.get(chat) === stream && stream.live === entry && !stream.stopping &&
                 stream.commandCard === card && chat === current && card.isConnected;
@@ -99,6 +112,7 @@ const commandReview = (() => {
             const path = directory.value.trim();
             if (yes && !path) {
                 issue.textContent = t(messages.command_directory);
+                if (binding) editor.open = true;
                 directory.focus();
                 return;
             }
@@ -124,6 +138,7 @@ const commandReview = (() => {
                 card.remove();
                 if (stream.commandCard === card) stream.commandCard = null;
             } catch (error) {
+                if (binding) editor.open = true;
                 issue.textContent = t(messages[error.message] || "Could not confirm this request. Check the folder and try again.");
                 reuse.disabled = directory.disabled = allow.disabled = reject.disabled = false;
             }

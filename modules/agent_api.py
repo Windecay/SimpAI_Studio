@@ -292,8 +292,8 @@ def create_router(context_resolver, service=None, authorization=None):
         return await call("simpai.runs.submit", payload.model_dump(exclude_unset=True), request, status=202)
 
     @router.get("/runs/{run_id}", operation_id="simpai_runs_get")
-    async def run(request: Request, run_id: str):
-        return await call("simpai.runs.get", {"run_id": run_id}, request)
+    async def run(request: Request, run_id: str, after_preview_serial: int | None = Query(None, ge=0, le=2**53 - 1)):
+        return await call("simpai.runs.get", {"run_id": run_id, "after_preview_serial": after_preview_serial}, request)
 
     @router.post("/runs/{run_id}/cancel", operation_id="simpai_runs_cancel")
     async def cancel(request: Request, run_id: str):

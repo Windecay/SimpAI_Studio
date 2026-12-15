@@ -11,6 +11,7 @@ const archive = (() => {
     const documentFor = chat => ({
         id:chat.id, revision:chat.revision || 0, name:chat.name || "", draft:chat.draft || "", followup:chat.followup || "",
         thinking:!!chat.thinking, system_prompt:chat.system_prompt, turns:plainTurns(chat),
+        ...(!chat.roleplay && !chat.ticket ? {result_mode:chat.result_mode || "off"} : {}),
         ...(chat.reasoning_effort ? {reasoning_effort:chat.reasoning_effort} : {}),
         ...(chat.control_vector ? {control_vector:chat.control_vector} : {}),
         ...skillDesk.options(chat),
@@ -83,7 +84,7 @@ const archive = (() => {
             if (serial !== selection || !chats.includes(chat) || reading) return;
             // Job updates may arrive while loading; never replace the live task cards.
             data.turns.push(...chat.turns.filter(row => row.job || row.jobInput));
-            Object.assign(chat, {background:null, goal:null, permission:"ask", project:null, control_vector:""}, data, {unloaded:false, title:""});
+            Object.assign(chat, {background:null, goal:null, permission:"ask", project:null, control_vector:"", result_mode:"off"}, data, {unloaded:false, title:""});
             const last = data.turns.filter(row => !row.job && !row.jobInput).at(-1);
             if (last?.incomplete && !chat.background) {
                 for (const entry of last.activity || []) {

@@ -304,7 +304,8 @@ const castDesk = (() => {
             const characters = Array.from(rows.children, row => row.value());
             const chat = origin.roleplay ? crypto.randomUUID() : origin.id;
             await call({action:"visual_video", ticket:scope, chat, source_chat:origin.id, instruction:script.value.trim(), characters,
-                ...vectorFor(origin), system_prompt:origin.roleplay ? "" : origin.system_prompt, skill_names:origin.roleplay ? [] : origin.skill_names});
+                ...vectorFor(origin), result_mode:origin.roleplay ? "off" : origin.result_mode || "off",
+                system_prompt:origin.roleplay ? "" : origin.system_prompt, skill_names:origin.roleplay ? [] : origin.skill_names});
             if (!live(seq)) return;
             dialog.close();
             if (origin.roleplay) {

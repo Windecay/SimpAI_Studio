@@ -260,6 +260,7 @@ def handle(bridge, studio, token, identity, library, body):
         if result.pop("binding_id") != identity["binding_id"]:
             raise ConnectionError("identity_context_changed")
     elif op == "visual_video":
+        from modules.standalone_conversations import result_options
         if not isinstance(body["chat"], str) or body["chat"].startswith("studio-rp:"):
             raise ValueError("chat")
         casting = resolve(studio, token, identity, library, body["characters"],
@@ -267,7 +268,7 @@ def handle(bridge, studio, token, identity, library, body):
         bridge._session(studio, ticket, "characters.read")
         result = bridge.jobs.action(dict(action="plan", chat=body["chat"], instruction=body["instruction"],
                                     control_vector=body.get("control_vector", ""),
-                                    task=casting["task"], preset=body.get("preset", ""), followup="", sources=[],
+                                    task=casting["task"], preset=body.get("preset", ""), sources=[], **result_options(body),
                                     system_prompt=body.get("system_prompt", ""), skill_names=body.get("skill_names", [])),
                                     expected_studio=studio, expected_binding=fingerprint(studio.client.binding(identity)),
                                     casting=casting)

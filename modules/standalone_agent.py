@@ -30,6 +30,21 @@ from modules.vlm_harness import HarnessLimits, HarnessStopped, _bounded_result, 
 from modules.vlm_tool_runtime import ToolRegistry, register_document_tools
 
 
+def _memory_request(prompt):
+    if not isinstance(prompt, str) or len(prompt) > 64:
+        return
+    text = prompt.strip().rstrip("。！! ").casefold()
+    if re.fullmatch(r"(?:请|帮我|现在)?(?:显存休眠|休眠(?:本地|当前)?模型|让(?:你自己|自己|模型|本地模型|strata)(?:显存)?休眠|你自己休眠)"
+                    r"|/sleep|(?:please )?(?:sleep (?:the )?(?:model|gpu)|put (?:the )?model to sleep)", text):
+        return "sleep"
+    if re.fullmatch(r"(?:请|帮我|现在)?唤醒(?:本地|当前)?(?:模型|strata)|/wake|(?:please )?wake (?:the )?model", text):
+        return "wake"
+    if re.fullmatch(r"(?:你|你自己|本地模型|模型|strata)?(?:能|能不能|可以|能否|支持|是否支持|会)(?:自己|自动)?(?:显存)?休眠(?:吗|么)?"
+                    r"|(?:查看|查询)?(?:显存休眠状态|模型休眠状态|显存调度方式)|(?:你|模型)(?:现在)?休眠了吗"
+                    r"|can you (?:sleep|release vram)|gpu sleep status", text.rstrip("?？ ")):
+        return "status"
+
+
 def _calculate(args, context):
     operations = {"add": operator.add, "subtract": operator.sub, "multiply": operator.mul, "divide": operator.truediv}
     a, b = args["a"], args["b"]
@@ -120,6 +135,105 @@ def checked_messages(messages, vision, *, working=False):
                 if image.width * image.height > 16_000_000 or getattr(image, "is_animated", False):
                     raise ValueError("image")
     return messages
+
+
+class CompletionParameterError(ValueError):
+    def __init__(self, param, message):
+        self.param = param
+        super().__init__(message)
+
+
+_COMPLETION_FIELDS = {
+    "model", "messages", "temperature", "top_p", "top_k", "max_tokens", "max_completion_tokens",
+    "stream", "stream_options", "seed", "stop", "tools", "tool_choice", "reasoning_effort",
+    "response_format", "repeat_penalty", "presence_penalty", "frequency_penalty", "store", "n",
+    "enable_thinking", "chat_template_kwargs", "thinking",
+}
+
+
+def completion_request(body, agent):
+    """Translate public Chat Completions options before loading or reserving a model."""
+    for name in body:
+        if name not in _COMPLETION_FIELDS:
+            field = name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,47}", name) else "request"
+            raise CompletionParameterError(field, "Unsupported completion parameter.")
+    data = dict(body)
+    data.pop("model")
+    store = data.pop("store", None)
+    if store is not None and store is not False:
+        raise CompletionParameterError("store", "This service only supports store=false.")
+    count = data.pop("n", None)
+    if count is not None and (type(count) is not int or count != 1):
+        raise CompletionParameterError("n", "Only one completion per request is supported.")
+    if not isinstance(data.get("stream", False), bool):
+        raise CompletionParameterError("stream", "Expected a boolean.")
+    if data.get("stream_options") is not None and not isinstance(data["stream_options"], dict):
+        raise CompletionParameterError("stream_options", "Expected an object.")
+
+    # Harness sends its output ceiling even when it exceeds the selected context.
+    # Strata fits the actual reply to the remaining room after tokenizing the prompt.
+    limit = data.pop("max_completion_tokens", None)
+    if limit is not None:
+        if data.get("max_tokens") is not None:
+            raise CompletionParameterError("max_completion_tokens", "Specify either max_tokens or max_completion_tokens.")
+        if type(limit) is not int or limit < 1:
+            raise CompletionParameterError("max_completion_tokens", "Expected a positive integer.")
+        data["max_tokens"] = min(limit, agent.ctx - 1)
+
+    _completion_thinking(data)
+    messages = data.get("messages")
+    if isinstance(messages, list):
+        data["messages"] = [dict(m, role="system") if isinstance(m, dict) and m.get("role") == "developer" else m
+                            for m in messages]
+    try:
+        checked_messages(data.get("messages"), agent.vision)
+    except (ValueError, TypeError, OSError) as exc:
+        problem = {
+            "messages": "Expected 1 to 128 messages.",
+            "role": "Unsupported message role.",
+            "message": "Unsupported message field.",
+            "content": "Invalid message content.",
+            "image": "This model or content part does not support the requested image input.",
+            "webp": "Use at most four embedded WebP images.",
+        }.get(str(exc), "Invalid message history or unsupported media.")
+        raise CompletionParameterError("messages", problem) from None
+    return data
+
+
+def _completion_thinking(data):
+    """The SDK can use OpenAI, Qwen or DeepSeek switches for the same local model."""
+    switches = []
+    enabled = data.pop("enable_thinking", None)
+    if enabled is not None:
+        if not isinstance(enabled, bool):
+            raise CompletionParameterError("enable_thinking", "Expected a boolean.")
+        switches.append(enabled)
+    template = data.pop("chat_template_kwargs", None)
+    if template is not None:
+        if (not isinstance(template, dict) or set(template) - {"enable_thinking", "preserve_thinking"}
+                or template.get("preserve_thinking", True) is not True
+                or not isinstance(template.get("enable_thinking", True), bool)):
+            raise CompletionParameterError("chat_template_kwargs", "Unsupported thinking template options.")
+        if "enable_thinking" in template:
+            switches.append(template["enable_thinking"])
+    thinking = data.pop("thinking", None)
+    if thinking is not None:
+        if thinking not in ({"type": "enabled"}, {"type": "disabled"}):
+            raise CompletionParameterError("thinking", "Expected an enabled or disabled thinking type.")
+        switches.append(thinking["type"] == "enabled")
+    effort = data.pop("reasoning_effort", None)
+    if effort is False:
+        effort = "none"
+    if effort is not None and effort != "":
+        if not isinstance(effort, str):
+            raise CompletionParameterError("reasoning_effort", "Expected an effort level.")
+        level = effort.strip().lower()
+        data["reasoning_effort"] = "none" if level in ("off", "disabled", "false", "no_think") else level
+        switches.append(data["reasoning_effort"] != "none")
+    if len(set(switches)) > 1:
+        raise CompletionParameterError("reasoning_effort", "Conflicting thinking options.")
+    if switches:
+        data.setdefault("reasoning_effort", "high" if switches[0] else "none")
 
 
 @dataclass
@@ -376,6 +490,50 @@ class Agent:
         finally:
             self.release()
 
+    def memory_reply(self, action, cn, read_only):
+        if self.remote or self.engine != "strata":
+            return False, ("当前会话仅支持对本地 Strata 模型执行显存休眠和唤醒。" if cn else
+                           "GPU sleep and wake are only available for a local Strata model.")
+        if action == "status":
+            state = {"asleep": "已休眠", "loaded": "已加载", "idle": "未加载", "offline": "离线",
+                     "sleeping": "正在休眠", "waking": "正在唤醒"}.get(self.state, "忙碌") if cn else self.state
+            if self.independent:
+                policy = ("当前为独立运行，ComfyD 生成前不会自动让出显存。" if cn else
+                          "Independent scheduling does not automatically release VRAM before ComfyD generation.")
+            else:
+                policy = ("共享调度会在独立 ComfyD 执行工作流前按策略休眠或卸载模型。" if cn else
+                          "Shared scheduling sleeps or unloads the model before standalone ComfyD executes a workflow.")
+            return True, ((f"本地 Strata 模型{state}。支持显存休眠，下次推理时自动唤醒。" if cn else
+                           f"Local Strata model: {state}. GPU sleep is supported. Inference wakes the model automatically. ")
+                          + policy)
+        if read_only:
+            return False, ("当前是只读模式，未更改模型状态。" if cn else "Read-only mode. Model state unchanged.")
+        try:
+            changed = self.control(action)
+        except Exception:
+            return False, ("操作未成功，请检查模型状态和可用内存。" if cn else
+                           "Could not confirm the change. Check model status and available memory.")
+        if not changed:
+            if self.state == "idle":
+                return False, ("本地模型尚未加载。" if cn else "The local model is not loaded.")
+            return False, ("模型或显卡暂不可用，请稍后重试。" if cn else "Model or GPU unavailable. Try again shortly.")
+        if action == "sleep":
+            return True, ("本地模型已休眠，下次推理时自动唤醒。" if cn else
+                          "The local model is asleep. The next inference request wakes it automatically.")
+        return True, ("本地模型已唤醒。" if cn else "The local model is awake.")
+
+    def gpu_guidance(self):
+        if self.remote:
+            return "\nThis chat uses an API model. The Agent cannot sleep the provider's model or manage its VRAM."
+        note = ("\nYou run on local Strata. GPU sleep releases VRAM but can retain some allocations. The user "
+                "can send /sleep or /wake or use the header control. Inference wakes you automatically."
+                if self.engine == "strata" else "\nLocal llama.cpp supports unloading, not Strata GPU sleep.")
+        if self.independent:
+            return note + " GPU scheduling is independent. No automatic VRAM handoff to ComfyD."
+        return note + (" GPU scheduling is shared. Reviewed standalone ComfyD jobs automatically coordinate GPU "
+                       "access before execution, sleeping or unloading the local model as needed. Current VRAM use "
+                       "while chatting does not establish insufficient memory. Do not stall on it or promise a fit.")
+
     def gpu_task(self, deadline=None):
         if self.remote or self.independent:
             return nullcontext()
@@ -492,7 +650,7 @@ class Agent:
         return "".join(parts).strip() if finish == "stop" else ""
 
     def turn(self, body, *, jobs=None, emit=None, task=None):
-        from modules import standalone_media as media
+        from modules import standalone_creation as creation, standalone_media as media
         cancelled = task.cancel if task else self.cancel
         custom = system_prompt(body, self.instruction)
         working = bool(task and emit and body.get("chat") and body.get("coordination") is True
@@ -537,11 +695,48 @@ class Agent:
         activity = body.get("activity") is True
         sources = media.validate(body.get("sources", []))
         attached = documents.normalize_documents(body.get("documents"))
+        if working and not goal and history[-1]["role"] == "user":
+            action = _memory_request(history[-1]["content"])
+            if action:
+                name = "model_" + action
+                if activity:
+                    yield {"tool": name}
+                if cancelled.is_set():
+                    raise HarnessStopped("cancelled")
+                ok, reply = self.memory_reply(action, body.get("language") == "cn", permission == "read")
+                if activity:
+                    yield {"tool_result": {"name": name, "ok": ok}}
+                yield {"text": reply}
+                yield {"done": True, "finish": "stop"}
+                return
+        if jobs and body.get("chat") and not goal and history[-1]["role"] == "user" and isinstance(history[-1]["content"], str):
+            if creation.card_question(prompt, history):
+                yield creation.card_status(jobs, body["chat"])
+                yield {"done": True, "finish": "stop"}
+                return
         if (jobs and body.get("chat") and not goal and not attached and history[-1]["role"] == "user"
                 and (sources or isinstance(history[-1]["content"], str))):
-            from modules import standalone_creation as creation
             from modules.agent_mcp_client import ConnectionError as CreationError
-            kind = creation.command(prompt)
+            details = creation.detail_answer(jobs, body["chat"], prompt)
+            if details:
+                if activity:
+                    yield {"tool": "generation_details"}
+                    yield {"tool_result": {"name": "generation_details", "ok": True}}
+                yield {"text": details}
+                yield {"done": True, "finish": "stop"}
+                return
+            if not sources and creation.comfy_question(prompt, history):
+                if activity:
+                    yield {"tool": "comfy_status"}
+                state = jobs.comfy_status()
+                if cancelled.is_set():
+                    raise HarnessStopped("cancelled")
+                if activity:
+                    yield {"tool_result": {"name": "comfy_status", "ok": state == "connected"}}
+                yield {"text": creation.comfy_report(state, jobs.lang, permission)}
+                yield {"done": True, "finish": "stop"}
+                return
+            kind = creation.command(prompt, has_sources=bool(sources))
             if kind or not sources:
                 try:
                     reply = None if sources else creation.followup(jobs, body, prompt, permission, cancelled.is_set)
@@ -563,7 +758,8 @@ class Agent:
                     if cancelled.is_set() or exc.code == "cancelled":
                         raise HarnessStopped("cancelled") from None
                     yield {"text": creation.blocked(exc.code, jobs.lang), "creation_issue": exc.code,
-                           "creation_request": creation.request_text(body["messages"], prompt)[:16000], "video": kind == "video"}
+                           "creation_request": (prompt if sources else creation.request_text(body["messages"], prompt))[:16000],
+                           "video": kind == "video"}
                     yield {"done": True, "finish": "stop"}
                     return
         if (self.vision and jobs and body.get("chat") and not sources and not attached
@@ -572,23 +768,29 @@ class Agent:
             sources = media.previous_for_vision(jobs, body["chat"], prompt)
             if sources:
                 body = {**body, "sources": sources}
-                yield {"tool": "previous_image"}
+                tool_name = "previous_image" if media.previous_kind(prompt) == "image" else "previous_media"
+                yield {"tool": tool_name}
                 if activity:
-                    yield {"tool_result": {"name": "previous_image", "ok": True}}
+                    yield {"tool_result": {"name": tool_name, "ok": True}}
         if sources:
             if not jobs or not body.get("chat") or not isinstance(history[-1].get("content"), str) or history[-1]["role"] != "user":
                 raise HarnessStopped("invalid_request")
             if CREATIVE_REFERENCE_OPT_OUT_RE.search(prompt):
                 body = {**body, "sources": []}
                 sources = []
-            elif self.vision:
-                parts = [{"type": "text", "text": prompt}]
-                for item in sources:
-                    url = item.get("url") or media.image_url(*media.resolve(jobs, body["chat"], item))
-                    parts.append({"type": "image_url", "image_url": {"url": url}})
-                history = [*history[:-1], {"role": "user", "content": parts}]
+            else:
+                source_types = media.kinds(jobs, body["chat"], sources)
+                if self.vision and any(kind != "audio" for kind in source_types):
+                    parts = [{"type": "text", "text": prompt},
+                             *media.vision_parts(jobs, body["chat"], sources, source_types)]
+                    history = [*history[:-1], {"role": "user", "content": parts}]
         instruction = custom or "You are SimpAI Agent. Answer in the user's language."
         tools_available = not self.remote or self.client.tools
+        if jobs and body.get("chat"):
+            history = creation.chat_history(history)
+            instruction += self.gpu_guidance()
+            instruction += ("\nFor ComfyD generation use reviewed workflow cards. Never submit to /prompt directly "
+                            "or use shell commands to bypass preview, approval, GPU scheduling or progress tracking.")
         if jobs and body.get("chat") and "studio" in prompt.casefold():
             instruction += (
                 "\nThe launcher can connect or disconnect Studio during this chat. Ignore earlier capability claims. "
@@ -605,8 +807,12 @@ class Agent:
             body = dict(body, workspace_read_only=True)
             if task.project:
                 raise HarnessStopped("invalid_request")
-        if sources and not self.vision:
-            instruction += f"\n{len(sources)} ordered image inputs for generation only. You cannot see their contents."
+        if sources:
+            instruction += "\nAttached references in order: " + ", ".join(source_types) + "."
+            if not self.vision:
+                instruction += " These are for generation only. You cannot see their contents."
+            if "audio" in source_types or "video" in source_types:
+                instruction += " The original files are available to generation tools. You cannot hear the audio."
         if attached and tools_available:
             instruction += (
                 "\nThe listed attachments are available for this turn. For questions about a document, "
@@ -648,21 +854,31 @@ class Agent:
                     instruction = instruction.replace(name, alias)
                 instruction += "\n" + (workspace.READ_PROTOCOL if read_only else workspace.NATIVE_PROTOCOL)
         if jobs and tools_available and body.get("chat"):
-            can_plan = (permission != "read" and not attached and history[-1]["role"] == "user" and isinstance(prompt, str) and bool(prompt.strip())
+            can_plan = (permission != "read" and not attached and history[-1]["role"] == "user" and isinstance(prompt, str)
+                        and bool(prompt.strip()) and not re.fullmatch(r"[\s?？]+", prompt)
                         and (bool(sources) or isinstance(history[-1].get("content"), str))
                         and not _creative_recovery_is_text_only(prompt))
             if can_plan:
                 jobs.workflow_tool(registry, body, prompt)
             is_workflow = isinstance(prompt, str) and re.search(r"工作流|Comfy(?:UI|D)?|\bworkflow\b", prompt, re.I)
             jobs.chat_tools(registry, body, can_plan=can_plan and not is_workflow)
+            if registry.get("generation_details"):
+                instruction += ("\nFor follow-ups about generated media or a JSON draft, call generation_details "
+                                "before answering. Read the recorded creation settings, not the chat model or "
+                                "guesses from the image. Distinguish a draft from a finished result.")
             instruction += ("\nNever claim a media job is running or finished without a task receipt. "
-                            "Writing a prompt does not start generation. If no matching tool is available, "
-                            "direct the user to Create to check Studio, ComfyD or the direct image API.")
+                            "Writing a prompt does not start generation.")
+            if registry.get("comfy_status"):
+                instruction += ("\nStandalone ComfyD runs independently of Studio. Use comfy_status to check its "
+                                "live launcher connection, including after a restart. Never guess a port, use "
+                                "run_command to probe it, or ask the user to connect it in Create. "
+                                "If offline, start standalone ComfyD in the launcher or set its local address there.")
             if registry.get("workflow_plan"):
                 instruction += "\nFor the requested new Comfy workflow call workflow_plan alone. The user will review it."
             elif is_workflow:
-                instruction += ("\nFor workflow execution or revisions, direct the user to Create, select the intended "
-                                "ComfyD connection, and choose original, edit or new. Do not claim a workflow has run.")
+                instruction += ("\nFor an existing workflow, use find_workflows and inspect_workflow when available. "
+                                "The user can select the file with /workflows and review it in Create. "
+                                "Only suggest these steps when asked to run or edit a workflow.")
             if registry.get("image_api_plan"):
                 instruction += ("\nFor an explicit direct image request call image_api_plan alone for a preview. "
                                 "The user must approve it. Never request API keys in chat.")
@@ -739,6 +955,11 @@ class Agent:
                 tools = []
             cards = (standalone_context.recent_jobs(body.get("recent_jobs"), self.ctx)
                      + standalone_context.interrupted(body.get("interrupted"), self.ctx))
+            if jobs and re.search(r"模型|底模|采样|步数|种子|工作流|节点|分辨率|参数|LoRA|workflow|sampler|model|seed|settings", prompt, re.I):
+                records = creation._records(jobs, body["chat"])
+                if records:
+                    facts = creation.generation_details(*records[0])
+                    cards += standalone_context.generation_note(facts, self.ctx)
             if goal:
                 cards += "\nUser objective: " + goal.text
             overhead = instruction + cards + (work.note() if work else "")
@@ -774,6 +995,7 @@ class Agent:
         for round_number in range(1, limits.max_rounds + 1):
             calls = ChatToolCalls()
             text, reasoning, finish = "", "", None
+            pending_notice = bool(jobs and body.get("chat") and not goal)
             offered = [tool for tool in tools if tool["function"]["name"] not in progress.paused]
             options = {"stream": True, "tools": offered, "stream_options": {"include_usage": True},
                        **self.sampling, "max_tokens": min(self.sampling["max_tokens"], self.ctx - 512)}
@@ -816,12 +1038,23 @@ class Agent:
                         yield {"thinking": thought}
                     if delta:
                         text += delta
-                        yield {"text": delta}
+                        if not pending_notice:
+                            yield {"text": delta}
+                        elif not creation.card_notice(text, partial=True):
+                            pending_notice = False
+                            yield {"text": text}
                     if event.get("usage"):
                         yield {"usage": event["usage"]}
             finally:
                 events.close()
             batch = calls.result()
+            if pending_notice and text.strip():
+                if creation.card_notice(text):
+                    if batch is None and finish != "tool_calls":
+                        yield {"text": ("这次没有创建新任务卡，也没有提交生成。" if jobs.lang == "cn" else
+                                        "No new task card was created or submitted this turn.")}
+                else:
+                    yield {"text": text}
             if batch is None and finish != "tool_calls":
                 if not text.strip() or finish not in ("stop", "length"):
                     raise HarnessStopped("incomplete")

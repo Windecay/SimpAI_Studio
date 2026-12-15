@@ -1,7 +1,6 @@
 "use strict";
 
-// Browser handles do not carry a native path. Reuse only a path proved for this
-// attachment, never a folder name, a chat record or a model-provided string.
+// A path is only a hint. Every approval still proves the actual directory handle.
 const folderChoice = (() => {
     const verified = new WeakMap();
     function remembered(chat, folder) {
@@ -11,18 +10,35 @@ const folderChoice = (() => {
     function remember(chat, folder, directory) {
         if (folder && directory && current === chat && workspace?.attachment() === folder) {
             verified.set(chat, {folder, directory});
+            void workspace.projectDirectory(folderScope(chat), folder, directory);
         }
+    }
+    async function prefill(chat, folder, field, valid) {
+        if (!folder || field.value || !workspace) return;
+        const directory = await workspace.projectDirectory(folderScope(chat), folder);
+        if (!directory || !valid() || current !== chat || workspace.attachment() !== folder ||
+            field.disabled || field.value || field.dataset.edited) return;
+        verified.set(chat, {folder, directory});
+        field.value = directory;
+        field.dispatchEvent(new Event("input"));
     }
     function attach(button, field, issue, valid) {
         button.textContent = t("Choose folder");
+        field.addEventListener("input", event => {
+            if (event.isTrusted) field.dataset.edited = "true";
+        });
         button.onclick = async () => {
             const check = valid();
             if (!check || field.disabled) return;
+            const initial = field.value;
             button.disabled = true;
-            issue.textContent = "";
+            button.setAttribute("aria-busy", "true");
+            button.textContent = t("Choosing…");
+            const hint = t("Check the Windows folder picker. You can also paste a path here.");
+            issue.textContent = hint;
             try {
                 const {directory} = await (await request("/resources", {action:"choose"})).json();
-                if (!directory || check !== valid() || field.disabled) return;
+                if (!directory || check !== valid() || field.disabled || field.value !== initial) return;
                 field.value = directory;
                 field.dispatchEvent(new Event("input"));
             } catch {
@@ -34,7 +50,12 @@ const folderChoice = (() => {
                     }
                     issue.textContent = t("Could not open the folder picker. You can paste the path instead.");
                 }
-            } finally { button.disabled = false; }
+            } finally {
+                if (issue.textContent === hint) issue.textContent = "";
+                button.disabled = false;
+                button.removeAttribute("aria-busy");
+                button.textContent = t("Choose folder");
+            }
         };
     }
     async function verify(chat, folder, directory, valid) {
@@ -52,7 +73,7 @@ const folderChoice = (() => {
             throw e;
         } finally { await binding.finish(); }
     }
-    return {attach, remembered, remember, verify};
+    return {attach, remembered, remember, prefill, verify};
 })();
 
 // A one-turn grant is kept only in this tab until admission. Closing the page
@@ -104,10 +125,12 @@ const projects = (() => {
         $("#nativeHelp").textContent = t("Allow Agent to read and edit supported text files in {folder} for the next message. Keep the Agent service running for up to 30 minutes. The selected model receives file excerpts. Return to this chat to answer questions or review commands. Stopping does not undo saved edits.").replace("{folder}", binding.folderName);
         notice.textContent = suite.value = "";
         path.value = folderChoice.remembered(chat, folder);
+        delete path.dataset.edited;
         path.placeholder = t("Select {folder} on this computer").replace("{folder}", binding.folderName);
         suite.onchange();
         path.oninput();
         dialog.showModal();
+        void folderChoice.prefill(chat, folder, path, valid);
         (path.value ? allow : $("#nativePick")).focus();
     };
     dialog.addEventListener("close", () => {

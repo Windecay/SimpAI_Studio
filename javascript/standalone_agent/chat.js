@@ -25,8 +25,14 @@ const errors = {
     file_workspace_unavailable:t("The local folder is no longer connected."),
     project_disconnected:t("Reconnect the project folder before sending a message."),
     file_workspace_timeout:t("The local file operation timed out."),
-    unsupported_task: t("Choose a supported image or video task."),
+    unsupported_task: t("Choose a supported media task."),
     choose_image: t("Choose the images to use, in order."),
+    choose_media: t("Check the reference types and counts for this task."),
+    image_api_images_only:t("The direct image API only accepts images. Choose a Studio task for video or audio."),
+    invalid_media:t("The media format does not match the file. Choose another file."),
+    reference_expired:t("The attachment expired. Please add it again."),
+    reference_storage_full:t("Local reference storage is full. Remove unused chats or try again after temporary references expire."),
+    asset_too_large:t("Video and audio files must be at most 80 MB each."),
     asset_unavailable:t("Output unavailable."),
     insufficient_scope:t("Pair with Studio again to allow media uploads and workflow imports."),
     pairing_required:t("Pair with Studio to continue."),
@@ -56,10 +62,13 @@ const errors = {
 };
 const labels = {local_time:t("Check local time"), calculate:t("Calculate"), "vlm.list_documents":t("List documents"),
     image_api_plan:t("Prepare image API draft"),
-    find_workflows:t("Search workflows"), inspect_workflow:t("Inspect workflow"),
+    comfy_status:t("Check standalone ComfyD"), find_workflows:t("Search workflows"), inspect_workflow:t("Inspect workflow"),
+    generation_details:t("Read generation settings"), model_sleep:t("Sleep GPU"), model_wake:t("Wake model"),
+    model_status:t("Check GPU scheduling"),
     ask_user:t("Asked for your input"), run_workspace_tests:t("Project tests"),
     update_plan:t("Task plan"), delegate_tasks:t("Subagents"), compact_context:t("Conversation summary"),
     previous_image:t("Read the previous image"),
+    previous_media:t("Reference a previous result"),
     "workspace.files.list":t("Browse local files"), "workspace.files.read":t("Reading local files..."),
     "workspace.files.search":t("Search files"), "workspace.files.write":t("Writing a local file..."),
     list_skills:t("Find skills"), load_skill:t("Read skill"),
@@ -89,7 +98,7 @@ async function request(path, body, keepalive = false) {
         headers: {Authorization: `Bearer ${key}`, "Content-Type": "application/json"},
         body: body && JSON.stringify(body), redirect:"error", keepalive,
         signal: AbortSignal.timeout(path === "/chat" || path === "/task-resume" ? 1860000 : path === "/model-memory" ? 330000 :
-            path === "/resources" && body?.action === "choose" ? 125000 :
+            path === "/resources" && body?.action === "choose" ? 50000 :
             path === "/conversations" || path === "/skills" || path === "/jobs" || path.startsWith("/result/") ? 90000 : 10000)
     });
     if (!res.ok) throw new Error((await res.json()).error.code);
@@ -132,6 +141,7 @@ function update() {
     for (const el of document.querySelectorAll("#attach,#think,#effort,#create,#files button,#ideas button")) {
         el.disabled = !current || !!active || reading;
     }
+    for (const el of document.querySelectorAll("#plan,#pickWorkflow")) el.inert = !!active || reading;
     for (const el of document.querySelectorAll("#new,#promptOpen,body>aside .chat-row button")) el.disabled = reading || !current;
     $("#rpQuick").disabled = $("#rpNew").disabled = !connected || reading || !current;
     skillDesk.sync();
@@ -170,16 +180,24 @@ async function trackLoad(id, row) {
 function files() {
     $("#files").replaceChildren();
     pending.forEach((entry, i) => {
-        const button = node("button", `${i+1}. ${entry.name}  ×`);
+        const label = entry.type === "video" ? t("Video") : entry.type === "audio" ? t("Audio") :
+            entry.url || entry.job ? t("Image") : "";
+        const button = node("button", `${i+1}. ${label ? label + " · " : ""}${entry.name}  ×`);
         button.type = "button";
         button.title = t("Included in follow-up questions. Click to remove.");
-        button.onclick = () => { pending.splice(i, 1); files(); archive.attachments(current); };
+        button.onclick = () => { pending.splice(i, 1); attachmentsChanged(); };
         $("#files").append(button);
     });
     update();
 }
 function sources() {
-    return pending.filter(x => x.url || x.job).map(x => x.job ? {job:x.job,index:x.index} : {url:x.url});
+    return pending.filter(x => x.url || x.job || x.local).map(x =>
+        x.job ? {job:x.job,index:x.index} : x.local ? {local:x.local} : {url:x.url});
+}
+function attachmentsChanged() {
+    files();
+    archive.attachments(current);
+    window.syncCreationInputs?.();
 }
 const seconds = ms => `${(ms/1000).toFixed(2)} s`;
 function contextLabel(m) {
@@ -282,10 +300,7 @@ function navigation() {
 function show(chat) {
     if (reading) return;
     chat.id ??= crypto.randomUUID();
-    $("#dismiss").onclick?.();
-    $("#creation").hidden = true;
-    $("#workflow").value = "";
-    $("#combination").value = "";
+    if (chat !== current || chat.roleplay || chat.ticket) $("#dismiss").onclick?.();
     current = chat;
     window.showGenerationGrants?.();
     archive.selected(chat);
@@ -314,6 +329,7 @@ function show(chat) {
     $("#think").setAttribute("aria-pressed", String(!!chat.thinking));
     selectEffort(chat);
     $("#nextStep").value = chat.followup || "";
+    syncResultOptions();
     input.value = chat.draft || "";
     input.style.height = "auto";
     pending = chat.attachments ??= [];
@@ -325,6 +341,7 @@ function newChat() {
         && !current.attachments?.length && !workspace?.attachment() && !current.saving && !current.dirty
         && current.system_prompt === archive.defaultPrompt && !current.thinking && !current.reasoning_effort
         && (current.control_vector || "") === defaultVector
+        && (!current.result_mode || current.result_mode === "off")
         && !current.skill_names?.length && !current.skill_auto && !current.roleplay && !current.goal
         && controls.policy(current) === "ask") return show(current);
     const chat = {id:crypto.randomUUID(), turns:[], system_prompt:archive.defaultPrompt, control_vector:defaultVector};
@@ -377,8 +394,33 @@ effortPicker.onchange = () => {
 function effortFor(chat) {
     return {...vectorFor(chat), ...(!remote && effortPicker.hidden ? {} : {reasoning_effort:selectedEffort(chat)})};
 }
+function resultOptions(chat) {
+    const mode = chat.result_mode || "off";
+    return {result_mode:mode, followup:mode === "off" ? "" : (chat.followup || "").trim()};
+}
+function syncResultOptions() {
+    const mode = current?.result_mode || "off";
+    const canImprove = vision && $("#medium").value !== "audio_to_music";
+    $("#autoReview").checked = mode !== "off";
+    $("#autoImprove").checked = canImprove && mode === "improve";
+    $("#autoImprove").disabled = !canImprove;
+    $("#reviewScope").textContent = t(!vision ? "Text model: summary only" :
+        !canImprove ? "Audio: summary only" : "This chat");
+    $("#nextStep").hidden = mode === "off";
+}
+$("#autoReview").onchange = event => {
+    current.result_mode = event.target.checked ? "review" : "off";
+    syncResultOptions();
+    archive.save(current);
+};
+$("#autoImprove").onchange = event => {
+    current.result_mode = event.target.checked ? "improve" : "review";
+    syncResultOptions();
+    archive.save(current);
+};
 $("#nextStep").oninput = () => { current.followup = $("#nextStep").value; archive.edit(current); };
 $("#attach").onclick = () => $("#upload").click();
+$("#attach").title = t("Add images, video, audio or documents. You can also drop files here.");
 function composerImage(bitmap, name) {
     const width = bitmap.naturalWidth || bitmap.width, height = bitmap.naturalHeight || bitmap.height;
     const ratio = Math.min(1, 1600 / Math.max(width, height));
@@ -388,26 +430,123 @@ function composerImage(bitmap, name) {
     canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     return {name, url:canvas.toDataURL("image/webp", 0.85)};
 }
-$("#upload").onchange = async event => {
+const referenceMimes = {mp4:"video/mp4", webm:"video/webm", mov:"video/quicktime", mkv:"video/x-matroska",
+    wav:"audio/wav", mp3:"audio/mpeg", flac:"audio/flac", ogg:"audio/ogg", m4a:"audio/mp4", weba:"audio/webm"};
+function attachmentBlock() {
+    if (!current || active || reading) return t("Wait for the current task before adding files.");
+    if (current.roleplay || current.ticket) return t("Attachments are unavailable in this chat.");
+    if (pending.length >= 4) return t("Attach up to four files at a time.");
+    return "";
+}
+async function addAttachments(selected, valid = () => true) {
+    const blocked = attachmentBlock();
+    if (blocked) {
+        $("#message").textContent = blocked;
+        return blocked;
+    }
+    const chat = current;
+    const entries = [];
     reading = true;
     update();
     $("#message").textContent = "";
     try {
-        for (const file of event.target.files) {
-            if (pending.length >= 4 || file.size > 16 * 1024 * 1024) throw new Error(t("Attach up to 4 files, 16 MB each."));
+        if (pending.length + selected.length > 4) throw new Error(t("Attach up to four files at a time."));
+        for (const file of selected) {
+            if (current !== chat || !valid()) return;
+            const ext = file.name.split(".").pop().toLowerCase();
+            const mime = ext === "webm" && file.type === "audio/webm" ? file.type :
+                Object.hasOwn(referenceMimes, ext) ? referenceMimes[ext] : "";
+            if (mime) {
+                const type = mime.split("/")[0];
+                if (!file.size || file.size > 80 * 1024 * 1024) throw new Error(errors.asset_too_large);
+                if ([...pending, ...entries].filter(x => x.type === type).length >= 3) throw new Error(errors.choose_media);
+                $("#message").textContent = `${t("Adding reference…")} ${file.name}`;
+                const res = await fetch("/references", {method:"POST", body:file, redirect:"error",
+                    headers:{Authorization:`Bearer ${key}`, "Content-Type":mime, "X-Chat-Id":encodeURIComponent(chat.id)},
+                    signal:AbortSignal.timeout(90000)});
+                const data = await res.json();
+                if (!res.ok) throw new Error(errors[data.error?.code] || errors.invalid_media);
+                entries.push({name:file.name, local:data.local, type:data.type});
+                continue;
+            }
+            if (file.size > 16 * 1024 * 1024) throw new Error(t("Images and documents must be at most 16 MB each."));
             if (/\.(txt|md|json)$/i.test(file.name)) {
                 const text = await file.text();
                 if (text.length > 128000) throw new Error(t("Limit each document to 128,000 characters."));
-                pending.push({name:file.name, text, ref:"chat-document:" + crypto.randomUUID()});
-            } else if (/^image\/(png|jpeg|webp)$/.test(file.type)) {
+                entries.push({name:file.name, text, ref:"chat-document:" + crypto.randomUUID()});
+            } else if (/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
                 const bitmap = await createImageBitmap(file);
-                try { pending.push(composerImage(bitmap, file.name)); }
+                try { entries.push(composerImage(bitmap, file.name)); }
                 finally { bitmap.close(); }
-            } else throw new Error(t("Select TXT, MD, JSON or a supported image."));
+            } else throw new Error(t("Select an image, video, audio, TXT, MD or JSON file."));
         }
-    } catch (error) { $("#message").textContent = error.message; }
-    finally { event.target.value = ""; reading = false; files(); archive.attachments(current); }
+        if (current === chat && valid()) {
+            pending.push(...entries);
+            $("#message").textContent = "";
+            attachmentsChanged();
+        }
+    } catch (error) {
+        const issue = error instanceof TypeError ? errors.invalid_media : error.message;
+        if (current === chat) $("#message").textContent = issue;
+        return issue;
+    } finally {
+        if (current === chat && !valid() && $("#message").textContent.startsWith(t("Adding reference…"))) {
+            $("#message").textContent = "";
+        }
+        reading = false;
+        update();
+    }
+}
+$("#upload").onchange = event => {
+    const selected = [...event.target.files];
+    event.target.value = "";
+    void addAttachments(selected);
 };
+const dropLayer = $("#dropLayer");
+let dragTarget = null;
+function clearDrop() {
+    dragTarget = null;
+    dropLayer.hidden = true;
+}
+for (const name of ["dragenter", "dragover", "drop"]) document.addEventListener(name, event => {
+    if (name === "drop") clearDrop();
+    const transfer = event.dataTransfer;
+    if (!transfer?.types.includes("Files")) return;
+    if (document.querySelector("dialog[open]")) {
+        clearDrop();
+        if (!event.target.closest?.('dialog input[type="file"]')) event.preventDefault();
+        return;
+    }
+    event.preventDefault();
+    const blocked = attachmentBlock();
+    if (name === "drop") {
+        if (blocked) return void ($("#message").textContent = blocked);
+        const chat = current;
+        void addAttachments([...transfer.files]).then(issue => {
+            if (!issue && chat === current && !document.querySelector("dialog[open]")) input.focus();
+        });
+        return;
+    }
+    dragTarget = event.target;
+    transfer.dropEffect = blocked ? "none" : "copy";
+    if (dropLayer.hidden || dropLayer.dataset.blocked !== blocked) {
+        dropLayer.dataset.blocked = blocked;
+        $("#dropTitle").textContent = blocked || t("Drop to attach to this chat");
+        $("#dropTypes").textContent = blocked ? "" : t("Images, video, audio, TXT, MD or JSON · Up to 4 files");
+        dropLayer.hidden = false;
+    }
+});
+document.addEventListener("dragleave", event => {
+    if (event.target === dragTarget && !event.relatedTarget) clearDrop();
+});
+document.addEventListener("dragend", clearDrop);
+window.addEventListener("blur", clearDrop);
+document.addEventListener("keydown", event => { if (event.key === "Escape") clearDrop(); });
+input.addEventListener("paste", event => {
+    if (!event.clipboardData?.files.length) return;
+    event.preventDefault();
+    void addAttachments([...event.clipboardData.files]);
+});
 input.oninput = () => {
     current.draft = input.value;
     archive.edit(current);
@@ -445,7 +584,6 @@ $("form").onsubmit = event => {
     return sendMessage();
 };
 async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
-    if (!$("#creation").hidden && !active) return $("#plan").click();
     if (active) {
         if (stopping) return;
         const id = active;
@@ -520,14 +658,15 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
         (lastPlan && !lastPlan.goal_state && lastPlan.activity.findLast(e => e.steps).steps);
     const last = plain.at(-1);
     const target = !current.roleplay && last?.existing_job && window.creationTarget?.(last.existing_job);
+    const resultOverride = target && window.jobResultOverride?.(target.id);
     let interrupted;
     if (!current.roleplay && last?.incomplete && last.activity?.length && plain.at(-2)?.role === "user") {
         const receipts = last.activity.filter(e => e.state === "done" || e.state === "failed").slice(-8)
             .map(({name,state,path,operation,exitCode}) => ({name,state,path,operation,exitCode}));
         interrupted = JSON.stringify({goal:plain.at(-2).text.slice(0,900), receipts}).slice(0,2400);
     }
-    const images = sources();
-    const docs = pending.filter(t => !t.url && !t.job).map(t => ({...t}));
+    const references = sources();
+    const docs = pending.filter(t => !t.url && !t.job && !t.local).map(t => ({...t}));
     history.push({role:"user", content:prompt});
     const user = {role:"user", text:prompt, names:pending.map(t => t.name)};
     const answer = {role:"assistant", text:"", reasoning:"", activity:[], incomplete:true};
@@ -555,11 +694,12 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
     show(chat);
     const saved = archive.save(chat);
     const body = {messages:history, documents:docs, request_id:stream.id, chat:chat.id,
-        system_prompt:stream.prompt, sources:images, local_file_workspace:!!binding, thinking:!!chat.thinking,
+        system_prompt:stream.prompt, sources:references, local_file_workspace:!!binding, thinking:!!chat.thinking,
         ...effortFor(chat), ...skillDesk.options(chat),
         activity:true, metrics:true, command_review:!story && !readOnly,
         ...(grant ? {native_grant:grant} : {}),
-        ...(!story ? {coordination:true, workspace_read_only:readOnly, permission:stream.permission,
+        ...(!story ? {coordination:true, workspace_read_only:readOnly, permission:stream.permission, ...resultOptions(chat),
+            ...(resultOverride ? {result_override:resultOverride} : {}),
             ...(goal ? {goal:goal.text} : {}),
             ...(target ? {creation_target:target} : {}),
             ...(results.length ? {recent_jobs:results} : {}),
@@ -672,6 +812,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             stream.status = "";
             if (part.stage) stream.stage = part.stage;
             transcript.receive(stream, part);
+            if (part.tool_result?.name === "comfy_status") window.refreshAgentJobs?.();
             if (chat === current && chat.goal?.turn === stream.id && (part.plan || part.goal_review)) controls.goalProgress();
             if (part.memory) chat.memory = part.memory;
             if (!stream.native && (part.memory || part.plan || part.workers || part.user_reply ||
@@ -709,6 +850,10 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             }
             if (part.castDraft) answer.castDraft = part.castDraft;
             if (part.proposal) {
+                if (body?.followup && body.followup === chat.followup?.trim()) {
+                    chat.followup = "";
+                    if (current === chat) $("#nextStep").value = "";
+                }
                 answer.text += (answer.text ? "\n\n" : "") + t("Task card created. Progress and results will appear below.");
             }
             if (Number.isInteger(part.usage?.completion_tokens)) chat.usage = `${part.usage.completion_tokens} tokens`;
@@ -826,14 +971,14 @@ async function checkConnection() {
                 tr:t, current:folderScope, previewShell:"/preview.html", commandReview:true,
                 browserHost:$("#deskLocal"), onBrowser:explorer.local,
                 onFolderSelected:projectList.assign,
+                onAttachMedia:(file, valid) => addAttachments([file], valid),
                 onAttachImage:(image, file) => {
                     if (active || reading) return t("Wait for the current task before adding an image.");
                     if (pending.length >= 4 || file.size > 16 * 1024 * 1024) return t("Attach up to 4 files, 16 MB each.");
                     const item = composerImage(image, file.name);
                     if (pending.some(entry => entry.url === item.url)) return t("This image is already attached.");
                     pending.push(item);
-                    files();
-                    archive.attachments(current);
+                    attachmentsChanged();
                 },
                 onAccess:(scope, folder) => {
                     if (scope.conversation !== current?.id) return;
@@ -857,6 +1002,7 @@ async function checkConnection() {
         if (backend) $("#model").textContent = `${backend} · ${$("#model").textContent}`;
         $("#model").title = $("#model").textContent;
         vision = data.vision;
+        syncResultOptions();
         if (vision) $("#hint").textContent = t("Chat locally about text, images and documents.");
         if (remote) $("#hint").textContent = t(vision
             ? "The API receives chat, document excerpts, prompts, images and review frames."

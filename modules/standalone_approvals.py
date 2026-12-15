@@ -63,7 +63,7 @@ class GenerationApprovals:
         key = uuid.uuid4().hex
         self.active[key] = dict(chat=job["chat"], job=job["id"], scope=scope, route=target,
                                 label=job.get("cloud", {}).get("host", ""), binding=job["binding"],
-                                remaining=option["limit"] or None, iterate=body.get("iterate") is True)
+                                remaining=option["limit"] or None)
         return key
 
     def matching(self, job, key):
@@ -77,8 +77,7 @@ class GenerationApprovals:
         for key in job.pop("approval_candidates", ()):
             grant = self.matching(job, key)
             if grant:
-                job.update(state="confirmed", approval_id=key, automatic=True,
-                           iterate=grant["iterate"] or bool(job.get("iteration")))
+                job.update(state="confirmed", approval_id=key, automatic=True)
                 return
             old = self.active.get(key)
             if old and target and old["route"][0] == target[0] and old["route"] != target:

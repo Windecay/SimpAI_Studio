@@ -31,7 +31,7 @@ MAX_BYTES = 32 * 1024 * 1024
 def register_draft(jobs, registry, body, *, studio_connected):
     """Only an explicit direct-image request can select a local key from conversation."""
     from modules import standalone_media as media
-    from modules.standalone_conversations import system_prompt
+    from modules.standalone_conversations import result_options, system_prompt
     history = body["messages"]
     instruction = history[-1]["content"]
     if isinstance(instruction, list):
@@ -59,7 +59,7 @@ def register_draft(jobs, registry, body, *, studio_connected):
             return jobs.action(dict(action="plan", chat=chat, source_turn=body["request_id"],
                                     control_vector=body.get("control_vector", ""),
                                     system_prompt=system_prompt(body, jobs.agent.instruction),
-                                    instruction=instruction, history=previous[-24:], preset="", followup="",
+                                    instruction=instruction, history=previous[-24:], preset="", **result_options(body),
                                     task=task, sources=sources, size=args.get("size", SIZES[0]),
                                     profile_revision=profile["revision"]),
                                expected_studio=jobs.studio, expected_binding=jobs.binding)

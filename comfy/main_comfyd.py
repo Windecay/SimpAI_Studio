@@ -999,6 +999,9 @@ async def prompt_worker_loop(q, server_instance, asset_manager, e):
         extra_data = item[3].copy()
         for key in sensitive:
             extra_data[key] = sensitive[key]
+        previews = getattr(server_instance, "simpai_previews", None)
+        if extra_data.pop("simpai_sampling_preview", False) is True and previews:
+            previews.start(prompt_id)
 
         try:
             try:
@@ -1028,6 +1031,8 @@ async def prompt_worker_loop(q, server_instance, asset_manager, e):
             if run.client_id is not None:
                 server_instance.send_sync("executing", {"node": None, "prompt_id": prompt_id}, run.client_id)
         finally:
+            if previews:
+                previews.finish(prompt_id)
             server_instance.workflow_metadata.pop(prompt_id)
 
         execution_time = time.perf_counter() - execution_start_time
@@ -1151,6 +1156,11 @@ def hijack_progress(server_instance):
         if node_id is None and executing_context is not None:
             node_id = executing_context.node_id
         comfy.model_management.throw_exception_if_processing_interrupted()
+        # The legacy last_prompt_id fallback may refer to a different concurrent run.
+        if prompt_id is not None and preview_image is not None:
+            previews = getattr(server_instance, "simpai_previews", None)
+            if previews:
+                previews.update(prompt_id, preview_image)
         if prompt_id is None:
             prompt_id = server_instance.last_prompt_id
         if node_id is None:
@@ -1330,13 +1340,18 @@ def start_comfyui(asyncio_loop=None, *, gpu_host=None):
         "simpai_workflow_diagnostics", os.path.join(target_dir, "modules", "agent_workflow_diagnostics.py"))
     diagnostics = importlib.util.module_from_spec(diagnostics_spec)
     diagnostics_spec.loader.exec_module(diagnostics)
+    preview_spec = importlib.util.spec_from_file_location(
+        "simpai_sampling_preview", os.path.join(target_dir, "modules", "agent_sampling_preview.py"))
+    preview_module = importlib.util.module_from_spec(preview_spec)
+    preview_spec.loader.exec_module(preview_module)
+    prompt_server.simpai_previews = preview_module.ComfyPreviews()
     prompt_server.simpai_standalone_id = uuid.uuid4().hex
     prompt_server.simpai_gpu_host = gpu_host
 
     @prompt_server.routes.get("/simpai/standalone")
     async def standalone_info(request):
         info = {"service": "SimpAI ComfyD", "instance": prompt_server.simpai_standalone_id, "pid": os.getpid(),
-                "gpu_group": gpu_host.group_id() if gpu_host else ""}
+                "gpu_group": gpu_host.group_id() if gpu_host else "", "sampling_previews": True}
         prompt_id = request.query.get("prompt_id")
         if prompt_id:
             queue = prompt_server.prompt_queue
@@ -1362,6 +1377,11 @@ def start_comfyui(asyncio_loop=None, *, gpu_host=None):
                 info["state"] = ("running" if any(item[1] == prompt_id for item in running) else
                                  "queued" if any(item[1] == prompt_id for item in pending) else "unknown")
             info["prompt_id"] = prompt_id
+            after = request.query.get("after_preview_serial", "")
+            if info["state"] == "running" and after.isdecimal() and len(after) <= 16:
+                frame = prompt_server.simpai_previews.latest(prompt_id, int(after))
+                if frame:
+                    info["sampling_preview"] = frame
         return web.json_response(info)
 
     prompt_server.add_routes()

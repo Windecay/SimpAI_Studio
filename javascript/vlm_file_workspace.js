@@ -3,6 +3,8 @@
 
     const TEXT_SUFFIX = /\.(?:txt|md|py|html?|json|css|m?js|ts|csv|toml|ya?ml)$/i;
     const IMAGE_SUFFIX = /\.(?:png|jpe?g|jfif|webp|gif|bmp|avif)$/i;
+    const avType = name => /\.(?:mp4|webm|mov|mkv)$/i.test(name) ? 'video'
+        : /\.(?:wav|mp3|flac|ogg|m4a|weba)$/i.test(name) ? 'audio' : '';
     const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
     const SKIP = new Set(['node_modules', '__pycache__', 'venv', 'dist', 'build']);
     const IO_BLOCK_BYTES = 1024 * 1024;
@@ -273,7 +275,7 @@
             ...(extended ? {size_bytes:file.size} : {}) };
     }
 
-    async function list(root, args, check, limit = 12) {
+    async function list(root, args, check, limit = 12, showMedia = false) {
         const path = args.directory || '';
         const parts = pathParts(path);
         const handle = await directory(root, parts, check);
@@ -285,14 +287,15 @@
         for await (const entry of handle.values()) {
             check();
             if (++scanned > MAX_DIRECTORY_ENTRIES) { limited = true; break; }
-            const image = entry.kind === 'file' && imageFilename(entry.name) && !parts.some(blockedFilename);
+            const media = entry.kind === 'file' && !parts.some(blockedFilename) && !blockedFilename(entry.name)
+                && (imageFilename(entry.name) ? 'image' : showMedia && avType(entry.name));
             if (parts.length >= 12 || !allowedName(entry.name)
-                || (entry.kind === 'file' && !textFilename(entry.name) && !image)) continue;
+                || (entry.kind === 'file' && !textFilename(entry.name) && !media)) continue;
             const relative = path ? `${path}/${entry.name}` : entry.name;
             if (relative.length > 512) continue;
             if (eligible++ < offset) continue;
             if (items.length === limit) break;
-            items.push({ path: relative, kind: entry.kind, ...(image ? { media_type: 'image' } : {}) });
+            items.push({ path: relative, kind: entry.kind, ...(media ? { media_type: media } : {}) });
         }
         return { items, next_offset: eligible > offset + items.length ? offset + items.length : null, limited };
     }
@@ -533,7 +536,7 @@
     }
 
     function create(opener, { tr, current, switchToFreeChat, onRestore, previewShell, commandReview = false,
-                              localCommands, onAccess, browserHost, onBrowser, onFolderSelected, onAttachImage }) {
+                              localCommands, onAccess, browserHost, onBrowser, onFolderSelected, onAttachImage, onAttachMedia }) {
         if (!opener) return null;
         const sessions = new Map();
         // Deliberately never persisted. Re-selecting the folder creates a new binding.
@@ -618,6 +621,20 @@
             return record?.key === id && record.root?.kind === 'directory' ? record : null;
         }
 
+        // The standalone app may prefill a verified path, never an execution grant.
+        // A project label or a restored chat alone does not establish folder identity.
+        async function projectDirectory(session, directory = '') {
+            const {project, owner} = session.scope;
+            if (!onFolderSelected || !project || !session.root || session.readOnly) return '';
+            const saved = await savedProject(project, owner);
+            if (!saved || (saved.root !== session.root && !await session.root.isSameEntry?.(saved.root))) return '';
+            if (directory) {
+                if (sessionFor(session.scope) !== session || session.permission !== 'granted') return '';
+                await writeStoredSession({...saved, verifiedDirectory: directory});
+            }
+            return directory || (typeof saved.verifiedDirectory === 'string' ? saved.verifiedDirectory : '');
+        }
+
         function persistSession(session, rememberProject = false) {
             const id = key(session.scope);
             loadedSessions.add(id);
@@ -626,9 +643,10 @@
             const shared = rememberProject && project ? {
                 key: projectKey(owner, project), root: session.root, readOnly: session.readOnly === true,
             } : null;
-            const next = previous.catch(() => {}).then(() => writeStoredSession({
-                ...sessionRecord(session), ...(project ? {project} : {}),
-            }, shared));
+            const next = previous.catch(() => {}).then(async () => {
+                if (shared) shared.verifiedDirectory = await projectDirectory(session).catch(() => '');
+                return writeStoredSession({...sessionRecord(session), ...(project ? {project} : {})}, shared);
+            });
             persistenceChains.set(id, next);
             next.finally(() => {
                 if (persistenceChains.get(id) === next) persistenceChains.delete(id);
@@ -772,6 +790,10 @@
             previewFrame = null;
             browserView?.thumbnails?.disconnect();
             if (browserView?.image) URL.revokeObjectURL(browserView.image.src);
+            if (browserView?.player) {
+                browserView.player.pause();
+                URL.revokeObjectURL(browserView.player.src);
+            }
             const display = browserEl('browse-preview-frame');
             display?.replaceChildren();
             display?.classList.remove('is-image');
@@ -893,7 +915,8 @@
             const sameFile = browserView?.session === session && browserView.path === path && browserView.file === file;
             const html = file && previewable(path);
             const picture = file && imageFilename(path.split('/').at(-1));
-            const preview = picture || (html && Boolean(requestedPreview ?? (sameFile && browserView.preview)));
+            const av = file && onAttachMedia && avType(path);
+            const preview = Boolean(picture || av || (html && (requestedPreview ?? (sameFile && browserView.preview))));
             const preserveScroll = !trigger && sameFile && browserView.page === page && browserView.preview === preview;
             if (!preview) exitPreviewFullscreen();
             unmountPreview();
@@ -907,10 +930,11 @@
             const copy = browserEl('browse-copy');
             copy.hidden = !file || preview;
             copy.disabled = true;
-            browserEl('browse-preview-tools').hidden = !html && !picture;
+            browserEl('browse-preview-tools').hidden = !html && !picture && !av;
             browserEl('browse-show-source').parentElement.hidden = !html;
             const attach = browserEl('browse-attach');
-            attach.hidden = !picture || !onAttachImage;
+            attach.hidden = !av && (!picture || !onAttachImage);
+            attach.textContent = tr(av ? 'Add as reference' : 'Add image to chat');
             attach.disabled = true;
             browserEl('browse-show-source').setAttribute('aria-pressed', String(!preview));
             browserEl('browse-show-preview').setAttribute('aria-pressed', String(preview));
@@ -948,7 +972,28 @@
             try {
                 if (await session.root.queryPermission({ mode: 'read' }) !== 'granted') fail('permission_denied');
                 check();
-                if (picture) {
+                if (av) {
+                    const parts = pathParts(path);
+                    if (parts.some(blockedFilename)) fail('invalid_path');
+                    const parent = await directory(session.root, parts.slice(0, -1), check);
+                    const snapshot = await fileSnapshot(await parent.getFileHandle(parts.at(-1)), check);
+                    if (snapshot.size > 80 * 1024 * 1024) fail('media_too_large');
+                    const player = view.player = document.createElement(av);
+                    player.controls = true;
+                    player.preload = 'metadata';
+                    player.src = URL.createObjectURL(snapshot);
+                    player.onerror = () => {
+                        if (valid()) info.textContent = tr('Preview unavailable. You can still add this reference.');
+                    };
+                    view.snapshot = snapshot;
+                    const display = browserEl('browse-preview-frame');
+                    display.classList.add('is-image');
+                    display.replaceChildren(player);
+                    display.hidden = false;
+                    attach.disabled = false;
+                    browserEl('browse-fullscreen').disabled = false;
+                    info.textContent = `${(snapshot.size / 1048576).toFixed(1)} MB`;
+                } else if (picture) {
                     const snapshot = await imageSnapshot(session.root, path, check);
                     check();
                     const image = view.image = new Image();
@@ -1007,13 +1052,13 @@
                     info.textContent = partial ? '' : result.text
                         ? format('Lines: {lines}', { lines: lineCount(result.text) }) : tr('This file is empty.');
                 } else {
-                    const result = await list(session.root, { directory: path }, check, MAX_DIRECTORY_ENTRIES);
+                    const result = await list(session.root, { directory: path }, check, MAX_DIRECTORY_ENTRIES, !!onAttachMedia);
                     check();
                     const collator = new Intl.Collator(undefined, { numeric: true });
                     result.items.sort((a, b) => a.kind === b.kind ? collator.compare(a.path, b.path) : a.kind === 'directory' ? -1 : 1);
                     entries.innerHTML = result.items.map(entry => `
                         <button type="button" data-file-workspace-entry="${escape(entry.path)}" data-entry-kind="${entry.kind}" ${entry.media_type === 'image' ? 'data-entry-image' : ''} title="${escape(entry.path)}">
-                          <i class="fa-solid ${entry.kind === 'directory' ? 'fa-folder' : entry.media_type === 'image' ? 'fa-file-image' : 'fa-file-lines'}" aria-hidden="true"></i>
+                          <i class="fa-solid ${entry.kind === 'directory' ? 'fa-folder' : entry.media_type ? 'fa-file-' + entry.media_type : 'fa-file-lines'}" aria-hidden="true"></i>
                           <span dir="auto">${escape(entry.path.split('/').at(-1))}</span>
                           ${entry.kind === 'directory' ? '<i class="fa-solid fa-chevron-right" aria-hidden="true"></i>' : ''}
                         </button>`).join('');
@@ -1025,7 +1070,9 @@
             } catch (error) {
                 if (valid() && !timedOut) {
                     pages.hidden = true;
-                    info.textContent = tr(picture
+                    info.textContent = tr(av
+                        ? error?.code === 'media_too_large' ? 'Video and audio files must be at most 80 MB each.' : 'Could not open this file. Refresh and try again.'
+                        : picture
                         ? error?.code === 'image_too_large' ? 'Image preview supports files up to 64 MB.' : 'Could not open this image.'
                         : preview
                         ? error?.code === 'preview_invalid_text' ? errors.invalid_text : 'Could not open the page preview.'
@@ -1390,20 +1437,21 @@
             if (entry) { void browse(entry, button.dataset.entryKind === 'file', button); return; }
             switch (button.dataset.fileWorkspace) {
                 case 'browse-attach': {
-                    if (!view.snapshot || !onAttachImage || button.disabled) return;
+                    if (!view.snapshot || !(view.player ? onAttachMedia : onAttachImage) || button.disabled) return;
                     const valid = () => view === browserView && browserIsCurrent(view);
                     button.disabled = true;
                     try {
                         const permission = await view.session.root.queryPermission({ mode: 'read' });
                         if (!valid()) return;
                         if (permission !== 'granted') fail('permission_denied');
-                        const issue = await onAttachImage(view.image, view.snapshot, valid);
+                        const issue = view.player ? await onAttachMedia(view.snapshot, valid)
+                            : await onAttachImage(view.image, view.snapshot, valid);
                         if (!valid()) return;
-                        browserEl('browse-info').textContent = issue || tr('Image added to the next message.');
+                        browserEl('browse-info').textContent = issue || tr(view.player ? 'Reference added.' : 'Image added to the next message.');
                         if (!issue && !browserHost && !panel.classList.contains('is-file-browser-docked')) closeBrowser(true);
                     } catch (error) {
                         if (valid()) browserEl('browse-info').textContent = tr(error?.code === 'permission_denied'
-                            ? errors.permission_denied : 'Could not attach this image.');
+                            ? errors.permission_denied : view.player ? 'Could not add this reference.' : 'Could not attach this image.');
                     } finally {
                         if (valid()) button.disabled = false;
                     }
@@ -1695,6 +1743,10 @@
             },
             browseFolder: () => attachment() ? browse('') : open(),
             selectedRoot: scope => attachment(scope) ? sessionFor(scope).root : null,
+            projectDirectory(scope, folder, directory) {
+                if (!folder || attachment(scope) !== folder) return Promise.resolve('');
+                return projectDirectory(sessionFor(scope), directory).catch(() => '');
+            },
             async connectProject(root, project, readOnly = false) {
                 const scope = current();
                 if (!onFolderSelected || !scope.chat || busy || activeWrites) return false;

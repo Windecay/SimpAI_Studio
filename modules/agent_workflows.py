@@ -62,6 +62,7 @@ FILE_INPUTS = {
     "LoadImage": {"image": "image"},
     "LoadImageMask": {"image": "image"},
     "LoadVideo": {"file": "video"},
+    "LoadAudio": {"audio": "audio"},
 }
 OUTPUT_NODES = {
     "SaveImage": "image", "PreviewImage": "image",

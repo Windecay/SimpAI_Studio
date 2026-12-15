@@ -37,6 +37,13 @@
   <script defer src="/jobs.js"></script>
 </head>
 <body>
+  <div id="dropLayer" hidden role="status">
+    <div>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+      <strong id="dropTitle"></strong>
+      <span id="dropTypes"></span>
+    </div>
+  </div>
   <aside>
     <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M6 29 19 6l5 9-8 14H6Zm16 0 6-10 6 10H22Z"/></svg>SimpAI <b>Agent</b></div>
     <button id="new" disabled>＋ New chat</button>
@@ -132,13 +139,24 @@
       </div>
       <div id="generationGrants" hidden aria-live="polite"></div>
       <section id="creation" hidden>
-        <div id="creationServices" role="status"></div>
+        <div id="creationBar">
+          <div class="creation-info">
+            <div id="creationServices" role="status"></div>
+            <div id="creationGuide" role="status"></div>
+          </div>
+          <div id="creationAction"></div>
+        </div>
         <div class="choices">
           <select id="medium" aria-label="Output">
             <option value="text_to_image">Image</option><option value="text_to_video">Video</option>
             <option value="image_edit">Edit image</option><option value="multi_image_edit">Edit multiple images</option>
             <option value="image_object_transfer">Transfer from reference</option>
             <option value="image_to_video">Image to video</option><option value="multi_image_to_video">Images to video</option>
+            <option value="video_audio_to_video">Reference video</option>
+            <option value="image_audio_to_video">Image and audio to video</option>
+            <option value="audio_to_video">Audio to video</option>
+            <option value="video_edit">Edit video</option><option value="video_extend">Extend video</option>
+            <option value="video_upscale">Upscale video</option><option value="audio_to_music">Audio to music</option>
             <option value="studio_workflow">ComfyD · Studio</option><option value="workflow">ComfyD · Standalone</option>
             <option value="cloud">Image API · Direct</option>
           </select>
@@ -148,11 +166,17 @@
           <select id="combination" aria-label="Model settings"><option value="">Preset defaults</option><option value="profile">Choose saved profile</option><option value="lora">Choose LoRA</option></select>
           <select id="workflowMode" hidden aria-label="Workflow action"><option value="original">Use original JSON</option><option value="edit">Edit with Agent</option><option value="new">Write with Agent</option></select>
           <input id="workflow" type="file" hidden accept=".json" aria-label="ComfyD workflow">
+          <button id="workflowFile" type="button" hidden></button>
           <button id="pickWorkflow" type="button" hidden>Workflow library</button>
           <button id="plan" type="button">Preview</button>
           <button id="dismiss" type="button" aria-label="Close">×</button>
         </div>
-        <input id="nextStep" maxlength="2000" placeholder="After generation: review the result and suggest improvements">
+        <div id="resultOptions" role="group" aria-label="After generation in this chat">
+          <label><input id="autoReview" type="checkbox" role="switch"><span>Review after generation</span></label>
+          <label><input id="autoImprove" type="checkbox" role="switch"><span>Improve if the goal is missed</span></label>
+          <span id="reviewScope"></span>
+        </div>
+        <input id="nextStep" hidden maxlength="2000" aria-label="Review instructions" placeholder="What should the review focus on? (optional)">
         <div id="connection" role="status"></div>
         <p id="creationHint">Describe the result below. Task history is saved on this computer.</p>
       </section>
@@ -173,7 +197,7 @@
         <div id="files"></div>
         <textarea id="compose" rows="2" maxlength="24000" placeholder="Type a message. Shift + Enter for a new line." aria-label="Message" disabled></textarea>
         <div class="actions">
-          <input id="upload" type="file" multiple hidden accept=".txt,.md,.json,image/png,image/jpeg,image/webp">
+          <input id="upload" type="file" multiple hidden accept=".txt,.md,.json,image/png,image/jpeg,image/webp,.mp4,.webm,.mov,.mkv,.wav,.mp3,.flac,.ogg,.m4a,.weba">
           <button id="attach" type="button">＋ Attach</button>
           <button id="folder" type="button" hidden>Local files</button>
           <button id="think" type="button" aria-pressed="false">Thinking</button>

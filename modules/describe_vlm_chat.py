@@ -4279,7 +4279,7 @@ def _restore_creative_lora_tags(prompt, original):
     return "\n".join([text, *tags]).strip()
 
 
-def _format_creative_h3_action(action, runtime_payload, payload, stream_callback=None):
+def _format_creative_h3_action(action, runtime_payload, payload, stream_callback=None, *, force_rewrite=False, retry=False):
     if action.get("type") != "generate_image" or action.get("direct_run"):
         return action
     if (action.get("execution_plan") or {}).get("status") in {
@@ -4295,7 +4295,7 @@ def _format_creative_h3_action(action, runtime_payload, payload, stream_callback
     encoder_prompt = LORA_TAG_PATTERN.sub("", prompt).strip()
     validation = minimax_h3_prompt_compiler.validate_prompt(encoder_prompt, target)
     error = ""
-    if not validation["ok"]:
+    if force_rewrite or not validation["ok"]:
         from modules import canvas_vlm_agent
 
         # Use the selected model in a separate, stateless rewrite with the actual media order.
@@ -4333,6 +4333,14 @@ def _format_creative_h3_action(action, runtime_payload, payload, stream_callback
             "disable_thinking": True,
             "disable_llm_draft_retry": True,
         })
+        if retry and validation["mode"] != minimax_h3_prompt_compiler.MODE_R2I:
+            params["prompt"] += (
+                "\n\nThe previous rewrite did not pass validation. Return the complete corrected prompt only. "
+                "Check the timeline against the runtime duration. For a new timeline, start with [Shot 1] "
+                "without a timestamp. Every later shot must begin with [Shot N] At MM:SS.mmm, using two digits "
+                "for minutes and seconds and three for milliseconds. Start times must increase strictly and "
+                "stay below the target duration. Keep the requested events and all reference bindings."
+            )
         params.pop("system_prompt", None)
         rewrite_payload["params"] = params
         rewrite_payload["conversation_id"] = params["conversation_id"]
@@ -4393,7 +4401,11 @@ def _run_creative_prompt_reformat(payload):
         {"node_id": f"creative_prompt:{item.get('ref')}", "type": item.get("type") or "image", "asset": item.get("asset") or {}}
         for item in media
     ]
-    formatted = _format_creative_h3_action(action, runtime_payload, payload)
+    formatted = _format_creative_h3_action(
+        action, runtime_payload, payload,
+        force_rewrite=payload.get("force_rewrite") is True,
+        retry=payload.get("retry_prompt") is True,
+    )
     state = formatted.get("prompt_reformat") or {}
     return {
         "ok": state.get("state") != "failed",

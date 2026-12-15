@@ -2,11 +2,12 @@
 (() => {
     const studio = $("#creation"), presets = $("#preset"), plan = $("#plan"), notice = $("#connection");
     const medium = $("#medium"), workflow = $("#workflow");
-    const mode = $("#workflowMode");
+    const mode = $("#workflowMode"), workflowFile = $("#workflowFile");
+    workflowFile.onclick = () => workflow.click();
     const isWorkflow = () => ["studio_workflow","workflow"].includes(medium.value);
     const jobs = new Map();
     const states = {
-        proposed:"Approve preview to send the selected images to the generation service.",
+        proposed:"Approve preview to send the selected references to the generation service.",
         choosing:"Choose settings before preview",
         planning:"Preparing prompt and checking models", ready:"Review the prompt before generating",
         confirmed:"Checking the approved plan", submitting:"Submitting to Studio", waiting:"Generating in Studio",
@@ -46,9 +47,9 @@
         missing_model:"A model required by this workflow is missing.",
         missing_node:"A required workflow node is missing.",
         node_not_approved:"This workflow includes unsupported nodes.",
-        needs_asset_binding:"Attach one image per image input, in node order. Video files cannot be bound here.",
-        workflow_asset_changed:"The input changed. Attach the image and preview again.",
-        workflow_upload_failed:"Could not upload the reference image.",
+        needs_asset_binding:"Check the number of images, videos and audio files required by the workflow.",
+        workflow_asset_changed:"The input changed. Attach the file and preview again.",
+        workflow_upload_failed:"Could not upload the reference file.",
         insufficient_scope:"Pair with Studio again to allow media uploads and workflow imports.",
         invalid_workflow_edit:"The requested node edit is invalid. Check the workflow and try again.",
         workflow_unchanged:"The proposed workflow is unchanged. Specify which nodes or settings to change.",
@@ -70,14 +71,20 @@
         repeated:"The result matches an earlier version. Iteration stopped.", limit:"Revision limit reached"};
     function iterationOptions(job, after) {
         const panel = node("div", "", "iteration-options");
-        const label = node("label"), enabled = node("input");
+        const choice = node("select");
         const finalVersion = job.iteration === job.iteration_limit;
-        enabled.type = "checkbox";
-        enabled.checked = after || !!job.iteration;
-        enabled.className = "assess-toggle";
-        label.append(enabled, node("span", t(finalVersion ? "Check this final version against the goal"
-            : "Prepare another draft if the result misses the goal")));
-        if (!after) panel.append(label);
+        if (!after) {
+            const label = node("label", t("After this task"));
+            choice.className = "result-mode";
+            choice.append(new Option(t("Finish without review"),"off"),
+                new Option(t(vision && job.task !== "audio_to_music" ? "Review only" : "Summarize only"),"review"));
+            if ((job.can_iterate || finalVersion) && !job.batch_total) {
+                choice.append(new Option(t(finalVersion ? "Check this final version against the goal" : "Review and improve"),"improve"));
+            }
+            choice.value = job.iterate && choice.options.length > 2 ? "improve" : job.auto_review ? "review" : "off";
+            label.append(choice);
+            panel.append(label);
+        }
         const fields = node("div");
         const goal = node("input");
         goal.type = "text"; goal.maxLength = 1200; goal.value = job.goal || "";
@@ -97,10 +104,10 @@
             "Up to two revisions per result."), "job-state"));
         if (remote && job.task === "workflow" && !finalVersion) fields.append(node("div",
             t("The API model receives sampled results and, if needed, the graph and node settings."), "job-state"));
-        fields.hidden = !enabled.checked;
-        enabled.onchange = () => { fields.hidden = !enabled.checked; };
+        fields.hidden = !after && choice.value !== "improve";
+        choice.onchange = () => { fields.hidden = choice.value !== "improve"; };
         panel.append(fields);
-        return {panel, values:() => ({chat:job.chat, iterate:enabled.checked, goal:goal.value.trim(),
+        return {panel, values:() => ({auto_review:after || choice.value !== "off", iterate:after || choice.value === "improve", goal:goal.value.trim(),
             ...(pick.value ? {index:Number(pick.value)} : {})})};
     }
     function comparison(job, row) {
@@ -160,34 +167,60 @@
             : "The model can revise a copy. Review it before running.")));
         return report;
     }
-    for (const el of document.querySelectorAll("#creation option,#plan,#creation p")) el.textContent = t(el.textContent);
+    for (const el of document.querySelectorAll("#creation option,#plan,#creation p,#resultOptions label span")) el.textContent = t(el.textContent);
     $("#create").textContent = t("Studio creation");
     const call = async data => (await request("/jobs", data)).json();
     const routes = {cloud:"Image API · Direct", studio_cloud:"Image API · Studio account", studio:"Studio presets",
         studio_workflow:"ComfyD · Studio", comfy:"ComfyD · Standalone"};
     let grants = [];
-    // Job cards and messages are restored independently. Show one live card at
-    // the most recent reply about that job, even after a refresh or status query.
+    // Messages and cards arrive separately. Rebuild their original positions without
+    // remounting active replies, previews, or the media player on a status update.
     window.orderJobCards = (chat, mounted = false) => {
-        const cards = new Map(), replies = new Map();
+        const cards = [], inputs = new Map(), replies = new Map(), turns = new Map(), plain = [];
         for (const item of chat.turns) {
-            if (item.job) cards.set(item.job, item);
-            if (item.existing_job) replies.set(item.existing_job, item);
-        }
-        if (!cards.size || !replies.size) return;
-        const ordered = [];
-        for (const item of chat.turns) {
-            if (item.job && replies.has(item.job)) continue;
-            ordered.push(item);
-            if (item.existing_job && replies.get(item.existing_job) === item && cards.has(item.existing_job)) {
-                ordered.push(cards.get(item.existing_job));
+            if (item.job) cards.push(item);
+            else if (item.jobInput) inputs.set(item.jobInput, item);
+            else {
+                plain.push(item);
+                if (item.turnId) turns.set(item.turnId, plain.length);
+                if (item.existing_job) replies.set(item.existing_job, plain.length);
             }
+        }
+        if (!cards.length) return;
+        const groups = new Map(), positions = new Map();
+        cards.sort((a,b) => jobs.get(a.job).created - jobs.get(b.job).created);
+        let earlierRows = 0;
+        for (const card of cards) {
+            const job = jobs.get(card.job), source = turns.get(job.source_turn);
+            const anchor = turns.get(job.after_turn) ?? source;
+            let at = replies.get(job.id) ?? positions.get(job.parent_id);
+            if (at == null && anchor != null) at = anchor + Number(plain[anchor]?.role === "assistant");
+            if (at == null && job.after_turn === "") at = 0;
+            if (at == null && job.history_count < 24) {
+                // Older panel jobs kept a bounded history that included earlier cards.
+                at = Math.max(0, job.history_count - earlierRows);
+                if (plain[at]?.role === "assistant") at++;
+            }
+            at = Math.min(at ?? plain.length, plain.length);
+            positions.set(job.id, at);
+            if (!groups.has(at)) groups.set(at, []);
+            const group = groups.get(at);
+            if (!source && inputs.has(job.id)) group.push(inputs.get(job.id));
+            group.push(card);
+            earlierRows += !source && inputs.has(job.id) ? 2 : 1;
+        }
+        const ordered = [];
+        for (let i = 0; i <= plain.length; i++) {
+            if (groups.has(i)) ordered.push(...groups.get(i));
+            if (i < plain.length) ordered.push(plain[i]);
         }
         if (mounted) {
             const nodes = new Map(chat.turns.map((item, i) => [item, messages.children[i]]));
-            for (const [id, reply] of replies) {
-                const card = nodes.get(cards.get(id)), anchor = nodes.get(reply);
-                if (card && anchor && anchor.nextElementSibling !== card) anchor.after(card);
+            for (let i = ordered.length - 1; i >= 0; i--) {
+                const item = ordered[i];
+                if (!item.job && !item.jobInput) continue;
+                const el = nodes.get(item), next = nodes.get(ordered[i + 1]) || null;
+                if (el && el.nextElementSibling !== next) messages.insertBefore(el, next);
             }
         }
         chat.turns = ordered;
@@ -198,12 +231,61 @@
             return {id, revision:job.revision};
         }
     };
+    window.jobResultOverride = id => [...messages.querySelectorAll(".job[data-state=ready]")]
+        .find(row => row.dataset.job === id)?.resultOptions?.();
     // Only fetch nearby previews. A long chat may contain hundreds of older results.
     const previews = new IntersectionObserver(entries => {
         for (const {target, isIntersecting} of entries) {
             if (isIntersecting && target.isConnected && !target.disabled) target.click();
         }
     }, {root:$("#scroll"), rootMargin:"480px"});
+    const sampling = new IntersectionObserver(entries => {
+        for (const {target, isIntersecting} of entries) {
+            target.classList.toggle("nearby", isIntersecting);
+            if (isIntersecting) loadSamplingFrame(target);
+        }
+    }, {root:$("#scroll"), rootMargin:"480px"});
+    async function loadSamplingFrame(figure) {
+        const {job, frame} = figure.dataset;
+        if (!figure.isConnected || document.hidden || !figure.classList.contains("nearby") ||
+            figure.dataset.loaded === frame || figure.dataset.loading === frame) return;
+        figure.dataset.loading = frame;
+        let url;
+        try {
+            const response = await request(`/sampling-preview/${job}/${frame}`);
+            const image = new Image();
+            image.alt = figure.querySelector("figcaption").textContent;
+            image.src = url = URL.createObjectURL(await response.blob());
+            await image.decode();
+            if (!figure.isConnected || figure.dataset.frame !== frame || jobs.get(job)?.preview_id !== frame) return;
+            const pane = $("#scroll"), bottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 100;
+            const old = figure.querySelector("img");
+            if (old) {
+                URL.revokeObjectURL(old.src);
+                old.replaceWith(image);
+            } else figure.prepend(image);
+            figure.dataset.loaded = frame;
+            url = null;
+            if (bottom) pane.scrollTop = pane.scrollHeight;
+        } catch {
+            // A newer frame or the finished output may already have replaced this frame.
+        } finally {
+            if (url) URL.revokeObjectURL(url);
+            if (figure.dataset.loading === frame) delete figure.dataset.loading;
+        }
+    }
+    function samplingFigure(job) {
+        const old = [...messages.querySelectorAll(".job-sampling")].find(el => el.dataset.job === job.id);
+        const figure = old || node("figure", "", "job-sampling");
+        if (!old) {
+            figure.dataset.job = job.id;
+            figure.append(node("figcaption", t(job.task.includes("video") ? "Video sampling preview" : "Sampling preview")));
+            sampling.observe(figure);
+        }
+        figure.dataset.frame = job.preview_id;
+        if (old) queueMicrotask(() => loadSamplingFrame(figure));
+        return figure;
+    }
     async function loadOutput(job, index, button) {
         previews.unobserve(button);
         button.disabled = true;
@@ -212,7 +294,7 @@
             const blob = await (await request(`/result/${job.id}/${index}`)).blob();
             if (!button.isConnected || current.id !== job.chat) return;
             const image = job.assets[index].mime.startsWith("image/");
-            const media = node(image ? "img" : "video");
+            const media = node(image ? "img" : job.assets[index].mime.startsWith("audio/") ? "audio" : "video");
             media.dataset.outputIndex = index;
             if (image) {
                 media.alt = `${t("Result")} ${index + 1}`;
@@ -227,8 +309,28 @@
                 URL.revokeObjectURL(media.src);
                 if (media.isConnected) media.replaceWith(button);
             };
+            const pane = $("#scroll");
+            const pinned = () => pane.scrollHeight - pane.scrollTop - pane.clientHeight < 95;
             media.src = URL.createObjectURL(blob);
+            if (image) {
+                try { await media.decode(); }
+                catch { URL.revokeObjectURL(media.src); return; }
+                if (!button.isConnected || current.id !== job.chat) {
+                    URL.revokeObjectURL(media.src);
+                    return;
+                }
+            }
+            const bottom = pinned();
             button.replaceWith(media);
+            if (bottom) {
+                pane.scrollTop = pane.scrollHeight;
+                if (!image) {
+                    const position = pane.scrollTop;
+                    media.addEventListener("loadedmetadata", () => {
+                        if (media.isConnected && pane.scrollTop >= position - 1) pane.scrollTop = pane.scrollHeight;
+                    }, {once:true});
+                }
+            }
         } catch {
             // Keep the manual retry in place for unavailable or expired assets.
         } finally {
@@ -237,6 +339,18 @@
         }
     }
 
+    window.useJobReference = (job, index) => {
+        if (current.id !== job.chat || active || reading || job.state !== "done") return;
+        if (pending.some(x => x.job === job.id && x.index === index)) return;
+        const type = job.assets[index].mime.split("/")[0];
+        if (pending.length >= 4 || (type !== "image" && pending.filter(x => x.type === type).length >= 3)) {
+            $("#message").textContent = t("Attach up to four files, including up to three videos or three audio files.");
+            return;
+        }
+        pending.push({job:job.id, index, type, name:`${t("Result")} ${index+1} · ${job.instruction.slice(0,24)}`});
+        attachmentsChanged();
+        input.focus();
+    };
     function outputs(job, row) {
         const gallery = node("div", "", "job-gallery");
         const old = [...messages.querySelectorAll(".job")].find(card => card.dataset.job === job.id);
@@ -251,22 +365,10 @@
                 figure.append(view);
                 if (asset.mime.startsWith("image/")) previews.observe(view);
             }
-            if (job.state === "done" && asset.mime.startsWith("image/")) {
-                const reuse = node("button", `${t("Use image")} ${index + 1}`);
-                reuse.onclick = () => {
-                    if (current.id !== job.chat || active || reading) return;
-                    if (pending.length >= 4) return error(new Error("choose_image"));
-                    if (!pending.some(x => x.job === job.id && x.index === index)) {
-                        pending.push({job:job.id, index, name:`${t("Result")} ${index+1} · ${job.instruction.slice(0,24)}`});
-                        files();
-                        archive.attachments(current);
-                    }
-                    if (!studio.hidden && !isWorkflow() && medium.value !== "cloud") {
-                        medium.value = job.backend === "cloud" ? "cloud" : sources().length === 1 ? "image_edit" : "multi_image_edit";
-                        list();
-                    }
-                    input.focus();
-                };
+            const label = {image:"Use image",video:"Use video",audio:"Use audio"}[asset.mime.split("/")[0]];
+            if (job.state === "done" && label) {
+                const reuse = node("button", `${t(label)} ${index + 1}`);
+                reuse.onclick = () => window.useJobReference(job, index);
                 figure.append(reuse);
             }
             gallery.append(figure);
@@ -308,7 +410,7 @@
             bar.append(line);
         }
     };
-    function approvals(job, row, options) {
+    function approvals(job, row) {
         const panel = node("div","","generation-approval");
         const mode = node("select"), limit = node("select");
         mode.ariaLabel = t("Generation approval");
@@ -319,11 +421,9 @@
         limit.value = "5";
         limit.hidden = true;
         const hint = node("div","","job-state");
-        const toggle = options?.panel.querySelector(".assess-toggle");
         mode.onchange = () => {
             const manual = mode.value === "ask";
             limit.hidden = manual;
-            if (!manual && mode.value === "task" && !job.batch_total && toggle && !toggle.checked) toggle.click();
             hint.textContent = manual ? "" : `${t(routes[job.approval_route])} · ${t("Includes this submission. Ends when Agent stops.")}`;
         };
         panel.append(mode,limit,hint);
@@ -348,91 +448,196 @@
         $("#message").textContent = errors[e.message] || t(reasons[e.message] || "Check the service and permissions.");
     }
     let generation = 0, pairing = null, editing = null;
+    const guide = $("#creationGuide"), action = $("#creationAction");
+    const labels = {offline:"Not connected", connecting:"Connecting", pairing:"Pairing required",
+        unavailable:"Unavailable", connected:"Connected"};
+    const service = () => medium.value === "cloud" ? "cloud" : medium.value === "workflow" ? "comfy" : "studio";
+    let connections = {}, lastStatus = "";
+    function showServices() {
+        const selected = service(), create = $("#create");
+        const state = key => (key === selected && studio.dataset.blocked) || connections[key] || "offline";
+        const summary = [selected, state("studio"), state("comfy"), studio.dataset.label].join("|");
+        if (summary === lastStatus) return;
+        lastStatus = summary;
+        const badges = (selected === "comfy" ? ["comfy","studio"] : ["studio","comfy"]).map(key => {
+            const name = key === "studio" ? "Studio" : t("ComfyD · Standalone");
+            const label = (key === selected && studio.dataset.label) || t(labels[state(key)] || "Unavailable");
+            const badge = node("span", `${name}: ${label}`, "creation-service");
+            badge.dataset.state = state(key);
+            if (key === selected) badge.setAttribute("aria-current","true");
+            return badge;
+        });
+        $("#creationServices").replaceChildren(...badges);
+        create.title = badges.map(badge => badge.textContent).join("  ·  ");
+        if (selected === "cloud") delete create.dataset.state;
+        else create.dataset.state = state(selected);
+    }
+    function clearAccess() {
+        clearTimeout(pairing);
+        delete studio.dataset.blocked;
+        delete studio.dataset.label;
+        action.replaceChildren();
+        guide.textContent = "";
+    }
+    function blocked(state, label, message, control) {
+        studio.dataset.blocked = state;
+        studio.dataset.label = t(label);
+        plan.disabled = true;
+        if (!presets.hidden) {
+            presets.disabled = true;
+            presets.replaceChildren(new Option(t(state === "pairing" ? "Presets load after approval" : "Presets unavailable"), ""));
+        }
+        guide.textContent = t(message);
+        action.replaceChildren(control);
+        showServices();
+    }
+    function pairPrompt(serial, reason) {
+        const failed = reason === "pairing_failed", limited = reason === "insufficient_scope";
+        const button = node("button", t(failed ? "Retry pairing" : limited ? "Update permissions" : "Pair with Studio"));
+        button.type = "button";
+        blocked("pairing", failed ? "Pairing failed" : limited ? "More permissions needed" : "Pairing required",
+            failed ? "Authorization was not completed. Try pairing again." :
+            limited ? "Allow the Agent to submit tasks and upload media in Studio." :
+            "Pair to use Studio presets and workflows. Standalone ComfyD is not required.", button);
+        button.onclick = async () => {
+            button.disabled = true;
+            button.textContent = t("Requesting access…");
+            const stale = () => serial !== generation || studio.hidden;
+            const poll = async () => {
+                if (stale()) return;
+                try {
+                    const {pairing: info} = await call({action:"pairing"});
+                    if (stale()) return;
+                    if (!info) return list();
+                    if (info.error) throw new Error(info.error);
+                    if (info.url && action.firstElementChild?.getAttribute("href") !== info.url) {
+                        const link = node("a", t("Open Studio to approve"));
+                        link.href = info.url;
+                        link.target = "_blank";
+                        link.rel = "noopener noreferrer";
+                        blocked("pairing", "Waiting for approval", "Check the code and click Allow in Studio:", link);
+                        guide.append(" ", node("strong",info.code));
+                    }
+                    pairing = setTimeout(poll, 2000);
+                } catch {
+                    if (!stale()) pairPrompt(serial, "pairing_failed");
+                }
+            };
+            try {
+                await call({action:"pair"});
+                await poll();
+            } catch {
+                if (!stale()) pairPrompt(serial, "pairing_failed");
+            }
+        };
+    }
     function workflowOptions() {
         const fresh = mode.value === "new", file = workflow.files[0];
-        workflow.hidden = fresh || !!editing;
+        workflowFile.hidden = fresh;
         plan.disabled = !fresh && !editing && (!file || file.size > 2097152);
-        notice.textContent = editing ? editing.name : file && plan.disabled ? t("Select a workflow JSON up to 2 MB.") : "";
+        notice.textContent = file && plan.disabled ? t("Select a workflow JSON up to 2 MB.") : "";
         $("#creationHint").textContent = t(mode.value === "original"
-            ? "Run the selected workflow without sending its graph to the model. Attach images in node order."
+            ? "Run the original workflow. Add files of the same type in node order."
             : remote ? "The API model receives node settings and the graph for editing. Review the draft before running."
-                     : "Describe the workflow or changes below. Attach images in node order.");
+                     : "Describe the workflow or changes below. Add files of the same type in node order.");
     }
     async function list() {
         const serial = ++generation;
+        syncResultOptions();
+        clearAccess();
+        showServices();
         imageAPI.reset();
         presets.replaceChildren();
+        presets.disabled = true;
         updatePlanLabel();
         plan.disabled = true;
         notice.replaceChildren();
         const direct = isWorkflow();
         $("#pickWorkflow").hidden = !direct;
         mode.hidden = !direct;
-        workflow.hidden = !direct;
+        workflowFile.hidden = !direct || mode.value === "new";
+        const filename = editing?.name || workflow.files[0]?.name;
+        workflowFile.textContent = filename || t("Choose workflow JSON");
+        workflowFile.title = filename ? `${t("Replace workflow")} · ${filename}` : workflowFile.textContent;
         const cloud = medium.value === "cloud";
         presets.hidden = direct || cloud;
         $("#combination").hidden = direct || cloud;
-        if (cloud) return imageAPI.open();
+        if (cloud) {
+            guide.textContent = t("Direct Image API works without Studio or ComfyD.");
+            return imageAPI.open();
+        }
         $("#creationHint").textContent = t(medium.value.startsWith("text_")
             ? "Describe the result below. Task history is saved on this computer."
-            : "Preview sends the selected images to Studio. Attach the target first, then the references.");
-        if (direct) workflowOptions();
-        if (medium.value === "workflow") return;
+            : "Preview sends the selected files to Studio. Add the target first, then the references.");
+        if (medium.value === "workflow") return workflowOptions();
         try {
             if (direct) {
                 await call({action:"connect"});
+                if (generation === serial) workflowOptions();
                 return;
             }
+            presets.append(new Option(t("Loading presets…"), ""));
             const result = await call({action:"presets", task:medium.value,
                 upload:sources().some(x => x.url || jobs.get(x.job)?.backend !== "studio")});
             if (generation !== serial) return;
+            presets.replaceChildren();
             if (result.presets.length) presets.append(new Option(t("Auto-select preset"), ""));
             for (const id of result.presets) presets.append(new Option(id === "GeneralAPIImage"
                 ? t("Image API · Studio account") : id, id));
-            plan.disabled = !presets.options.length;
+            presets.disabled = plan.disabled = !presets.options.length;
             updatePlanLabel();
-            if (plan.disabled) notice.textContent = t("No compatible presets.");
+            if (plan.disabled) presets.append(new Option(t("No compatible presets."), ""));
         } catch (e) {
             if (generation !== serial) return;
-            if (!["pairing_required","insufficient_scope"].includes(e.message)) return error(e);
-            plan.disabled = true;
-            if (e.message === "insufficient_scope") notice.textContent = t(reasons.insufficient_scope);
-            const pair = node("button", t("Pair with Studio"));
-            pair.onclick = async () => {
-                pair.disabled = true;
-                try {
-                    await call({action:"pair"});
-                    const poll = async () => {
-                        if (serial !== generation) return;
-                        try {
-                            const {pairing: info} = await call({action:"pairing"});
-                            if (!info) return list();
-                            if (info.error) throw new Error(info.error);
-                            if (info.url) {
-                                const link = node("a", `${t("Approve in Studio")} · ${info.code}`);
-                                link.href = info.url;
-                                link.target = "_blank";
-                                link.rel = "noopener noreferrer";
-                                notice.replaceChildren(link);
-                            }
-                            pairing = setTimeout(poll, 2000);
-                        } catch (err) { error(err); }
-                    };
-                    await poll();
-                } catch (err) { error(err); }
-            };
-            notice.append(pair);
+            if (["pairing_required","insufficient_scope","authorization_expired","authorization_revoked",
+                "invalid_agent_credential"].includes(e.message)) return pairPrompt(serial, e.message);
+            const retry = node("button", t("Retry"));
+            retry.type = "button";
+            retry.onclick = list;
+            blocked("unavailable", "Unavailable", e.message === "studio_connection_failed" ?
+                "Check that Studio is running in the launcher, then retry." :
+                errors[e.message] || reasons[e.message] || "Check the service and permissions.", retry);
         }
     }
-    let fallbackRoute = false;
-    medium.onchange = () => { fallbackRoute = false; editing = null; workflow.value = ""; mode.value = "original"; list(); };
+    let fallbackRoute = false, referenceBase = "";
+    function withReferences(task) {
+        const types = pending.filter(x => x.job || x.local || x.url).map(x => x.type || "image");
+        const images = types.filter(x => x === "image").length;
+        if (types.includes("video")) {
+            if (["video_edit","video_extend","video_upscale"].includes(task)) return task;
+            return "video_audio_to_video";
+        }
+        if (types.includes("audio")) {
+            if (!images && task === "audio_to_music") return task;
+            return images ? "image_audio_to_video" : "audio_to_video";
+        }
+        if (task.includes("video")) return images > 1 ? "multi_image_to_video" : images ? "image_to_video" : "text_to_video";
+        if (images > 1 && task === "image_object_transfer") return task;
+        return images > 1 ? "multi_image_edit" : images ? "image_edit" : "text_to_image";
+    }
+    function matchAttachments() {
+        if (isWorkflow() || medium.value === "cloud") return false;
+        const base = referenceBase || medium.value;
+        const task = sources().length ? withReferences(base) : base;
+        referenceBase = task === base ? "" : base;
+        if (medium.value === task) return false;
+        medium.value = task;
+        return true;
+    }
+    window.syncCreationInputs = () => {
+        if (!studio.hidden && matchAttachments()) list();
+    };
+    medium.onchange = () => { referenceBase = ""; fallbackRoute = false; editing = null; workflow.value = ""; mode.value = "original"; list(); };
     mode.onchange = () => { if (mode.value === "new") editing = null; list(); };
     workflow.onchange = () => { editing = null; list(); };
     $("#dismiss").onclick = () => {
         generation++;
         imageAPI.reset();
-        clearTimeout(pairing);
+        clearAccess();
         studio.hidden = true;
+        if (referenceBase && !isWorkflow() && medium.value !== "cloud") medium.value = referenceBase;
+        referenceBase = "";
+        showServices();
         editing = null;
         mode.value = "original";
         workflow.value = "";
@@ -442,14 +647,19 @@
         if (!studio.hidden) return $("#dismiss").click();
         studio.hidden = false;
         $("#message").textContent = "";
+        matchAttachments();
         list();
         input.focus();
     };
     window.openCreation = (prompt, video) => {
         if (!current || current.roleplay || active || reading) return;
-        const preferred = video ? "text_to_video" : "text_to_image";
+        const base = video ? "text_to_video" : "text_to_image";
+        const preferred = withReferences(base);
         const enabled = value => [...medium.options].some(o => o.value === value && !o.disabled);
-        if (enabled(preferred)) medium.value = preferred;
+        if (enabled(preferred)) {
+            referenceBase = preferred === base ? "" : base;
+            medium.value = preferred;
+        }
         else if (/Studio/i.test(prompt)) {
             $("#message").textContent = t("Connect Studio to use its presets.");
             return;
@@ -474,12 +684,17 @@
         if (plan.disabled || active || reading || ((!direct || author) && !input.value.trim())) return;
         const refs = sources();
         if (pending.length !== refs.length || (!direct && medium.value.startsWith("text_") && refs.length)) {
-            $("#message").textContent = t("Use an image input task for pictures. Remove document attachments first.");
+            $("#message").textContent = t("Choose a matching reference task and remove document attachments first.");
+            return;
+        }
+        if (medium.value === "cloud" && pending.some(x => ["video","audio"].includes(x.type))) {
+            $("#message").textContent = errors.image_api_images_only;
             return;
         }
         const chat = current, draft = input.value, file = workflow.files[0], followup = $("#nextStep").value;
+        const after_turn = chat.turns.findLast(row => row.turnId)?.turnId || "";
         const system_prompt = chat.system_prompt, skill_names = [...(chat.skill_names || [])], vector = vectorFor(chat);
-        const serial = generation, task = medium.value, fresh = mode.value === "new";
+        const serial = generation, task = medium.value, fresh = mode.value === "new", result = resultOptions(chat);
         const preset = direct ? (fresh ? "Agent.json" : editing?.name || file.name) : presets.value;
         plan.disabled = true;
         try {
@@ -490,11 +705,11 @@
                 {choose_profile:$("#combination").value === "profile", choose_lora:$("#combination").value === "lora"};
             if (serial !== generation || current !== chat) return;
             const imageTask = !refs.length ? "text_to_image" : refs.length === 1 ? "image_edit" : "multi_image_edit";
-            await call({action:"plan", task:direct ? "workflow" : task === "cloud" ? imageTask : task, sources:refs, preset, chat:chat.id, ...extra, ...vector,
-                        instruction:draft.trim() || t("Run the selected workflow."), followup:followup.trim(), history, system_prompt, skill_names});
+            await call({action:"plan", task:direct ? "workflow" : task === "cloud" ? imageTask : task, sources:refs, preset, chat:chat.id, after_turn, ...extra, ...vector,
+                        instruction:draft.trim() || t("Run the selected workflow."), ...result, history, system_prompt, skill_names});
             if (serial === generation && current === chat && input.value === draft && $("#nextStep").value === followup && medium.value === task) {
                 input.value = chat.draft = "";
-                $("#nextStep").value = chat.followup = "";
+                if (result.followup) $("#nextStep").value = chat.followup = "";
                 archive.save(chat);
                 $("#dismiss").click();
             }
@@ -530,7 +745,7 @@
             row.append(node("div", `${name}: ${values[0]} → ${values[1]}`, "job-state"));
         }
         if (job.references?.length) row.append(node("div", job.references.map((ref, i) =>
-            `#${i+1} ${ref.job ? `${t("Result")} ${ref.index+1} · ${jobs.get(ref.job)?.instruction?.slice(0,32) || ref.job.slice(0,6)}` : t("Attachment")}`
+            `#${i+1} ${t(({video:"Video",audio:"Audio"})[ref.type] || "Image")}${ref.job ? ` · ${t("Result")} ${ref.index+1} · ${jobs.get(ref.job)?.instruction?.slice(0,32) || ref.job.slice(0,6)}` : ""}`
         ).join(" / "), "job-state"));
         if (job.settings) {
             const {theme, parameter_profile, duration, output = {}} = job.settings;
@@ -569,6 +784,7 @@
             bar.setAttribute("aria-label", label);
             row.append(bar);
         }
+        if (job.state === "waiting" && job.preview_id) row.append(samplingFigure(job));
         if (job.followup) row.append(node("div", t("Next step") + ": " + job.followup, "job-state"));
         if (direct && (job.problem || job.repair_count)) row.append(repairReport(job));
         if (job.error && !job.can_repair && !["uncertain","failed"].includes(job.state)) {
@@ -656,12 +872,13 @@
             choose.onchange = weight.oninput = validate;
             validate();
         }
-        if (job.state === "proposed") action(direct ? "Draft and preview" : "Use images and preview", "preview").classList.add("primary");
+        if (job.state === "proposed") action(direct ? "Draft and preview" : "Use references and preview", "preview").classList.add("primary");
         if (job.state === "ready") {
-            const options = job.can_iterate || job.iteration === job.iteration_limit ? iterationOptions(job, false) : null;
-            if (options) row.append(options.panel);
-            const permission = job.approval_route ? approvals(job, row, options) : () => ({});
-            action("Confirm generation", "confirm", () => ({...options?.values(), ...permission()}));
+            const options = iterationOptions(job, false);
+            row.resultOptions = options.values;
+            row.append(options.panel);
+            const permission = job.approval_route ? approvals(job, row) : () => ({});
+            action("Confirm generation", "confirm", () => ({...options.values(), ...permission()}));
         }
         if (job.can_repair && ["paused","failed"].includes(job.state)) {
             action("Repair with Agent", "repair", () => ({chat:job.chat})).classList.add("primary");
@@ -720,15 +937,8 @@
         window.showGenerationGrants();
         $("#create").hidden = !data.studio && !data.comfy && !data.cloud;
         $("#create").textContent = t(data.cloud || (data.comfy && data.studio) ? "Create" : data.comfy ? "ComfyD" : "Studio creation");
-        if (data.connections) {
-            const labels = {offline:"Not connected", connecting:"Connecting", pairing:"Pairing required",
-                unavailable:"Unavailable", connected:"Connected"};
-            const services = ["studio","comfy"].map(key =>
-                `${key === "studio" ? "Studio" : t("ComfyD · Standalone")}: ${t(labels[data.connections[key]] || "Unavailable")}`);
-            const detail = services.join("  ·  ");
-            $("#create").title = detail;
-            if ($("#creationServices").textContent !== detail) $("#creationServices").textContent = detail;
-        }
+        const previousStudio = connections.studio;
+        connections = data.connections || {};
         for (const option of medium.options) {
             option.disabled = option.hidden = option.value === "cloud" ? !data.cloud :
                 option.value === "workflow" ? !data.comfy : !data.studio;
@@ -741,10 +951,30 @@
             medium.value = "text_to_image";
             fallbackRoute = false;
         }
-        let changed = false;
+        showServices();
+        // A service can disconnect or be authorized elsewhere while this panel is open.
+        // Leave an in-progress browser approval and the user's preset selection alone.
+        if (!studio.hidden && service() === "studio" && previousStudio !== connections.studio &&
+            (connections.studio === "connected" && action.querySelector("button:enabled") ||
+             ["pairing","unavailable"].includes(connections.studio) && !studio.dataset.blocked && !plan.disabled)) {
+            void list();
+        }
+        let changed = false, addedCards = false;
         const pane = $("#scroll"), bottom = pane.scrollHeight-pane.scrollTop-pane.clientHeight < 100;
         for (const job of data.jobs.slice().reverse()) {
-            if (JSON.stringify(jobs.get(job.id)) === JSON.stringify(job)) continue;
+            const prior = jobs.get(job.id);
+            if (job.preview_id && prior?.preview_id && job.revision === prior.revision) {
+                jobs.set(job.id, job);
+                if (job.chat === current?.id) {
+                    const figure = [...messages.querySelectorAll(".job-sampling")].find(el => el.dataset.job === job.id);
+                    if (figure) {
+                        figure.dataset.frame = job.preview_id;
+                        loadSamplingFrame(figure);
+                    }
+                }
+                continue;
+            }
+            if (JSON.stringify(prior) === JSON.stringify(job)) continue;
             jobs.set(job.id, job);
             let chat = chats.find(x => x.id === job.chat);
             if (!chat) {
@@ -752,20 +982,20 @@
                 chats.push(chat);
             }
             const item = chat.turns.find(x => x.job === job.id);
+            const answer = job.observation || job.answer || (job.state === "done" ? t("Generation completed.") : "");
             if (!item) {
                 const turns = [];
                 if (!job.parent_id && (!job.source_turn || !chat.turns.some(x => x.turnId === job.source_turn))) {
-                    turns.push({role:"user", text:job.instruction, jobInput:job.id, awaiting:!job.answer && !job.observation});
+                    turns.push({role:"user", text:job.instruction, jobInput:job.id, awaiting:!answer});
                 }
-                const answer = job.observation || job.answer || "";
                 turns.push({role:"assistant", job:job.id, text:answer, incomplete:!answer});
                 chat.turns.push(...turns);
                 if (chat === current) {
                     messages.append(...turns.map(render));
-                    window.orderJobCards(chat, true);
+                    addedCards = true;
                 }
             } else {
-                item.text = job.observation || job.answer || "";
+                item.text = answer;
                 item.incomplete = !item.text;
                 const user = chat.turns.find(x => x.jobInput === job.id);
                 if (user) user.awaiting = !item.text;
@@ -791,6 +1021,7 @@
             changed = true;
         }
         if (changed) {
+            if (addedCards) window.orderJobCards(current, true);
             explorer.jobs(jobs);
             $("#empty").hidden = !!current.turns.length || !!current.roleplay;
             navigation();
@@ -799,13 +1030,20 @@
         }
     }
     window.refreshAgentJobs = () => refresh().catch(error);
-    setInterval(() => refresh(false).catch(() => {}), 2000);
+    async function pollJobs() {
+        try { await refresh(false); } catch { /* Retry on the next tick. */ }
+        const sampling = !document.hidden && [...jobs.values()].some(job => job.chat === current?.id &&
+            job.state === "waiting" && !["pending","queued"].includes(job.run_state));
+        setTimeout(pollJobs, sampling ? 900 : 2000);
+    }
+    setTimeout(pollJobs, 2000);
     document.addEventListener("visibilitychange", () => refresh().catch(() => {}));
     new MutationObserver(records => {
         for (const record of records) for (const removed of record.removedNodes) {
-            for (const el of removed.querySelectorAll?.("img,video,button[data-output-index]") || []) {
+            for (const el of removed.querySelectorAll?.("img,video,audio,button[data-output-index],.job-sampling") || []) {
                 if (el.isConnected) continue;
-                if (el.tagName === "BUTTON") previews.unobserve(el);
+                if (el.classList.contains("job-sampling")) sampling.unobserve(el);
+                else if (el.tagName === "BUTTON") previews.unobserve(el);
                 else if (el.src.startsWith("blob:")) URL.revokeObjectURL(el.src);
             }
         }

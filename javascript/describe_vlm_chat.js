@@ -19316,6 +19316,15 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             )).filter(Boolean))
             : [];
         const persistedGeneration = normalizeCreativeGeneration(action.generation) || { state: 'awaiting_confirmation', assets: [] };
+        const reformat = normalizeRoleplayPromptReformat(action.prompt_reformat);
+        // A one-shot rewrite has no resumable stream or generation run after a reload.
+        if (reformat.state === 'running' && reformat.request_id.startsWith('creative_h3_prompt') && !persistedGeneration.run_id) {
+            reformat.state = 'failed';
+            reformat.request_id = '';
+            reformat.error = 'Prompt optimization was interrupted. Please retry.';
+            persistedGeneration.state = 'failed';
+            persistedGeneration.error = reformat.error;
+        }
         const requiredMedia = creativeRequiredMediaCounts(null, task);
         const persistedCounts = creativeMediaCounts(persistedMediaInputs);
         if (
@@ -19357,7 +19366,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             model_download_declined: !!action.model_download_declined,
             model_alternative_identity_binding: /^[0-9a-f]{64}$/.test(String(action.model_alternative_identity_binding || ''))
                 ? action.model_alternative_identity_binding : '',
-            prompt_reformat: normalizeRoleplayPromptReformat(action.prompt_reformat),
+            prompt_reformat: reformat,
             roleplay_visible_character_ids: Array.isArray(action.roleplay_visible_character_ids)
                 ? action.roleplay_visible_character_ids.map((value) => String(value || '').trim()).filter(Boolean).slice(0, 20)
                 : [],
@@ -26767,7 +26776,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         };
         const priorities = (taskPriorities[task] || ['Qwen2.1-Edit', 'MiniMax-H3(R2I)', 'QwenEdit+', 'Flux2-KleinEdit', 'Krea2-ImageEdit', 'QwenNSFW', 'Bernini-ImageEdit', 'OneKeyKontext']).slice();
         if (outfitTransfer) priorities.unshift('QwenOutfitSwap');
-        if (task === 'text_to_image') priorities.splice(0, priorities.length, 'MiniMax-H3(R2I)', 'QwenNSFW', CREATIVE_DEFAULT_PRESET, 'Anima');
+        if (task === 'text_to_image') priorities.splice(0, priorities.length, 'MOSS-Image', 'MOSS-Turbo', 'Z-imageT', 'Krea2-Turbo', 'MiniMax-H3(R2I)', 'QwenNSFW', 'Anima');
         const readinessRank = { ready: 0, unknown: 1, missing: 2 };
         return candidates.slice().sort((left, right) => {
             const interactionDifference = Number(creativePresetRequiresManualInteraction(left)) - Number(creativePresetRequiresManualInteraction(right));
@@ -26795,7 +26804,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
     function roleplayPreferredPresetEntry(action, task, inputCount = 0) {
         if (!roleplayAutomaticPresetAction(action)) return null;
         if (['user', 'session_preference'].includes(String(action?.preset_source || ''))) return null;
-        // MOSS-Image is preferred only for roleplay without reference images.
+        // Keep the roleplay preference limited to scenes without reference images.
         if (task !== 'text_to_image' || inputCount !== 0) return null;
         const entry = creativePresetEntry('MOSS-Image');
         if (!entry || creativePresetModelReadiness(entry) === 'missing') return null;
@@ -28139,12 +28148,35 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
 </div>`;
     }
 
+    function creativeH3PromptError(reason) {
+        const detail = String(reason || '').trim();
+        const shot = detail.match(/\[Shot (\d+)\] must include a START-ENDs interval/i);
+        if (shot) return roleplayDictionaryText('Shot {n} has no recognizable start time. Retry optimization to correct the timing.')
+            .replace('{n}', shot[1]);
+        if (/Shot start times must be strictly increasing|interval must end where the next shot starts|(?:starts at or after|ends after|final shot must end at) the .*target duration/i.test(detail)) {
+            return roleplayDictionaryText('Shot times are out of order or do not match the video duration. Check the duration and retry optimization.');
+        }
+        if (/Missing required section:|Required sections are not in|Section (?:is empty|appears more than once):|timeline must start with/i.test(detail)) {
+            return roleplayDictionaryText('The optimized prompt is missing part of the H3 structure. Please retry optimization.');
+        }
+        if (/has no matching runtime reference|H3 prompt reference media are missing/i.test(detail)) {
+            return roleplayDictionaryText('The prompt references missing media. Check the attachments and their order, then retry optimization.');
+        }
+        if (!detail || /^(?:Bad Request|HTTP 400)$/i.test(detail)) {
+            return roleplayDictionaryText('H3 prompt optimization failed. Your draft is unchanged. Please retry optimization.');
+        }
+        return roleplayDictionaryText(detail);
+    }
+
     function renderCreativeGenerationAction(action, actionRef) {
         const generation = creativeGenerationForAction(action);
         const currentState = String(generation.state || 'awaiting_confirmation').toLowerCase();
         const active = CREATIVE_ACTIVE_STATES.has(currentState);
         const promptReformat = normalizeRoleplayPromptReformat(action.prompt_reformat);
         const promptReformatActive = promptReformat.state === 'running';
+        const entry = creativePresetEntry(action?.preset);
+        const h3Prompt = usesCreativeH3Prompt(action, entry, state.chatMode);
+        const h3Failed = h3Prompt && hasFailedH3Draft(action);
         const finished = currentState === 'finished';
         const prompt = String(action.prompt || '').trim();
         const progress = Math.max(0, Math.min(100, Math.round((Number(generation.percent) || 0) * 100)));
@@ -28160,15 +28192,18 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         const canSubmit = !active && !promptReformatActive && !planBlocked && !(roleplayAutoStart && currentState === 'awaiting_confirmation');
         const stateLabel = promptReformatActive
             ? localText('Preparing prompt for the selected Preset', '正在按当前 Preset 整理提示词')
+            : h3Failed ? roleplayDictionaryText('Generation has not started. Your draft and references are saved.')
             : roleplayAutoStart && currentState === 'awaiting_confirmation'
             ? localText('Starting', '正在启动')
             : creativeStateLabel(generation);
-        const submitLabel = ['finished', 'failed', 'canceled', 'skipped', 'skipped_queue_limit'].includes(currentState)
+        const submitLabel = h3Failed ? roleplayDictionaryText('Optimize and generate')
+            : ['finished', 'failed', 'canceled', 'skipped', 'skipped_queue_limit'].includes(currentState)
             ? localText('Generate again', '再次生成')
             : ['models_missing', 'preset_missing', 'alternatives_unavailable', 'alternative_search_failed'].includes(currentState)
                 ? localText('Check again', '重新检查')
                 : localText('Generate', '确认生成');
-        const submitTitle = CREATIVE_VIDEO_TASKS.has(String(action?.task || '').trim().toLowerCase())
+        const submitTitle = h3Failed ? roleplayDictionaryText('Optimize the prompt and start generation only if it passes validation')
+            : CREATIVE_VIDEO_TASKS.has(String(action?.task || '').trim().toLowerCase())
             ? localText('Submit video generation', '提交视频生成任务')
             : localText('Submit image generation', '提交生图任务');
         const stopTitle = localText('Stop generation', '停止生成');
@@ -28194,8 +28229,15 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             ? `<p class="describe-vlm-chat-offer-note">${escapeHtml(action.offer_text)}</p>`
             : '';
         const collapseTitle = collapsed ? localText('Expand generation details', '展开生图详情') : localText('Collapse generation details', '折叠生图详情');
-        const headerStatus = collapsed ? creativeStateLabel(generation) : offerReason;
-        const entry = creativePresetEntry(action?.preset);
+        const headerStatus = collapsed ? stateLabel : offerReason;
+        const showH3Optimize = h3Prompt && !generation.run_id && !generation.submission_uncertain
+            && (canSubmit || promptReformatActive);
+        const optimizeTitle = roleplayDictionaryText('Optimize the current prompt without starting generation');
+        const optimizeButton = showH3Optimize
+            ? `<button type="button" class="describe-vlm-chat-generation-reformat" data-describe-vlm-chat-h3-optimize="${escapeHtml(actionRef)}" title="${escapeHtml(optimizeTitle)}" ${promptDisabled}><i class="fa-solid ${promptReformatActive ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i><span>${escapeHtml(roleplayDictionaryText(promptReformatActive ? 'Optimizing...' : 'Optimize again'))}</span></button>`
+            : '';
+        const promptError = h3Failed ? creativeH3PromptError(promptReformat.error || generation.error)
+            : action.roleplay_visual && promptReformat.state === 'failed' ? promptReformat.error : '';
         const outputTypeControl = creativeOutputTypeControl(action, actionRef, disabled);
         const videoDurationControl = creativeVideoDurationControl(action, actionRef, disabled, entry);
         const themeControl = creativeThemeControl(action, actionRef, disabled);
@@ -28208,10 +28250,10 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
   ${renderCreativeMediaInputs(action, actionRef, disabled)}
   ${renderCreativeOutpaintOptions(action, actionRef, disabled)}
   <div class="describe-vlm-chat-generation-prompt">
-    <div class="describe-vlm-chat-generation-prompt-head"><span>${escapeHtml(localText('Prompt', '提示词'))}</span>${action.roleplay_visual ? `<button type="button" class="describe-vlm-chat-generation-reformat" data-describe-vlm-chat-generation-reformat-prompt="${escapeHtml(actionRef)}" title="${escapeHtml(localText('Rewrite the prompt for the selected Preset', '按当前 Preset 重新整理提示词'))}" aria-label="${escapeHtml(localText('Rewrite the prompt for the selected Preset', '按当前 Preset 重新整理提示词'))}" ${promptReformatActive ? 'disabled' : ''}><i class="fa-solid ${promptReformatActive ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i><span>${escapeHtml(promptReformatActive ? localText('Preparing', '整理中') : localText('Adapt to Preset', '按 Preset 整理'))}</span></button>` : ''}</div>
+    <div class="describe-vlm-chat-generation-prompt-head"><span>${escapeHtml(localText('Prompt', '提示词'))}</span>${action.roleplay_visual ? `<button type="button" class="describe-vlm-chat-generation-reformat" data-describe-vlm-chat-generation-reformat-prompt="${escapeHtml(actionRef)}" title="${escapeHtml(localText('Rewrite the prompt for the selected Preset', '按当前 Preset 重新整理提示词'))}" aria-label="${escapeHtml(localText('Rewrite the prompt for the selected Preset', '按当前 Preset 重新整理提示词'))}" ${promptReformatActive ? 'disabled' : ''}><i class="fa-solid ${promptReformatActive ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i><span>${escapeHtml(promptReformatActive ? localText('Preparing', '整理中') : localText('Adapt to Preset', '按 Preset 整理'))}</span></button>` : optimizeButton}</div>
     <textarea rows="4" data-describe-vlm-chat-generation-prompt="${escapeHtml(actionRef)}" ${promptDisabled}>${escapeHtml(prompt)}</textarea>
     ${promptReformat.state === 'stale' ? `<small class="describe-vlm-chat-generation-prompt-note">${escapeHtml(localText('The selected Preset changed. Review or adapt the prompt before generating.', '当前 Preset 已改变，生成前请检查或按 Preset 整理提示词。'))}</small>` : ''}
-    ${promptReformat.state === 'failed' && promptReformat.error ? `<small class="describe-vlm-chat-generation-prompt-note is-error">${escapeHtml(promptReformat.error)}</small>` : ''}
+    ${promptError ? `<small class="describe-vlm-chat-generation-prompt-note is-error" role="alert">${escapeHtml(promptError)}</small>` : ''}
   </div>
   <div class="describe-vlm-chat-generation-options${themeControl ? ' has-theme' : ''}">
     ${outputTypeControl}
@@ -28229,6 +28271,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
   <div class="describe-vlm-chat-action-buttons">
     ${generation.recovery_pending && generation.run_id ? `<button type="button" data-describe-vlm-chat-generation-recover="${escapeHtml(actionRef)}"><i class="fa-solid fa-rotate"></i><span>${escapeHtml(roleplayDictionaryText('Restore task status'))}</span></button>` : ''}
     ${canSubmit ? `<button type="button" data-describe-vlm-chat-generation-run="${escapeHtml(actionRef)}" title="${escapeHtml(submitTitle)}" aria-label="${escapeHtml(submitTitle)}"><i class="fa-solid fa-wand-magic-sparkles"></i><span>${escapeHtml(submitLabel)}</span></button>` : ''}
+    ${canSubmit && h3Failed ? `<button type="button" data-describe-vlm-chat-h3-draft="${escapeHtml(actionRef)}" title="${escapeHtml(roleplayDictionaryText('Skip optimization and generate with the current prompt, including your edits'))}"><i class="fa-solid fa-play"></i><span>${escapeHtml(roleplayDictionaryText('Generate from draft'))}</span></button>` : ''}
     ${active && (generation.run_id || ['downloading_models', 'searching_alternatives'].includes(currentState) || (promptReformatActive && promptReformat.request_id.startsWith('creative_h3_prompt'))) ? `<button type="button" class="is-danger" data-describe-vlm-chat-generation-stop="${escapeHtml(actionRef)}" title="${escapeHtml(stopTitle)}" aria-label="${escapeHtml(stopTitle)}"><i class="fa-solid fa-stop"></i><span>${escapeHtml(localText('Stop', '停止'))}</span></button>` : ''}
     <button type="button" data-describe-vlm-chat-copy="${escapeHtml(actionRef)}" title="${escapeHtml(localText('Copy prompt', '复制提示词'))}" aria-label="${escapeHtml(localText('Copy prompt', '复制提示词'))}"><i class="fa-solid fa-copy"></i></button>
   </div>
@@ -28978,32 +29021,59 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         }
     }
 
-    async function prepareCreativeH3Prompt(ref, action, entry, runtime, attemptToken) {
-        const method = String(action.execution_plan?.task_method || entry?.task_method || '');
-        const descriptor = `${entry?.name || ''} ${method}`.toLowerCase();
-        if (normalizeChatMode(runtime.chatMode) !== 'creative' || action.direct_run
-            || !descriptor.includes('minimax') || !descriptor.includes('h3')
-            || method.includes('minimax_h3_upscale')) return true;
-        const requestId = uid('creative_h3_prompt');
-        const currentPrompt = String(action.prompt || '');
-        const targetPreset = action.preset;
-        const isCurrent = () => {
-            const live = creativeActionFromRef(ref, runtime.messages);
-            return live?.action === action && action.generation?._attempt_token === attemptToken
-                && action.prompt_reformat?.request_id === requestId;
-        };
+    function usesCreativeH3Prompt(action, entry, mode) {
+        const method = String(action.execution_plan?.task_method || entry?.task_method || '').toLowerCase();
+        const descriptor = `${entry?.name || action.preset || ''} ${method}`.toLowerCase();
+        return normalizeChatMode(mode) === 'creative' && action.type === 'generate_image'
+            && !action.roleplay_visual && !action.direct_run && descriptor.includes('minimax')
+            && descriptor.includes('h3') && !method.includes('minimax_h3_upscale');
+    }
+
+    function hasFailedH3Draft(action) {
+        const generation = action.generation;
+        const reformat = action.prompt_reformat;
+        return generation?.state === 'failed' && !generation.run_id && !generation.submission_uncertain
+            && reformat?.state === 'failed' && (!reformat.target_preset || reformat.target_preset === action.preset)
+            && (!generation.error || String(generation.error).startsWith(reformat.error || ''));
+    }
+
+    async function prepareCreativeH3Prompt(ref, action, entry, runtime, attemptToken, { promptOnly = false, useDraft = false } = {}) {
+        if (!usesCreativeH3Prompt(action, entry, runtime.chatMode)) {
+            if (!promptOnly && !useDraft) return true;
+            action.generation = { state: 'failed', assets: [], error: roleplayDictionaryText('The generation settings changed. Please submit again.') };
+            persistCreativeAction(true, {}, runtime);
+            return false;
+        }
         const duration = creativeVideoDurationSpec(action, entry);
         if (duration) {
             action.execution_plan.parameter_overrides = {
                 ...action.execution_plan.parameter_overrides, scene_video_duration: duration.value
             };
         }
+        if (useDraft) {
+            // Only this submission skips rewriting. Keep the normal model and media checks.
+            action.prompt_reformat = { state: 'idle', target_preset: action.preset, request_id: '', error: '' };
+            if (action.task_request) action.task_request = { ...action.task_request, instruction: action.prompt };
+            return true;
+        }
+        const requestId = uid('creative_h3_prompt');
+        const currentPrompt = String(action.prompt || '');
+        const targetPreset = action.preset;
+        const retry = action.prompt_reformat?.state === 'failed'
+            && (!action.prompt_reformat.target_preset || action.prompt_reformat.target_preset === targetPreset);
+        const isCurrent = () => {
+            const live = creativeActionFromRef(ref, runtime.messages);
+            return live?.action === action && action.generation?._attempt_token === attemptToken
+                && action.prompt_reformat?.request_id === requestId;
+        };
         action.prompt_reformat = { state: 'running', target_preset: targetPreset, request_id: requestId, error: '' };
         persistCreativeAction(true, {}, runtime);
         try {
             const version = readSelectedVlmVersion();
             const response = await postJson('/describe-image/vlm-chat-run', {
                 request_kind: 'creative_prompt_reformat',
+                force_rewrite: promptOnly || retry,
+                retry_prompt: retry,
                 request_id: requestId,
                 conversation_id: runtime.conversationId,
                 creative_action: {
@@ -29028,8 +29098,9 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             if (!isCurrent()) return false;
             const prompt = String(response?.prompt || '').trim();
             if (!response?.ok || !response?.validation?.ok || !prompt) {
-                throw new Error(String(response?.details || response?.error
-                    || roleplayDictionaryText('H3 prompt adaptation failed. Generation has been stopped.')));
+                const reason = [response?.prompt_reformat?.error, response?.details, response?.error]
+                    .find(text => typeof text === 'string' && text.trim() && !/^(Bad Request|HTTP 400)$/i.test(text.trim()));
+                throw new Error(reason || roleplayDictionaryText('H3 prompt optimization failed. Your draft is unchanged. Please retry optimization.'));
             }
             if (action.prompt !== currentPrompt || action.preset !== targetPreset) {
                 throw new Error(roleplayDictionaryText('The generation settings changed. Please submit again.'));
@@ -29038,6 +29109,10 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             action.prompt_target_preset = targetPreset;
             action.prompt_reformat = { state: 'idle', target_preset: targetPreset, request_id: '', error: '' };
             if (action.task_request) action.task_request = { ...action.task_request, instruction: prompt };
+            if (promptOnly) {
+                action.generation = { state: 'awaiting_confirmation', assets: [], error: '' };
+                setConversationStatus(runtime, roleplayDictionaryText('Prompt optimized. Review it before generating.'));
+            }
             persistCreativeAction(true, {}, runtime);
             return true;
         } catch (error) {
@@ -29333,7 +29408,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
 </div>`;
     }
 
-    async function prepareCreativeModelDownload(ref, action, runtime, modelStatus, attemptToken) {
+    async function prepareCreativeModelDownload(ref, action, runtime, modelStatus, attemptToken, useDraft = false) {
         const generation = action.generation;
         const owner = JSON.stringify(creativeUserContext());
         const signature = creativeModelDownloadSignature(action);
@@ -29359,7 +29434,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 declined: !!action.model_download_declined,
                 models: sameModels ? status.missing_models || [] : (modelStatus.missing_models || []).map(row => ({ name: row.path_file, size: row.size })),
                 state: 'awaiting_confirmation' };
-            generation._download_context = { status, owner, signature, attemptToken, created_at: Date.now() };
+            generation._download_context = { status, owner, signature, attemptToken, useDraft, created_at: Date.now() };
             generation.message = localText('Model download needs your confirmation.', '模型下载需要你确认。');
         } catch (error) {
             if (action.generation === generation) generation.message = String(error?.message || error);
@@ -29592,7 +29667,9 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 if (progress.ready) {
                     generation.state = 'awaiting_confirmation';
                     delete generation._download_context;
-                    await startCreativeGeneration(ref, runtime, { expectedIdentityBinding: status.identity_binding, fromDownload: true });
+                    await startCreativeGeneration(ref, runtime, {
+                        expectedIdentityBinding: status.identity_binding, fromDownload: true, useDraft: context.useDraft
+                    });
                     return;
                 }
                 const rows = progress.missing_models || [];
@@ -29646,6 +29723,9 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         }
         const previous = creativeGenerationForAction(action);
         if (CREATIVE_ACTIVE_STATES.has(previous.state) && (previous.state !== 'queued' || previous.run_id)) return;
+        if (options.useDraft && (options.promptOnly || options.checkOnly || (!options.fromDownload && !hasFailedH3Draft(action)))) return;
+        if (options.promptOnly && (previous.run_id || previous.submission_uncertain
+            || !usesCreativeH3Prompt(action, creativePresetEntry(action.preset), runtime.chatMode))) return;
         const reusableRunId = previous.submission_uncertain && previous.run_id ? previous.run_id : '';
         const attemptToken = uid('describe_vlm_chat_attempt');
         action.generation = {
@@ -29780,8 +29860,9 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             persistCreativeAction(true, {}, runtime);
             return;
         }
+        const promptReady = await prepareCreativeH3Prompt(ref, action, entry, runtime, attemptToken, options);
+        if (!promptReady || options.promptOnly) return;
         const api = creativeCanvasApi();
-        if (!await prepareCreativeH3Prompt(ref, action, entry, runtime, attemptToken)) return;
         const liveAfterPrompt = creativeActionFromRef(ref, runtime.messages);
         if (liveAfterPrompt?.action !== action || action.generation?._attempt_token !== attemptToken) return;
         const presetNode = api?.buildPresetRunNode?.(entry, {
@@ -29833,7 +29914,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             action.generation.missing_count = Math.max(0, Number(modelStatus.missing_count) || 0);
             action.generation.message = String(modelStatus.message || '');
             persistCreativeAction(true, {}, runtime);
-            await prepareCreativeModelDownload(ref, action, runtime, modelStatus, attemptToken);
+            await prepareCreativeModelDownload(ref, action, runtime, modelStatus, attemptToken, options.useDraft);
             if (action.model_download_declined && action.generation?._attempt_token === attemptToken) {
                 await declineCreativeModelDownload(ref, runtime);
             }
@@ -34386,6 +34467,18 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             ).catch(() => {
                 setRoleplayActionStatus(syncCurrentRuntimeFromState(), document.getElementById('describe_vlm_chat_modal'), 'scene-reference', localText('The scene reference image was not applied.', '场景参考图没有采用成功。'), true);
             });
+            return;
+        }
+        const h3Draft = evt.target.closest('[data-describe-vlm-chat-h3-draft]');
+        if (h3Draft) {
+            startCreativeGeneration(h3Draft.getAttribute('data-describe-vlm-chat-h3-draft'),
+                syncCurrentRuntimeFromState(), { useDraft: true });
+            return;
+        }
+        const h3Optimize = evt.target.closest('[data-describe-vlm-chat-h3-optimize]');
+        if (h3Optimize) {
+            const ref = h3Optimize.getAttribute('data-describe-vlm-chat-h3-optimize');
+            startCreativeGeneration(ref, syncCurrentRuntimeFromState(), { promptOnly: true });
             return;
         }
         const promptReformat = evt.target.closest('[data-describe-vlm-chat-generation-reformat-prompt]');

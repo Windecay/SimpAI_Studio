@@ -227,7 +227,8 @@ class StudioBackend:
         path = assets._resolve_asset_id_file_path(asset_id, root)
         if not path:
             raise AgentAPIError("asset_not_found", "Asset is unavailable to this user.", 404)
-        mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        mime = {".flac": "audio/flac", ".weba": "audio/webm", ".m4a": "audio/mp4",
+                ".mkv": "video/x-matroska"}.get(Path(path).suffix.lower()) or mimetypes.guess_type(path)[0] or "application/octet-stream"
         result = {"asset_id": asset_id, "path": path, "mime": mime, "size": Path(path).stat().st_size}
         result.update(assets._probe_media_metadata(path, mime) or {})
         asset_lifecycle.track(PROJECT_ID, context.state, path)
@@ -1548,7 +1549,15 @@ class AgentService:
         return output
 
     def run(self, request, context):
-        return self._public_run(_backend_ok(self.backend.run(request.run_id, context), "run_unavailable"), context)
+        result = _backend_ok(self.backend.run(request.run_id, context), "run_unavailable")
+        output = self._public_run(result, context)
+        after = getattr(request, "after_preview_serial", None)
+        if after is not None and result.get("run_id") == request.run_id:
+            from modules.agent_sampling_preview import latest
+            frame = latest(result, after)
+            if frame:
+                output["sampling_preview"] = frame
+        return output
 
     def cancel(self, request, context):
         return self._public_run(_backend_ok(self.backend.run(request.run_id, context, cancel=True), "run_unavailable"), context)

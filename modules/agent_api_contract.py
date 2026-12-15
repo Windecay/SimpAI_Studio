@@ -200,6 +200,11 @@ class RunLookup(RequestModel):
     run_id: str = Field(min_length=1, max_length=240, pattern=r"^[A-Za-z0-9_.:-]+$")
 
 
+class RunStatus(RunLookup):
+    after_preview_serial: int | None = Field(default=None, ge=0, le=2**53 - 1,
+        description="Opt in to the latest sampling_preview WebP frame after this serial. Omit for status only.")
+
+
 class AssetUpload(RequestModel):
     data_url: str = Field(min_length=16, max_length=((MAX_ASSET_BYTES + 2) // 3) * 4 + 128)
     name: str = Field(default="", max_length=200)
@@ -306,7 +311,7 @@ OPERATIONS = {
     "simpai.models.download": (ModelDownloadRequest, "Queue missing shared model files required by a visible preset. Requires model-download permission and models.download authorization; does not start generation.", False, "download_models"),
     "simpai.routes.preview": (PlanRequest, "Plan an operation and validate parameters without running a model. Reports the selected preset, bindings and missing inputs.", True, "plan"),
     "simpai.runs.submit": (RunRequest, "Submit an authorized generation request. Returns a run ID; query runs.get for progress and output assets.", False, "submit"),
-    "simpai.runs.get": (RunLookup, "Read progress, errors and resulting image/video/audio assets for a run owned by the current user.", True, "run"),
+    "simpai.runs.get": (RunStatus, "Read progress, errors and resulting image/video/audio assets for a run owned by the current user.", True, "run"),
     "simpai.runs.cancel": (RunLookup, "Request cancellation of a run owned by the current user.", False, "cancel"),
     "simpai.assets.upload": (AssetUpload, "Upload image, video or audio bytes as a base64 data URL; returns a reusable asset ID.", False, "upload"),
     "simpai.assets.storage": (AssetStorageQuery, "Read this identity's asset storage usage, retention policy and cleanup status. Storage changes are available in the returned browser management page.", True, "asset_storage"),

@@ -63,7 +63,7 @@ const skillDesk = (() => {
         const prefix = input.value.trimStart().toLowerCase();
         if (prefix !== previous) { cursor = 0; dismissed = false; previous = prefix; }
         for (const {button, aliases} of commands) {
-            button.hidden = !enabled || !$("#creation").hidden || !prefix || dismissed ||
+            button.hidden = !enabled || !prefix || dismissed ||
                 (button.id !== "skillsCommand" && !!current.roleplay) || !aliases.some(a => a.startsWith(prefix));
         }
         const visible = commands.filter(c => !c.button.hidden);

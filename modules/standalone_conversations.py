@@ -28,6 +28,14 @@ def system_prompt(body, default):
     return text(body.get("system_prompt", default), MAX_TEMPLATE_CHARS)
 
 
+def result_options(body):
+    """Read the user's post-generation choice, never a model tool argument."""
+    mode = body.get("result_mode", "off")
+    if mode not in ("off", "review", "improve"):
+        raise ValueError("result_mode")
+    return dict(result_mode=mode, followup=text(body.get("followup", ""), 2000).strip() if mode != "off" else "")
+
+
 def chat_effort(body, *, remote):
     # Earlier API chats sent medium for "on" and omitted the parameter for "off".
     # Local chats instead used the model default for "on" and explicitly disabled thinking for "off".
@@ -175,6 +183,8 @@ def _conversation(body, default):
     if body.get("control_vector") in ("qwen4", "flash-next"):
         record["control_vector"] = body["control_vector"]
     if "roleplay" not in body:
+        if "result_mode" in body:
+            record["result_mode"] = result_options(body)["result_mode"]
         if "project" in body:
             # The sidebar stores a grouping label only. No path, handle or execution grant.
             group = body["project"]

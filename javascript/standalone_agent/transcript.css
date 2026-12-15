@@ -66,6 +66,9 @@
   font: 12px/1.5 var(--mono); overflow-wrap: anywhere; margin: 0 0 10px;
 }
 .command-review label { display: block; }
+.command-directory summary { cursor: pointer; color: var(--muted); overflow-wrap: anywhere; font-size: 13px; }
+.command-directory[open] summary { margin-bottom: 5px; }
+.command-directory[open] p { font-size: 12px; }
 .command-review label button { font-size: 13px; color: var(--accent); padding: 3px 7px; margin-left: 7px; }
 .command-review textarea {
   background: var(--input); color: var(--ink); border: 1px solid var(--line);

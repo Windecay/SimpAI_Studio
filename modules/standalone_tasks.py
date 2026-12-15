@@ -135,10 +135,9 @@ class Turn:
             if event.get("castDraft"):
                 self.answer["castDraft"] = event["castDraft"]
             if event.get("proposal"):
+                from modules.standalone_creation import CARD_NOTICES
                 self.answer["existing_job"] = event["proposal"]
-                self.answer["text"] += ("\n\n" if self.answer["text"] else "") + (
-                    "已创建任务卡，生成进度和结果会显示在下方。" if self.lang == "cn" else
-                    "Task card created. Progress and results will appear below.")
+                self.answer["text"] += ("\n\n" if self.answer["text"] else "") + CARD_NOTICES.get(self.lang, CARD_NOTICES["en"])
             if event.get("tool"):
                 self._begin(event["tool"])
                 if event["tool"].startswith("workspace.files."):

@@ -124,6 +124,31 @@ def model_graph(graph):
     return result
 
 
+def generation_nodes(graph):
+    """Only follow branches leading to an output. Never expose file bindings or host paths."""
+    pending = [key for key, node in graph.items() if node["class_type"] in wf.OUTPUT_NODES]
+    seen = set()
+    while pending:
+        key = pending.pop()
+        if key in seen or key not in graph:
+            continue
+        seen.add(key)
+        pending.extend(v[0] for v in graph[key]["inputs"].values() if wf._link(v))
+    settings = {"seed", "noise_seed", "steps", "cfg", "sampler_name", "scheduler", "denoise", "width",
+                "height", "length", "batch_size", "fps", "frame_rate", "guidance", "strength_model",
+                "strength_clip", "start_at_step", "end_at_step", "shift"}
+    for key, node in graph.items():
+        if key not in seen:
+            continue
+        fields = {}
+        for name, value in node["inputs"].items():
+            if name in wf.MODEL_INPUTS and not wf._bad_model_path(value):
+                fields[name] = value.replace("\\", "/").rsplit("/", 1)[-1][:256]
+            elif name in settings and type(value) in (int, float, str):
+                fields[name] = value[:96] if isinstance(value, str) else value
+        yield {"id": key, "type": node["class_type"], "fields": fields}
+
+
 def editor_graph(graph, schemas):
     """Build a visual workflow from the reviewed graph, without host paths or asset IDs."""
     index = {row["class_type"]: row for row in schemas if row.get("execution_supported")}
@@ -232,7 +257,9 @@ def _ask(jobs, job, instruction, data):
 
 def author(jobs, studio, job, graph, *, problem=None):
     source = model_graph(graph)
-    data = {"request": job["instruction"], "source": source, "input_images": len(job.get("inputs", []))}
+    media_types = [item["type"] for item in job.get("inputs", [])]
+    data = {"request": job["instruction"], "source": source, "input_images": media_types.count("image"),
+            "input_media_in_order": media_types}
     names = list(dict.fromkeys(n["class_type"] for n in source.values()))
     if not graph:
         selection = _ask(jobs, job, 'Select the required node types, including output. Return {"class_types":["..."]}.',
@@ -317,8 +344,9 @@ def author(jobs, studio, job, graph, *, problem=None):
     result = _ask(jobs, job, (
         guidance +
         'Use API format, string node IDs, links ["id",output_index], actual installed model choices, all required '
-        'inputs and an output node. Preserve unaffected inputs and outputs. Bind images in ascending numeric node ID order '
-        'using LoadImage with image="<bind-owned-asset>". Use "Agent" for filename_prefix.'),
+        'inputs and an output node. Preserve unaffected inputs and outputs. Bind the attached files in ascending numeric '
+        'node ID order using LoadImage.image, LoadVideo.file or LoadAudio.audio with the value "<bind-owned-asset>". '
+        'Use "Agent" for filename_prefix.'),
         dict(data, schemas=schemas))
     if result.get("cannot_repair") is True:
         raise ConnectionError("iteration_unavailable" if job.get("iteration") else "repair_unavailable")
@@ -430,12 +458,24 @@ def prepare(jobs, studio, job):
                                       parent_workflow_id=parent["workflow_id"] if parent else "")
     slots = input_slots(graph)
     inputs = job.get("inputs", [])
-    if len(slots) != len(inputs) or any(slot[2] != item["type"] for slot, item in zip(slots, inputs)):
+    if len(slots) != len(inputs):
         raise ConnectionError("needs_asset_binding")
-    bindings = [dict(node_id=key, input=name, asset_id=item["asset_id"])
-                for (key, name, _), item in zip(slots, inputs)]
+    # Node IDs order inputs of the same kind; a video cannot take an audio slot.
+    by_kind = {}
+    for index, item in enumerate(inputs, 1):
+        by_kind.setdefault(item["type"], []).append((index, item["asset_id"]))
+    bindings = []
+    input_indices = []
+    for key, name, kind in slots:
+        if not by_kind.get(kind):
+            raise ConnectionError("needs_asset_binding")
+        index, asset_id = by_kind[kind].pop(0)
+        input_indices.append(index)
+        bindings.append(dict(node_id=key, input=name, asset_id=asset_id))
     plan = (dict(id=job.get("attempt_id", job["id"]), json_text=text, bindings=bindings) if direct else
             dict(workflow_id=version["workflow_id"], bindings=bindings))
+    if direct:
+        plan["input_mimes"] = {item["asset_id"]: item.get("mime", "image/webp") for item in inputs}
     try:
         checked = studio.preview(plan)
     except WorkflowProblem as exc:
@@ -469,7 +509,7 @@ def prepare(jobs, studio, job):
                 summary += "\n" + "\n".join(repaired[:12]) + ("\n…" if len(repaired) > 12 else "")
     elif job["author"]:
         summary += "\n" + " · ".join(dict.fromkeys(node["class_type"] for node in display.values()))
-    for i, (key, name, _) in enumerate(slots, 1):
+    for i, (key, name, _) in zip(input_indices, slots):
         summary += f"\n#{i} → {key}.{name}"
     messages = [{"role": "system", "content": job.get("system_prompt", jobs.agent.instruction) or "You are SimpAI Agent."},
                 *job["history"], {"role": "user", "content": job["instruction"]}]

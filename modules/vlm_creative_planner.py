@@ -123,7 +123,10 @@ GENERATION_TASK_ALIASES = {
     "text2audio": "text_to_audio",
 }
 PRESET_FAMILY_ALIASES = {
+    "moss": ("MOSS-Image", "MOSS-Turbo", "MOSS-Edit", "MOSS-Reference"),
     "krea": ("Krea2-Turbo", "Krea2-ImageEdit", "Krea2-A2R"),
+    "zimage": ("Z-imageT",),
+    "z-image": ("Z-imageT",),
     "qwen2.1": ("Qwen2.1-Edit",),
     "qwen image 2.1": ("Qwen2.1-Edit",),
     "qwen-image-2.1": ("Qwen2.1-Edit",),
@@ -154,12 +157,12 @@ CREATIVE_STILL_IMAGE_INTENT_RE = re.compile(
     re.I,
 )
 CREATIVE_REFERENCE_OPT_OUT_RE = re.compile(
-    r"(?:不要|不用|别|不再|无需)(?:再)?(?:参考|沿用|使用)(?:上|前|刚|之|原|这|那|历史|任何).{0,10}(?:图|素材|结果|张)|"
+    r"(?:不要|不用|别|不再|无需)(?:再)?(?:参考|沿用|使用)(?:上|前|刚|之|原|这|那|历史|任何).{0,10}(?:图|素材|结果|张|视频|短片|音频|音乐|歌曲)|"
     r"(?:不要|不用|别)参考(?:了|[，。！,\s]|$)|"
-    r"\b(?:ignore|do not use|don't use|without using)\b.{0,30}\b(?:previous|last|prior)\b.{0,15}\b(?:image|result|photo)s?\b|"
-    r"(?:不用|不使用|不要使用|忽略).{0,12}(?:上传|附件|参考|这张|这些).{0,6}(?:图|素材)|"
+    r"\b(?:ignore|do not use|don't use|without using)\b.{0,30}\b(?:previous|last|prior)\b.{0,15}\b(?:image|result|photo|audio|video|clip|song)s?\b|"
+    r"(?:不用|不使用|不要使用|忽略).{0,12}(?:上传|附件|参考|这张|这些).{0,6}(?:图|素材|视频|短片|音频|音乐|歌曲)|"
     r"\b(?:ignore|do not use|don't use|without using)\b.{0,30}"
-    r"\b(?:attached|uploaded|reference)\b.{0,15}\b(?:images?|pictures?|photos?|media)\b",
+    r"\b(?:attached|uploaded|reference)\b.{0,15}\b(?:images?|pictures?|photos?|media|videos?|audio|clips?|songs?)\b",
     re.I,
 )
 CREATIVE_OBJECT_REMOVAL_INTENT_RE = re.compile(
@@ -890,7 +893,7 @@ def _infer_music_generation_task(text, media_refs=None, available_media_refs=Non
 def _normalize_generation_task(value, media_refs, intent_text="", available_media_refs=None, *, infer_task=True):
     task_key = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
     task = GENERATION_TASK_ALIASES.get(task_key, task_key)
-    if task == "video_upscale" or (not infer_task and task in GENERATION_TASKS):
+    if task in {"video_upscale", "video_extend"} or (not infer_task and task in GENERATION_TASKS):
         return task
     counts = _generation_media_counts(media_refs, available_media_refs)
     inferred_task = _infer_specialized_generation_task(intent_text)
@@ -1012,13 +1015,14 @@ def _preset_requires_manual_interaction(capability):
 
 
 GENERATION_PRESET_PRIORITIES = {
-    "text_to_image": ("MiniMax-H3(R2I)", "QwenNSFW", "Z-imageT", "Anima"),
+    "text_to_image": ("MOSS-Image", "MOSS-Turbo", "Z-imageT", "Krea2-Turbo", "MiniMax-H3(R2I)", "QwenNSFW", "Anima"),
     "text_to_video": ("MiniMax-H3(T2V)", "Wan(T2V)", "LTX(T2V)", "Wan-TTP"),
     "image_to_video": ("MiniMax-H3(I2V)", "MiniMax-H3(R2V)", "Wan(I2V)", "Dasiwa(I2V)", "LTX(I2V)"),
     "multi_image_to_video": ("MiniMax-H3(R2V)", "MiniMax-H3(I2V)", "Wan(I2V)", "Dasiwa(I2V)"),
     "audio_to_video": ("MiniMax-H3(R2V)", "LTX(TA2V)", "LTX(IA2V)"),
     "image_audio_to_video": ("MiniMax-H3(R2V)", "LTX(IA2V)"),
     "video_audio_to_video": ("MiniMax-H3(R2V)",),
+    "video_extend": ("MiniMax-H3(R2C)",),
     "image_upscale": ("Z-TTP", "Wan-TTP"),
     "image_restore": ("Imagerepair+", "Qwen2.1-Edit", "OneKeyKontext"),
     "image_edit": ("Qwen2.1-Edit", "MiniMax-H3(R2I)", "QwenEdit+", "Flux2-KleinEdit", "Krea2-ImageEdit", "QwenNSFW", "Bernini-ImageEdit", "OneKeyKontext"),
@@ -1084,9 +1088,49 @@ def _capability_accepts_image_count(capability, task, image_count):
     return _capability_accepts_media_counts(capability, task, image_count)
 
 
+_PRESET_DIRECTIVE = re.compile(
+    r"(?:使用|采用|选用|选择|指定|改用|换用|换成|改成|切换到|调用|通过|用|选|"
+    r"\b(?:use|using|choose|select|switch\s+to)\s+(?:the\s+)?)"
+    r"""[ \t]*["'“‘「【]?[ \t]*(?P<name>moss[ ]+(?:image|turbo|edit|reference)(?![a-z0-9_-])|"""
+    r"[a-z0-9][a-z0-9._+()-]{0,119})(?![a-z0-9_-])",
+    re.I)
+
+
+def preset_directives(message):
+    """Extract directed names, not just any preset mentioned in the scene."""
+    text = str(message or "")
+    for match in _PRESET_DIRECTIVE.finditer(text):
+        if re.search(r"(?:不(?:要|再|想|需要)?|无需|别(?:再)?|避免|\b(?:not|never|don't))\s*$",
+                     text[max(0, match.start()-30):match.start()], re.I):
+            continue
+        if re.match(r"\s*(?:还是|或者|或是|对比|比较|\bor\b)", text[match.end():], re.I):
+            continue
+        name = match["name"].rstrip(".")
+        if name.casefold() not in ("studio", "simpaistudio", "comfyd", "api", "a", "an", "the"):
+            yield name
+
+
+def preset_choices(names, catalog=()):
+    """The last recognized choice wins; later camera or style directions are not presets."""
+    moss = PRESET_FAMILY_ALIASES["moss"]
+    for name in reversed(tuple(names)):
+        key = name.casefold()
+        if key == "moss":
+            return moss
+        normalized = re.sub(r"[-_ ]", "", key)
+        for preset in moss:
+            if normalized == preset.replace("-", "").casefold():
+                return (preset,)
+        if key in catalog and key not in {"onekeykontext", "generalapiimage"}:
+            return (name,)
+    return ()
+
+
 def _explicit_preset_family(message):
     source = str(message or "")
     for alias in PRESET_FAMILY_ALIASES:
+        if alias == "moss":  # Handled by preset_choices, including the specific variant.
+            continue
         escaped = re.escape(alias)
         patterns = (
             rf"(?:用|使用|选用|选择|改用|换用|通过)\s*{escaped}(?:\s*2)?(?:\b|(?=[\u3400-\u9fff]))",
@@ -1153,17 +1197,18 @@ def _explicit_preset_hint(value, user_message, preset_capabilities, task="", med
     if h3_selection:
         selected = capability_map.get(h3_selection.lower())
         return str(selected.get("name") or "").strip() if selected else ""
-    if capability and hint.lower() in message and str(capability.get("name") or "") not in H3_LEGACY_NAMES:
+    explicit = _directed_presets(user_message, capability_map)
+    if not explicit and capability and hint.lower() in message and str(capability.get("name") or "") not in H3_LEGACY_NAMES:
         return str(capability.get("name") or hint).strip()
 
-    family = _explicit_preset_family(user_message)
+    family = _explicit_preset_family(user_message) if not explicit else ""
     if h3_mentions and family in {"h3", "minimax-h3", "minimax h3"}:
         return ""
-    if not family:
+    if not family and not explicit:
         return ""
     candidates = [
         capability_map.get(name.lower())
-        for name in PRESET_FAMILY_ALIASES.get(family, ())
+        for name in (explicit or PRESET_FAMILY_ALIASES.get(family, ()))
     ]
     candidates = [item for item in candidates if isinstance(item, dict)]
     if task:
@@ -1176,6 +1221,14 @@ def _explicit_preset_hint(value, user_message, preset_capabilities, task="", med
         if matching:
             candidates = matching
     return str(candidates[0].get("name") or "").strip() if candidates else ""
+
+
+def _directed_presets(message, capability_map):
+    def eligible(name):
+        capability = capability_map.get(name.casefold(), {})
+        return capability.get("name") not in H3_LEGACY_NAMES and capability.get("automatic_routing") is not False
+
+    return preset_choices(filter(eligible, preset_directives(message)), capability_map)
 
 
 def _parameter_profile_by_name(value, parameter_profiles, preset=""):
@@ -1502,6 +1555,10 @@ def compile_creative_execution_plan(
         request.get("preset_hint"), user_message, capabilities, task, media_counts
     ) if honor_user_preset_selection else ""
     explicit_h3 = _explicit_h3_preset_selection(user_message, capabilities)[0] if honor_user_preset_selection else ""
+    required_names = ()
+    if honor_user_preset_selection:
+        required_names = (explicit_h3,) if explicit_h3 else _directed_presets(user_message, _preset_capability_map(capabilities))
+    required_ids = {name.casefold() for name in required_names}
     explicit_profile, requested_profile_name, profile_error = resolve_profile_hint(
         request.get("parameter_profile_hint"),
         user_message,
@@ -1513,7 +1570,7 @@ def compile_creative_execution_plan(
         request["parameter_profile_selection_required"] = True
     session_profile = None
     if (not explicit_profile and not requested_profile_name and preferred_parameter_profile
-            and (not explicit_h3 or explicit_h3.casefold() == preferred.casefold())):
+            and (not required_ids or preferred.casefold() in required_ids)):
         session_profile = _parameter_profile_by_name(
             preferred_parameter_profile,
             parameter_profiles,
@@ -1528,10 +1585,10 @@ def compile_creative_execution_plan(
         requested_profile_name, profile_error = "", ""
     parameter_profile_source = "request_hint" if explicit_profile else "session_preference" if session_profile else ""
     requested_preset = str((selected_profile or {}).get("preset") or hint or preferred).strip()
-    if explicit_h3 and not selected_profile:
+    if required_ids and not selected_profile:
         route_rows = [
             route for route in route_rows
-            if str(route["capability"].get("name") or "").casefold() == explicit_h3.casefold()
+            if str(route["capability"].get("name") or "").casefold() in required_ids
         ]
     route_rows = [
         route for route in route_rows

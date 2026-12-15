@@ -1,30 +1,46 @@
 """Resolve chat-scoped references; neither models nor browsers can supply storage IDs."""
+import base64
 import re
 
-from modules import vlm_creative_planner as planner, vlm_tool_runtime as tools
+from modules import vlm_creative_planner as planner
 from modules.agent_mcp_client import ConnectionError
+from modules.standalone_references import EXTENSIONS, MAX_ASSET_BYTES
 
 
 TASKS = ("text_to_image", "text_to_video", "image_edit", "multi_image_edit", "image_object_transfer",
-         "image_to_video", "multi_image_to_video")
+         "image_to_video", "multi_image_to_video", "audio_to_video", "image_audio_to_video",
+         "video_audio_to_video", "video_edit", "video_extend", "video_upscale", "audio_to_music")
+PREVIOUS_AV = re.compile(r"(?:(?:上|前)一?(?:段|条|个|首|次)|刚才|刚刚|刚生成|[这那]一?(?:段|条|个|首)?)"
+                         r"(?:生成|制作|输出)?的?(?:一[段条个首])?(视频|短片|音频|音乐|歌曲)|"
+                         r"\b(?:last|previous|this|that) (video|clip|audio|music|song)\b", re.I)
 PREVIOUS = re.compile(r"(?:上|前)一?[张幅]|(?:上次|刚才|刚生成|上一轮|这张|那张).{0,8}(?:图|照片|结果|画)|"
                       r"\b(?:last|previous|this|that) (?:image|photo|picture|result)\b", re.I)
 
 
 def catalog(jobs, chat):
-    with jobs.lock:
-        done = sorted((job for job in jobs.items.values() if job["chat"] == chat and job["state"] == "done"
-                       and not job.get("sample")),
-                      key=lambda job: job["created"])
-        candidates = {}
-        rows = []
-        for job in done[-12:]:
-            for index, asset in enumerate(job.get("assets", [])):
-                if asset["mime"].startswith("image/"):
-                    ref = f"chat-image:{job['id']}:{index}"
-                    rows.append(dict(ref=ref, name=f"Output {index + 1}", message=job["instruction"], origin="generated"))
-                    candidates[ref] = dict(job=job["id"], index=index)
-    return tools.normalize_image_context_catalog(rows), candidates
+    done = []
+    for owner in _owners(jobs):
+        if owner:
+            with owner.lock:
+                done.extend(job for job in owner.items.values() if job["chat"] == chat and job["state"] == "done"
+                            and not job.get("sample"))
+    candidates, rows = {}, []
+    for job in sorted(done, key=lambda job: job["created"])[-12:]:
+        for index, asset in enumerate(job.get("assets", [])):
+            kind = asset["mime"].partition("/")[0]
+            if kind in ("image", "video", "audio"):
+                ref = f"chat-{kind}:{job['id']}:{index}"
+                rows.append(dict(ref=ref, type=kind, name=f"Output {index + 1}",
+                                 message=job["instruction"][:240], origin="generated"))
+                candidates[ref] = dict(job=job["id"], index=index)
+    return rows, candidates
+
+
+def previous_kind(text):
+    match = PREVIOUS_AV.search(text)
+    if match:
+        return "video" if next(x for x in match.groups() if x).lower() in ("视频", "短片", "video", "clip") else "audio"
+    return "image" if PREVIOUS.search(text) else ""
 
 
 def select(jobs, chat, text, sources, refs=None):
@@ -33,20 +49,20 @@ def select(jobs, chat, text, sources, refs=None):
     if sources:
         return sources
     rows, choices = catalog(jobs, chat)
-    if not rows:
-        if refs:
-            raise ConnectionError("asset_unavailable")
-        return []
     if refs:
-        selected = tools.select_image_context(dict(allowed_refs=[row["ref"] for row in rows], selected_refs=refs), {})
-        if selected["rejected_count"] or len(selected["image_refs"]) != len(refs):
+        if (not isinstance(refs, list) or len(refs) > 4 or any(not isinstance(ref, str) or ref not in choices for ref in refs)
+                or len(set(refs)) != len(refs)):
             raise ConnectionError("asset_unavailable")
-        return [choices[ref] for ref in selected["image_refs"]]
-    if PREVIOUS.search(text) or planner.CREATIVE_EDIT_INTENT_RE.search(text):
-        latest = choices[rows[-1]["ref"]]
-        if sum(choice["job"] == latest["job"] for choice in choices.values()) != 1:
-            raise ConnectionError("choose_image")
+        return [choices[ref] for ref in refs]
+    kind = previous_kind(text) or ("image" if planner.CREATIVE_EDIT_INTENT_RE.search(text) else "")
+    matching = [choices[row["ref"]] for row in rows if row["type"] == kind]
+    if matching:
+        latest = matching[-1]
+        if sum(choice["job"] == latest["job"] for choice in matching) != 1:
+            raise ConnectionError("choose_image" if kind == "image" else "choose_media")
         return [latest]
+    if kind in ("video", "audio"):
+        raise ConnectionError("choose_media")
     return []
 
 
@@ -55,23 +71,9 @@ def _owners(jobs):
 
 
 def previous_for_vision(jobs, chat, text):
-    if not PREVIOUS.search(text) or planner.CREATIVE_REFERENCE_OPT_OUT_RE.search(text):
+    if not previous_kind(text) or planner.CREATIVE_REFERENCE_OPT_OUT_RE.search(text):
         return []
-    latest = None
-    for owner in _owners(jobs):
-        if owner:
-            with owner.lock:
-                for job in owner.items.values():
-                    if (job["chat"] == chat and job["state"] == "done" and not job.get("sample")
-                            and (not latest or job["created"] > latest["created"])):
-                        latest = job
-    if not latest:
-        return []
-    choices = [dict(job=latest["id"], index=i) for i, item in enumerate(latest.get("assets", []))
-               if item["mime"].startswith("image/")]
-    if len(choices) > 1:
-        raise ConnectionError("choose_image")
-    return choices
+    return select(jobs, chat, text, [])
 
 
 def validate(sources):
@@ -83,6 +85,8 @@ def validate(sources):
             raise ValueError("source")
         if set(item) == {"url"}:
             checked_messages([{"role": "user", "content": [{"type": "image_url", "image_url": item}]}], True)
+        elif set(item) == {"local"} and isinstance(item["local"], str) and re.fullmatch("[a-f0-9]{32}", item["local"]):
+            continue
         elif (set(item) != {"job", "index"} or type(item["index"]) is not int or item["index"] < 0
               or not isinstance(item["job"], str) or not re.fullmatch("[a-f0-9]{32}", item["job"])):
             raise ValueError("source")
@@ -103,7 +107,7 @@ def resolve(jobs, chat, source):
                     or job["binding"] != binding or source["index"] >= len(job.get("assets", []))):
                 break
             asset = job["assets"][source["index"]]
-            if asset["mime"].startswith("image/"):
+            if asset["mime"].startswith("image/") or asset["mime"] in EXTENSIONS:
                 return studio, asset
     raise ConnectionError("asset_unavailable")
 
@@ -113,28 +117,91 @@ def image_url(studio, asset):
     return webp(next(samples(studio, asset)), 1600)
 
 
+def kinds(jobs, chat, sources):
+    result = []
+    for source in sources:
+        if "url" in source:
+            result.append("image")
+        else:
+            mime = (jobs.references.get(chat, source["local"]) if "local" in source
+                    else resolve(jobs, chat, source)[1]["mime"])
+            result.append(mime.partition("/")[0])
+    return result
+
+
+def vision_parts(jobs, chat, sources, types):
+    from modules.standalone_jobs import samples, webp, video_frames
+    # Reserve at least one slot for every visual attachment, up to four in total.
+    remaining = 4 - sum(kind != "audio" for kind in types)
+    for i, (source, kind) in enumerate(zip(sources, types), 1):
+        if kind == "audio":
+            continue
+        if kind == "image":
+            urls = [source.get("url") or image_url(*resolve(jobs, chat, source))]
+        else:
+            frames = (video_frames(jobs.references.get(chat, source["local"], content=True)[0])
+                      if "local" in source else samples(*resolve(jobs, chat, source)))
+            try:
+                urls = [webp(frame, 960) for frame in frames][:remaining + 1]
+            except (ValueError, OSError, ImportError):
+                urls = []
+            remaining -= max(0, len(urls) - 1)
+            yield {"type": "text", "text": f"Reference {i}: {len(urls)} sampled video frames, in time order. No audio."}
+        for url in urls:
+            yield {"type": "image_url", "image_url": {"url": url}}
+
+
 def materialize(jobs, studio, job):
     inputs = []
     for i, source in enumerate(job["sources"], 1):
+        kind = "image"
         if "url" in source:
             asset_id = studio.upload(source["url"])
         else:
-            origin, asset = resolve(jobs, job["chat"], source)
-            asset_id = (asset["asset_id"] if origin is studio and not jobs.direct
-                        else studio.upload(image_url(origin, asset)))
-        inputs.append(dict(ref=f"input_{i}", type="image", asset_id=asset_id))
+            if "local" in source:
+                raw, mime = jobs.references.get(job["chat"], source["local"], content=True)
+                kind = mime.partition("/")[0]
+            else:
+                origin, asset = resolve(jobs, job["chat"], source)
+                kind = asset["mime"].partition("/")[0]
+                if origin is studio and not jobs.direct:
+                    inputs.append(dict(ref=f"input_{i}", type=kind, asset_id=asset["asset_id"]))
+                    continue
+                if kind == "image":
+                    asset_id = studio.upload(image_url(origin, asset))
+                else:
+                    raw, mime = origin.asset(asset["asset_id"])
+                    if mime != asset["mime"] and {mime, asset["mime"]} != {"audio/wav", "audio/x-wav"}:
+                        raise ConnectionError("asset_unavailable")
+            if kind != "image":
+                if len(raw) > MAX_ASSET_BYTES:
+                    raise ConnectionError("asset_too_large")
+                asset_id = studio.upload(f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"))
+        inputs.append(dict(ref=f"input_{i}", type=kind, asset_id=asset_id))
+        if jobs.direct and kind != "image":
+            inputs[-1]["mime"] = mime
     return inputs
 
 
-def task_for(text, task, count, *, explicit=False):
-    media = [dict(ref=f"input_{i+1}", type="image") for i in range(count)]
+def task_for(text, task, types, *, explicit=False):
+    media = [dict(ref=f"input_{i+1}", type=kind) for i, kind in enumerate(types)]
     if task and task not in TASKS:
         raise ValueError("task")
+    if not explicit and (not task or task in planner.VIDEO_GENERATION_TASKS):
+        if re.search(r"续写|续拍|延长.{0,10}视频|视频延长|\b(?:extend|continue) (?:the |this |that |my )?video\b", text, re.I):
+            task = "video_extend"
+        elif re.search(r"放大.{0,10}视频|视频放大|\bupscale\b.{0,16}\bvideo\b", text, re.I):
+            task = "video_upscale"
+        elif re.search(r"编辑视频|修改视频|视频编辑|(?:编辑|修改).{0,6}视频|\bedit\b.{0,16}\bvideo\b", text, re.I):
+            task = "video_edit"
+        elif not task and ("video" in types or "audio" in types):
+            task = "text_to_video"
     request = planner.normalize_creative_task_request({"task": task, "instruction": text}, media,
                                                       user_message=text, infer_task=not explicit)
     task = request["task"]
     if task not in TASKS:
         raise ConnectionError("unsupported_task")
-    if count < planner._generation_task_media_requirements(task)["image"] or len(request["media_refs"]) != count:
-        raise ConnectionError("choose_image")
+    needs = planner._generation_task_media_requirements(task)
+    if any(types.count(kind) < n for kind, n in needs.items()) or len(request["media_refs"]) != len(types):
+        raise ConnectionError("choose_media" if needs["video"] or needs["audio"] or set(types) - {"image"} else "choose_image")
     return task

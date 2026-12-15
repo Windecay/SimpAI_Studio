@@ -63,7 +63,7 @@ const explorer = (() => {
         setView("");
         if (!trigger.hidden) trigger.focus({preventScroll:true});
     }
-    function media(blob, name) {
+    function media(blob, name, result) {
         const kind = blob.type.split("/")[0];
         if (!["image", "video", "audio"].includes(kind)) throw new Error("asset_unavailable");
         const el = node(kind === "image" ? "img" : kind);
@@ -74,6 +74,21 @@ const explorer = (() => {
         el.src = url = URL.createObjectURL(blob);
         preview.hidden = false;
         preview.replaceChildren(el);
+        if (result && result.job.state !== "done") return;
+        const add = node("button", t("Add as reference"));
+        const id = serial;
+        add.onclick = async () => {
+            if (!valid(id)) return;
+            if (result) return window.useJobReference(result.job, result.index);
+            add.disabled = true;
+            const file = new File([blob], name.split("/").at(-1), {type:blob.type});
+            const issue = await addAttachments([file], () => valid(id));
+            if (valid(id)) {
+                add.disabled = false;
+                info.textContent = issue || t("Reference added.");
+            }
+        };
+        preview.append(add);
     }
     function textPreview(text, id) {
         preview.hidden = copy.hidden = false;
@@ -176,7 +191,7 @@ const explorer = (() => {
             const blob = await (await request(`/result/${item.job.id}/${item.index}`)).blob();
             if (!valid(id)) return;
             info.textContent = "";
-            media(blob, item.name);
+            media(blob, item.name, item);
         } catch (e) { if (valid(id)) info.textContent = errorText(e); }
     }
     function renderResults(key) {
