@@ -338,7 +338,7 @@ def studio_report(jobs, permission, cancelled):
         if code == "cancelled" or cancelled():
             raise ConnectionError("cancelled") from None
         if code in ("pairing_required", "insufficient_scope", "authorization_expired", "authorization_revoked"):
-            return ("Studio 需要配对授权。请打开「创作」→「与 Studio 配对」，完成后可在本会话继续。"
+            return ("Studio 已连接，但当前会话还没有生成授权。请打开「创作」→「与 Studio 配对」，完成授权后可在本会话继续。"
                     if cn else "Studio needs authorization. Open Create → Pair with Studio, then continue in this chat.")
         if code == "identity_context_changed":
             return ("Studio 连接或身份已变化，请重新检查连接。" if cn else

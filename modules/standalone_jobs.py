@@ -17,7 +17,8 @@ import uuid
 
 from modules.agent_mcp_client import ConnectionError, _protect
 from modules.agent_lora_intent import mentions_saved_profiles
-from modules.custom_llm_api import extract_stream_text_delta
+from modules.custom_llm_api import extract_stream_reasoning_delta, extract_stream_text_delta
+from modules import standalone_chat_diagnostics as chat_diagnostics, vlm_context_budget
 from modules.standalone_comfy import Comfy
 from modules.standalone_approvals import GenerationApprovals, route as approval_route
 from modules.standalone_conversations import _readable, result_options, system_prompt
@@ -32,6 +33,12 @@ from modules import standalone_settings as settings
 from modules import standalone_resource_diagnostics as resources_log
 from modules.lora_stack import TAG_PATTERN
 from modules.strata_shared import agent_home, snapshot_path
+
+
+class IncompleteOutput(ConnectionError):
+    def __init__(self, code, finish, text, limit, attempt):
+        super().__init__(code)
+        self.inference = dict(finish_reason=finish, output_chars=len(text), max_tokens=limit, attempt=attempt)
 
 
 class Journal:
@@ -277,11 +284,24 @@ class Jobs:
         window = self._resource_windows.get(job["id"])
         return resources_log.report(self.agent.monitor.measurements(window) if window else job.get("host_phases", {}))
 
+    def resource_phase(self, job, phase):
+        """Publish a short-lived scheduler phase without changing the task state."""
+        with self.lock:
+            if (self.items.get(job["id"]) is not job
+                    or job["state"] not in ("confirmed", "submitting", "waiting")
+                    or job.get("resource_phase") == phase):
+                return
+            self.change(job, job["state"], resource_phase=phase)
+
     def change(self, job, state, *, child=None, **changes):
         with self.lock:
             if self.items.get(job["id"]) is not job:
                 raise ConnectionError("job_changed")
+            if state in ("ready", "done", "failed", "stopped", "paused", "uncertain") and "resource_phase" not in changes:
+                changes["resource_phase"] = ""
             updated = {**job, "state": state, "error": "", "failure_kind": "", **changes}
+            if "inference" not in changes:
+                updated.pop("inference", None)
             if state == "ready" and changes.get("graph") and updated["task"] == "workflow":
                 try:
                     updated["draft_file"] = resources.draft(updated)
@@ -309,6 +329,7 @@ class Jobs:
                     or updated.get("run_state") not in ("running", "processing")):
                 self._previews.pop(job["id"], None)
             job.pop("approval_candidates", None)
+            job.pop("inference", None)
             job.update(updated)
             self._watch_job(job, resources_log.job_phase(self, job))
             if state == "submitting":
@@ -599,7 +620,7 @@ class Jobs:
 
     def public(self):
         with self.lock:
-            fields = ("id", "chat", "state", "run_state", "percent", "batch_total", "error", "answer", "task", "preset", "instruction",
+            fields = ("id", "chat", "state", "run_state", "resource_phase", "percent", "batch_total", "error", "answer", "task", "preset", "instruction",
                       "prompt", "snapshot", "frames", "created", "assets", "followup", "choice", "source_turn", "after_turn", "revision",
                       "iteration", "parent_id", "next_id", "goal", "feedback", "verdict", "observation", "suggestion",
                       "assessment_error", "assess_index", "auto_review", "iterate", "parameter_changes", "output_folder")
@@ -614,6 +635,8 @@ class Jobs:
                 if not any(key in job for key in ("source_turn", "after_turn", "parent_id")):
                     data["history_count"] = len(job.get("history", []))
                 data["backend"] = self.backend
+                if job.get("inference"):
+                    data["inference"] = job["inference"]
                 mode = self._prompt_mode(job)
                 if mode:
                     data["prompt_mode"] = mode
@@ -769,26 +792,79 @@ class Jobs:
                    else creation._records(self, chat))[:8]
         if intent in ("media", "diagnose"):
             def services(args, context):
-                status = {"studio": self.connection_state, "standalone_comfy": self.comfy_status(),
-                          "permission": body.get("permission", "ask"), "direct_image_configured": False}
+                # "pairing" is an authorization state, not a transport state. The
+                # model must not tell the user to start or connect Studio when the
+                # endpoint is already reachable but the generation scope is absent.
+                endpoint_state = ("connected" if self.studio and self.connection_state == "pairing"
+                                  else self.connection_state)
+                status = {"studio": endpoint_state, "studio_generation": "unknown",
+                          "standalone_comfy": self.comfy_status(),
+                          "permission": body.get("permission", "ask"),
+                          "direct_image_configured": False}
                 studio = self.studio
                 if studio and not self.direct:
                     try:
                         self.connect(studio, refresh=True)
                         reads = studio.creative_reads()
-                        status.update(studio=self.connection_state, can_generate=studio.can_generate,
-                                      studio_preview=PLAN_READS <= reads, studio_submit="simpai.runs.submit" in studio.operations)
+                        submit_scope = not isinstance(studio.scopes, (list, set, tuple)) or "runs.submit" in studio.scopes
+                        studio_submit = submit_scope and "simpai.runs.submit" in studio.operations
+                        if not submit_scope or self.connection_state == "pairing":
+                            generation = "needs_pairing"
+                        elif studio.can_generate is False:
+                            generation = "account_denied"
+                        elif studio_submit:
+                            generation = "authorized"
+                        else:
+                            generation = "tools_missing"
+                        status.update(
+                            studio="connected",
+                            studio_generation=generation,
+                            can_generate=studio.can_generate,
+                            studio_preview=PLAN_READS <= reads,
+                            studio_submit=studio_submit,
+                        )
                     except (ConnectionError, KeyError, ValueError, TypeError, OSError):
-                        status["studio"] = self.connection_state if self.connection_state == "pairing" else "unavailable"
+                        if self.connection_state == "pairing" and self.studio is studio:
+                            status.update(studio="connected", studio_generation="needs_pairing",
+                                          studio_preview=False, studio_submit=False)
+                        else:
+                            status["studio"] = "unavailable"
                 if self.cloud:
                     try:
                         status["direct_image_configured"] = bool(self.cloud.studio.settings({"action": "status", "chat": chat}))
                     except (ConnectionError, OSError, ValueError):
                         status["direct_image_configured"] = None
+                cn = self.lang == "cn"
+                guidance = []
+                if status["studio_generation"] == "needs_pairing":
+                    guidance.append("Studio 已连接，但当前会话还没有生成授权，请在「创作」中完成配对授权。"
+                                    if cn else
+                                    "Studio is connected, but this chat has no generation authorization. Finish pairing in Create.")
+                elif status["studio_generation"] == "account_denied":
+                    guidance.append("Studio 已连接，但当前账户没有生成权限。"
+                                    if cn else
+                                    "Studio is connected, but this account cannot submit generation jobs.")
+                elif status["studio_generation"] == "tools_missing":
+                    guidance.append("Studio 已连接，但创作工具不完整，请更新并重启 Studio。"
+                                    if cn else
+                                    "Studio is connected, but its creation tools are incomplete. Update and restart Studio.")
+                if status["standalone_comfy"] != "connected":
+                    guidance.append("独立 ComfyD 当前不可用。" if cn else "Standalone ComfyD is currently unavailable.")
+                if status["direct_image_configured"] is not True:
+                    guidance.append("本机会话尚未配置直连生图 API。" if cn else
+                                    "Direct Image API is not configured for this chat.")
+                status["ready"] = bool(
+                    status.get("studio_generation") == "authorized"
+                    or status.get("standalone_comfy") == "connected"
+                    or status.get("direct_image_configured") is True
+                )
+                status["guidance"] = guidance
                 return status
             registry.register("generation_services",
                 "Check Studio, standalone ComfyD and this chat's direct image API configuration. "
-                "A chat model is not an image backend. Configured does not mean tested or authorized.",
+                "A chat model is not an image backend. `studio=connected` means the Studio endpoint is reachable. "
+                "`studio_generation=needs_pairing` means Studio is already connected but this chat lacks the generation "
+                "scope; never describe that state as disconnected. Configured does not mean tested or authorized.",
                 {"type": "object", "properties": {}, "additionalProperties": False}, services, timeout_ms=30000)
         if records:
             def generation_log(args, context):
@@ -1249,6 +1325,26 @@ class Jobs:
         state = job["state"]
         if state not in (("ready",) if polish else ("review", "planning", "repairing", "assessing")):
             raise ConnectionError("interrupted")
+        limits = (min(8192, agent.ctx // 2),) if workflow or polish else (min(1400, agent.ctx // 4),)
+        if state == "planning" and not workflow:
+            limits = vlm_context_budget.text_output_limits(
+                messages, agent.ctx, min(6144, agent.ctx // 3), min(12288, agent.ctx // 2))
+            if not limits:
+                raise ConnectionError("context_too_short")
+        for attempt, limit in enumerate(limits, 1):
+            try:
+                return self._infer_once(job, messages, state, limit, attempt, review, workflow, polish)
+            except IncompleteOutput as exc:
+                if exc.code != "output_limit" or attempt == len(limits):
+                    raise
+                # Only regenerate the unsent text. Do not repeat materialization, preview, or submission.
+                with self.lock:
+                    if self.stopped.is_set() or self.items.get(job["id"]) is not job or job["state"] != state:
+                        raise ConnectionError("interrupted")
+                    self.change(job, state, inference=dict(exc.inference, retry_limit=limits[attempt]))
+
+    def _infer_once(self, job, messages, state, limit, attempt, review, workflow, polish):
+        agent = self.agent
         admission = agent.wait_turn("job:" + job["id"])
         if admission != "acquired":
             raise ConnectionError(admission)
@@ -1281,7 +1377,7 @@ class Jobs:
                     except Exception:
                         pass
                 agent.update("generating")
-                options = dict(temperature=0.2, max_tokens=min(8192, agent.ctx // 2) if workflow or polish else min(1400, agent.ctx // 4),
+                options = dict(temperature=0.2, max_tokens=limit,
                                stream=True, reasoning_effort="auto" if agent.remote else "none")
                 if getattr(agent, "control_vector", "") in strata_vectors.PROFILES:
                     options["experimental_speed_projection"] = bool(vector)
@@ -1291,20 +1387,27 @@ class Jobs:
                         options["_measure"] = True
                 meter.generating(not agent.remote)
                 events = agent.client.chat(messages, **options)
-                text, finish = "", None
+                text, finish, reasoning = "", "", False
                 try:
                     for event in events:
                         if agent.cancel.is_set() or self.stopped.is_set():
                             raise ConnectionError("interrupted")
                         meter.observe(event)
+                        if event.get("strata_unread_tool_markup") or event.get("strata_rejected_tool_calls"):
+                            raise ConnectionError("invalid_tool_calls")
                         if event.get("choices"):
                             choice = event["choices"][0]
+                            if (choice.get("delta") or {}).get("tool_calls"):
+                                raise ConnectionError("invalid_tool_calls")
                             text += extract_stream_text_delta(event) or ""
-                            finish = choice.get("finish_reason") or finish
+                            reasoning = reasoning or bool(extract_stream_reasoning_delta(event))
+                            finish = chat_diagnostics.finish_reason(choice.get("finish_reason")) or finish
                 finally:
                     events.close()
-                if finish != "stop" or not text.strip():
-                    raise ConnectionError("incomplete")
+                if agent.cancel.is_set() or self.stopped.is_set() or job["state"] != state:
+                    raise ConnectionError("interrupted")
+                if code := chat_diagnostics.output_error(finish, text, reasoning):
+                    raise IncompleteOutput(code, finish, text, limit, attempt)
                 meter.finish()
                 if not (review or workflow or polish) and _result_state(job) == "review" and self.snapshots and not agent.cancel.is_set():
                     try:
@@ -1468,6 +1571,8 @@ class Jobs:
             prompt = f"{prompt} {job['selected_lora']}"
         if guidance.get("duration_seconds"):
             prompt = settings.retime(prompt, guidance["duration_seconds"])
+        if len(prompt) > 16000:
+            raise ConnectionError("prompt_too_long")
         plan["prompt"] = prompt
         preview = studio.preview(plan)
         overrides = (preview.get("route") or {}).get("parameter_overrides") or {}
@@ -1602,6 +1707,8 @@ class Jobs:
                     assets = studio.generate(job["plan"], lambda: self.stopped.is_set() or job["state"] != state)
                     return commit(_result_state(job), assets=assets, percent=1)
                 request_id = job.get("attempt_id", job["id"])
+                if not (self.agent.remote or self.agent.independent) and strata_shared.enabled():
+                    self.resource_phase(job, "scheduling")
                 if _result_state(job) != "done" and not (self.agent.remote or self.agent.independent):
                     high_vram = bool(job.get("cast_reference_video")) and sum(
                         item["type"] == "image" for item in job["inputs"]) >= 2
@@ -1616,8 +1723,10 @@ class Jobs:
                 result = studio.submit(job["plan"], request_id, **extra)
                 if not result.get("run_id") or not result.get("status_url"):
                     raise ConnectionError("unexpected_run")
+                run_state = result.get("state", "submitted")
+                resource = "waiting_gpu" if run_state in ("queued", "pending", "submitted") else "backend_running"
                 commit("waiting", run_id=result["run_id"], status_url=result["status_url"], resumed=time.time(),
-                       run_state=result.get("state", "submitted"))
+                       run_state=run_state, resource_phase=resource)
             elif state == "waiting":
                 if time.time() - job["resumed"] > 86400:
                     return commit("paused", error="wait_timeout")
@@ -1688,8 +1797,9 @@ class Jobs:
                 commit("done", child=child, **result)
         except Exception as exc:
             code = getattr(exc, "code", "inference_failed")
+            evidence = {"inference": exc.inference} if isinstance(exc, IncompleteOutput) else {}
             if state == "assessing":
-                return commit("done", iterate=False, assessment_error=code)
+                return commit("done", iterate=False, assessment_error=code, **evidence)
             if isinstance(exc, workflows.WorkflowProblem) and state in ("planning", "repairing", "confirmed") and (
                     not job.get("iteration") or exc.graph is not None or state == "confirmed"):
                 repair = workflows.repair_state(job, "preview", exc.issues, graph=exc.graph, plan=exc.plan,
@@ -1708,7 +1818,7 @@ class Jobs:
                 self.due[job["id"]] = time.monotonic() + min(30, 2 ** retries)
                 commit("waiting", retries=retries, error=code)
             else:
-                commit("paused", error=code)
+                commit("paused", error=code, **evidence)
 
     def dispatch_workflow(self, studio, job):
         from contextlib import nullcontext
@@ -1728,28 +1838,38 @@ class Jobs:
                 # A temporary network failure is not evidence of completion.
                 # A manually started loopback backend can also have exited.
                 import psutil
-                return bool(job.get("backend_pid")) and not psutil.pid_exists(job["backend_pid"])
-            return (info["instance"] != job["instance"] or info["state"] in ("failed", "finished")
-                    or (info["state"] == "unknown" and time.time() - job["resumed"] > 30))
+                done = bool(job.get("backend_pid")) and not psutil.pid_exists(job["backend_pid"])
+            else:
+                done = (info["instance"] != job["instance"] or info["state"] in ("failed", "finished")
+                        or (info["state"] == "unknown" and time.time() - job["resumed"] > 30))
+            if done:
+                self.resource_phase(job, "returning_vram")
+            return done
 
         # A launcher-managed worker reserves at execution time, even for
         # native UI submissions. Taking the same slot here would deadlock it.
         same_group = strata_shared.enabled() and strata_shared.group_id() == job.get("gpu_group")
         reserve = not (self.agent.remote or self.agent.independent or same_group)
-        with exclusive_gpu_task(cancel_check=cancelled) if reserve else nullcontext():
+        mark_wait = (lambda: self.resource_phase(job, "waiting_gpu")) if reserve else None
+        if reserve:
+            self.resource_phase(job, "scheduling")
+        with exclusive_gpu_task(cancel_check=cancelled, on_wait=mark_wait) if reserve else nullcontext():
             checked = studio.preview(job["plan"])
             if fingerprint(checked) != job["preview"]:
                 raise ConnectionError("preview_changed")
             if reserve and not cancelled():
                 if strata_shared.enabled():
+                    self.resource_phase(job, "reclaiming_vram")
                     strata_shared.release_gpu()
+                    self.resource_phase(job, "gpu_reserved")
                 else:
                     self.agent.client.close()
+                    self.resource_phase(job, "gpu_reserved")
             with self.lock:
                 if cancelled() or not self._admit_submission(job):
                     return
                 # Persist the caller-issued UUID before POST. A lost response can only lead to polling.
-                self.change(job, "submitting", run_id=run_id, resumed=time.time())
+                self.change(job, "submitting", run_id=run_id, resumed=time.time(), resource_phase="submitting")
             error = ""
             try:
                 studio.submit(checked, attempt_id, review=_result_state(job) != "done")
@@ -1757,7 +1877,7 @@ class Jobs:
                 error = "submission_uncertain"
             if reserve:
                 defer_gpu_task_release(finished)
-            self.change(job, "waiting", error=error)
+            self.change(job, "waiting", error=error, resource_phase="backend_running")
 
     def _advance(self, job, studio):
         try:

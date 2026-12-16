@@ -3154,6 +3154,10 @@
     "MiniMax-H3(Upscale)": {
       "en": "Redraw strength controls how much the upscale pass may change the source picture. Higher values can add detail but also alter the original appearance; start with the preset default.",
       "cn": "“重绘强度”控制放大时可以多大程度改动原画面。数值越大可能增加细节，也可能改变原有外观，建议先使用预置默认值。"
+    },
+    "MiniMax-H3(Remover)": {
+      "en": "Video Shift and Audio Shift adjust the H3 sampling schedules for removal. They do not change the source duration or soundtrack; keep the defaults unless you are testing sampling behavior.",
+      "cn": "“视频 Shift”和“音频 Shift”调整 H3 消除流程的采样日程，不会改变源视频时长或音频；没有明确测试目标时保持默认值。"
     }
   },
   "h3SamplingModes": [
@@ -3477,6 +3481,34 @@
         "cn": "必需：SAM3 面板中的源视频及对应蒙版。可选添加最多 9 张替换参考图。按图位顺序给参考图编号，空位不计；提示词可分别说明每张图提供哪些外观特征。"
       }
     },
+    "MiniMax-H3(Remover)": {
+      "intro": {
+        "en": "Remove the object selected by the SAM3 temporal mask without a replacement reference. Point Mode tracks moving targets, Polygon Mask covers fixed regions, and a prepared mask video can be uploaded directly. H3 uses the source clip and an internal marked copy to reconstruct the selected region while keeping the rest of the video and soundtrack.",
+        "cn": "通过 SAM3 时序蒙版消除选中的对象，无需上传替换参考图。Point Mode 用于跟踪移动目标，Polygon Mask 用于固定区域，也可以直接上传已有 mask 视频。H3 使用源视频和内部标注副本重建选区，保留其他画面与原音频。"
+      },
+      "inputs": {
+        "en": "Required: the source video and a SAM3 mask video selecting the object to remove. Use Point Mode for a moving target, Polygon Mask for a fixed region, or upload a prepared mask video. Do not upload a replacement image for this preset.",
+        "cn": "必需：源视频和选中待消除对象的 SAM3 蒙版视频。移动目标使用 Point Mode，固定区域使用 Polygon Mask，也可以直接上传已有 mask 视频。此预置不需要上传替换参考图。"
+      },
+      "keyPoint": {
+        "en": "The mask should cover the object through its full movement. Unmasked pixels are restored from the source after sampling, while H3 reconstructs only the selected area. Long clips are processed through H3 context windows and the source audio is retained.",
+        "cn": "蒙版应覆盖对象的完整运动过程。采样后会从源视频恢复未选区域，H3 只重建选中的部分；长视频使用 H3 上下文窗口处理，并保留源音频。"
+      }
+    },
+    "MiniMax-H3(Outpaint)": {
+      "intro": {
+        "en": "Expand a video's canvas beyond its original top, bottom, left or right edges while preserving the original rectangle, motion and soundtrack.",
+        "cn": "向视频原画面的上、下、左、右边缘扩展画布，保留原始区域、运动过程和源音频。"
+      },
+      "inputs": {
+        "en": "A source video, expansion percentages for the four edges, and a prompt describing the environment that should appear outside the original frame.",
+        "cn": "源视频、四个方向的扩展百分比，以及描述原画面外新增环境的提示词。"
+      },
+      "keyPoint": {
+        "en": "This is spatial expansion, not temporal continuation. The source rectangle is used as a positioned H3 keyframe and is written back after decoding; the output keeps the source timeline and audio.",
+        "cn": "这是空间扩图，不是时间续写。源画面会作为带位置的 H3 keyframe 参与采样，解码后写回原区域；输出保持源视频时序和音频。"
+      }
+    },
     "MiniMax-H3(Swap-SAM3)": {
       "intro": {
         "en": "Replace the face selected by a SAM3 temporal mask using facial references. Select only the intended face, keeping unrelated people and areas outside the mask.",
@@ -3666,6 +3698,7 @@
     "MiniMax-H3(Loop)",
     "MiniMax-H3(R2C)",
     "MiniMax-H3(R2V)",
+    "MiniMax-H3(Remover)",
     "MiniMax-H3(Swap)",
     "MiniMax-H3(Swap-SAM3)",
     "MiniMax-H3(T2V)",

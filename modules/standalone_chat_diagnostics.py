@@ -9,6 +9,8 @@ import time
 
 STAGES = {"preparing", "queued", "gpu_wait", "loading", "first_output", "streaming", "tool", "saving",
           "connection", "interrupted", "completed"}
+LENGTH_STOPS = {"length", "max_tokens", "max_output_tokens"}
+STORY_PHASES = {"proxy", "continuity", "actor", "speaker", "director", "numeric", "memory", "outline", "visual"}
 KINDS = {
     "RuntimeError", "StrataError", "ValueError", "TypeError", "KeyError", "AttributeError", "ImportError",
     "ModuleNotFoundError", "FileNotFoundError", "PermissionError", "OSError", "MemoryError", "OutOfMemoryError",
@@ -25,7 +27,9 @@ REASONS = {
 ERRORS = REASONS | {
     "model_load_failed", "model_load_timeout", "inference_timeout", "provider_timeout", "queue_timeout",
     "gpu_task_cancelled", "task_timeout", "inference_failed", "provider_auth", "provider_error", "provider_limit",
-    "empty_response", "reasoning_only", "missing_finish", "incomplete", "invalid_tool_calls", "tool_limit",
+    "empty_response", "reasoning_only", "missing_finish", "incomplete", "output_limit", "content_filter",
+    "unfinished_sentence", "unclosed_dialogue", "invalid_story_update",
+    "invalid_tool_calls", "tool_limit",
     "invalid_request", "invalid_size", "cancelled", "busy", "chat_changed", "storage_failed", "unauthorized",
     "task_unavailable", "connection_lost", "interrupted", "harness_context_limit", "roleplay_context_budget",
     "file_workspace_timeout", "file_workspace_unavailable", "file_read_stalled", "question_expired",
@@ -43,12 +47,32 @@ _OPERATIONS = {"_prepare": "prepare", "_start": "start", "status": "status", "lo
                "wake": "wake", "chat": "chat", "_stream": "stream"}
 _ENUMS = {
     "code": ERRORS, "stage": STAGES, "kind": KINDS, "engine": {"strata", "llamacpp", "api"},
-    "mode": {"shared", "independent"}, "finish": {"stop", "length", "tool_calls", "content_filter", "end_turn", "other"},
+    "mode": {"shared", "independent"}, "finish": LENGTH_STOPS | {"stop", "tool_calls", "content_filter", "end_turn", "other"},
+    "roleplay_phase": STORY_PHASES,
     "output": {"text", "reasoning", "tools"},
     "operation": set(_OPERATIONS.values()),
 }
-_NUMBERS = ("started_ms", "elapsed_ms", "stage_ms", "context", "call", "first_ms", "last_ms", "http", "errno")
+_NUMBERS = ("started_ms", "elapsed_ms", "stage_ms", "context", "call", "first_ms", "last_ms", "http", "errno",
+            "max_tokens", "output_chars", "attempt")
 _LOG_LOCK = threading.Lock()
+
+
+def finish_reason(value):
+    if not value:
+        return ""
+    return value if isinstance(value, str) and value in _ENUMS["finish"] else "other"
+
+
+def output_error(finish, text, reasoning):
+    if finish in LENGTH_STOPS:
+        return "output_limit"
+    if finish == "content_filter":
+        return "content_filter"
+    if not text.strip():
+        return "reasoning_only" if reasoning else "empty_response"
+    if not finish:
+        return "missing_finish"
+    return "" if finish in ("stop", "end_turn") else "incomplete"
 
 
 def request_ref(request):
@@ -149,6 +173,7 @@ class TurnTrace:
         self.started = self.since = started
         self.notify = agent.notify
         self.performance = None
+        self.pending_story = None
         self.directory = agent.diagnostic_dir
         self.data = dict(request=request_ref(request), started_ms=int((time.time() - (time.monotonic() - started))*1000),
                          engine=agent.engine, context=agent.ctx, stage="preparing", call=0)
@@ -158,6 +183,12 @@ class TurnTrace:
     def snapshot(self):
         now = time.monotonic()
         return clean(dict(self.data, elapsed_ms=round((now-self.started)*1000), stage_ms=round((now-self.since)*1000)))
+
+    def story_phase(self, phase):
+        # Transport stages change on every model call; retain the story operation independently.
+        self.data["roleplay_phase"] = phase
+        for key in ("finish", "output", "output_chars", "attempt", "max_tokens", "first_ms", "last_ms"):
+            self.data.pop(key, None)
 
     def stage(self, name):
         if name == "queued":
@@ -180,6 +211,7 @@ class TurnTrace:
                     pass
 
     def record(self, diagnostic=None):
+        diagnostic = diagnostic or self.pending_story
         if self.directory:
             write_log(self.directory, diagnostic or dict(self.snapshot(), stage="completed", stage_ms=0))
         if diagnostic:
@@ -195,7 +227,7 @@ class TurnTrace:
         choice = choices[0]
         finish = choice.get("finish_reason")
         if finish:
-            self.data["finish"] = finish if isinstance(finish, str) and finish in _ENUMS["finish"] else "other"
+            self.data["finish"] = finish_reason(finish)
         delta = choice.get("delta")
         if not isinstance(delta, dict):
             return

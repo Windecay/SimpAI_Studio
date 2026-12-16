@@ -326,6 +326,8 @@ PRESET_STORE_ORDER = [
     "MiniMax-H3(Avatar)",
     "MiniMax-H3(R2C)",
     "MiniMax-H3(R2I)",
+    "MiniMax-H3(Remover)",
+    "MiniMax-H3(Outpaint)",
     "P-H3-Image",
     "MiniMax-H3(Pose)",
     "MiniMax-Music3",
@@ -1831,7 +1833,13 @@ def _build_canvas_media_capability(
         "scene_input_image7",
         "scene_input_image8",
     )
-    ordered_video_slots = ("scene_video", "scene_reference_video", "scene_reference_video2")
+    ordered_video_slots = (
+        "scene_video",
+        "scene_reference_video",
+        "scene_reference_video2",
+        "sam3_input_video",
+        "sam3_mask_video",
+    )
     ordered_audio_slots = ("scene_audio", "scene_audio2", "scene_audio3")
     upload_slots = schema.get("upload_slots") if isinstance(schema.get("upload_slots"), list) else []
     visible = {
@@ -3117,6 +3125,37 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
                 os.path.getsize(source_path),
                 mask_path,
                 os.path.getsize(mask_path),
+            )
+        if scene_task_method_value == "minimax_h3_remover_cn":
+            lang = normalize_ui_lang(state_params.get("__lang"))
+            source_path = _clean_scene_reference_video_path(video_effective)
+            if not source_path or not os.path.isfile(source_path):
+                if lang == "cn":
+                    raise gr.Error("SAM3 源视频无效，请重新上传后再生成。")
+                raise gr.Error("The SAM3 source video is missing or invalid. Please upload it again.")
+            mask_path = _clean_scene_reference_video_path(sam3_mask_video)
+            if not mask_path or not os.path.isfile(mask_path):
+                if lang == "cn":
+                    raise gr.Error("SAM3 蒙版视频无效，请重新生成或上传后再生成。")
+                raise gr.Error("The SAM3 mask video is missing or invalid. Please regenerate or upload it again.")
+            logger.info(
+                "[Generate][H3Remover] source_ready=%s source_size=%s mask_ready=%s mask_size=%s",
+                source_path,
+                os.path.getsize(source_path),
+                mask_path,
+                os.path.getsize(mask_path),
+            )
+        if scene_task_method_value == "minimax_h3_outpaint_cn":
+            lang = normalize_ui_lang(state_params.get("__lang"))
+            source_path = _clean_scene_reference_video_path(video_effective)
+            if not source_path or not os.path.isfile(source_path):
+                if lang == "cn":
+                    raise gr.Error("H3 视频扩图需要有效的源视频，请重新上传后再生成。")
+                raise gr.Error("H3 video outpaint requires a valid source video. Please upload it again.")
+            logger.info(
+                "[Generate][H3Outpaint] source_ready=%s source_size=%s",
+                source_path,
+                os.path.getsize(source_path),
             )
         if scene_task_method_value == "minimax_h3_face_swap_r2v_cn":
             lang = normalize_ui_lang(state_params.get("__lang"))

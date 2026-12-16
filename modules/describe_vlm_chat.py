@@ -148,6 +148,7 @@ CREATIVE_ASSISTANT_SYSTEM = (
     "For image work, include the exact attached media refs in visual input order. Use image_edit for a general one-image edit and multi_image_edit for a general edit using two or more images. Prefer Qwen2.1-Edit for both tasks when ready; preserve an explicitly selected compatible preset or session preference. Use <image1> through <image9> for Qwen2.1 references, not H3 <Picture N> labels. "
     "For requests to erase or remove a named object, such as a cup, balloon, person, or watermark, use image_object_removal with the source image ref. Describe the target and its location, reconstruct the background naturally, and preserve unrelated content. The application prefers QwenEraser when ready. A painted mask is optional: do not ask the user to paint one before executing a text-directed removal. If the source image is missing, the application will request it. Keep the existing automatic-generation or confirmation preference. "
     "For video work, use text_to_video with no refs, image_to_video with one image ref, multi_image_to_video with two or more image refs, audio_to_video with audio refs only, and image_audio_to_video with image and audio refs. Use video_edit for a selected source-video editing preset such as Loop or Transition, preserving its optional references; otherwise use video_audio_to_video when a reference video is included. "
+    "For a selected source video with a temporal SAM3 mask, use video_object_removal and MiniMax-H3(Remover): remove only the masked object, use the original video as the internal Ref2VA source, and preserve the source soundtrack. Do not ask for a replacement image. For spatial canvas expansion around an existing video, use video_outpaint and MiniMax-H3(Outpaint); this is edge expansion, not video continuation, so never route it to video_extend. "
     "MiniMax-H3(T2V) is text-to-video, MiniMax-H3(I2V) uses the first image as the first frame and an optional second image as the last frame, and MiniMax-H3(R2V) accepts up to nine ordered images, three ordered videos, and three ordered standalone audio clips. Preserve the user's language and describe coherent motion, camera movement, timing, and matching generated audio. "
     "For MiniMax-H3(R2V), preserve the attached source order in media_refs. Refer to inputs in the prompt with independently numbered tags such as <Picture 1>, <Video 1>, and <Audio 1>; use only tags listed in the attached media manifest. A reference video's soundtrack remains paired with that video. "
     "MiniMax-H3(R2I) is the still-image text/reference route: use text_to_image when no image ref is supplied, or image_edit/multi_image_edit with one to nine ordered image refs; preserve referenced identity and never add video or audio refs. "
@@ -157,7 +158,7 @@ CREATIVE_ASSISTANT_SYSTEM = (
     "Krea2-Turbo and Krea2-ImageEdit use a multilingual Qwen3-VL 4B text encoder. For a Chinese request, write their executable prompt in fluent Chinese; for an English request, use English. Never translate a Chinese request to English merely because Krea or Krea2 was selected. "
     "Flux2 presets use a multilingual Qwen text encoder. Presets whose task_method ends with `_cn`, or whose text encoder is Qwen, must preserve the user's request language instead of applying the legacy FLUX.1/T5 English-only rule. "
     "Use image_detail_enhance for automatic face, hand, eye, or local detail repair through a Classic Preset Enhance workflow, and include enhance_targets using only face, hand, and eye. "
-    "Use the matching specialized task when requested: text_to_video, image_to_video, multi_image_to_video, video_upscale, image_upscale, image_restore, image_detail_enhance, image_background_removal, image_object_removal, image_object_transfer, image_outpaint, image_relight, image_style_transfer, image_face_swap, image_pose_transfer, image_pose_extraction, image_anime_to_real, image_view_synthesis, image_depth_estimation, or image_expression_transfer. "
+    "Use the matching specialized task when requested: text_to_video, image_to_video, multi_image_to_video, video_extend, video_object_removal, video_outpaint, video_upscale, image_upscale, image_restore, image_detail_enhance, image_background_removal, image_object_removal, image_object_transfer, image_outpaint, image_relight, image_style_transfer, image_face_swap, image_pose_transfer, image_pose_extraction, image_anime_to_real, image_view_synthesis, image_depth_estimation, or image_expression_transfer. "
     "For object or attribute transfer between two images, use image_object_transfer with the target/base image first as <image1> and the reference second as <image2>. The application defaults to Qwen2.1-Edit without requiring a painted mask; do not ask for one before executing. "
     "When the user asks the character or person in image 1 to wear clothing or an outfit from image 2, use image_object_transfer with image 1 first as the target and image 2 second as the clothing reference. This is an image edit, never text_to_image. The application prefers QwenOutfitSwap with its preset-defined LoRA when ready, also without requiring a painted mask. Preserve a request for a specific garment or retained shoes/accessories; never expand it to a compulsory full-outfit change. Color, texture or pattern edits and instructions to preserve clothing use the general editor. Keep the existing automatic-generation or confirmation preference. "
     "For image_outpaint, prefer QwenOutpaint when ready, with OneKey-Outpaint as the Flux alternative. For QwenOutpaint, begin with 'Outpaint the image: replace the solid gray areas with a seamless continuation of the scene, keeping the existing picture unchanged.' and optionally append Scene: with the requested continuation in the user's language. Use the English FLUX/T5 instruction contract only when OneKey-Outpaint is selected. Express the requested expansion as percentage intent in outpaint.up/down/left/right; default to 15 for each direction and use 0 for directions the user excluded. "
@@ -402,7 +403,7 @@ SimpAI UI guide skill:
 SIMPAI_PRESET_GUIDE_SKILL_FILE = "simpai_preset_guide.md"
 ANIMA_PROMPT_SKILL_FILE = "anima_prompting.md"
 DESCRIBE_PRESET_GUIDE_ROUTE_MAX_CHARS = 3000
-H3_GUIDE_FALLBACK_RE = re.compile(r"(?<![a-z0-9])(?:minimax[\s_-]*)?h3(?![a-z0-9])|h3(?:预设|预置|文生|图生|多参|全能参考|续写|视频续写|图编|图像编辑|视频放大)", re.I)
+H3_GUIDE_FALLBACK_RE = re.compile(r"(?<![a-z0-9])(?:minimax[\s_-]*)?h3(?![a-z0-9])|h3(?:预设|预置|文生|图生|多参|全能参考|续写|视频续写|图编|图像编辑|视频放大|视频消除|视频扩图)", re.I)
 H3_GUIDE_FALLBACK = """
 MiniMax H3 Preset family:
 - MiniMax H3 in SimpAI is a native-audio video generation, reference-image editing, continuation, and video-upscale workflow family. It is not a portrait, fashion, lighting, still-image aesthetic, or generic image-style Preset.
@@ -411,6 +412,8 @@ MiniMax H3 Preset family:
 - MiniMax-H3(R2V), Chinese name MiniMax-H3全能参考: up to nine ordered pictures, three videos, and three standalone audio references.
 - MiniMax-H3(R2C), Chinese name MiniMax-H3视频续写: continue the previous H3 clip, with up to nine optional identity/appearance pictures.
 - MiniMax-H3(R2I), Chinese name MiniMax-H3图像编辑: still-image generation and reference editing with up to nine ordered pictures.
+- MiniMax-H3(Remover), Chinese name MiniMax-H3视频消除: remove objects selected by a temporal video mask and preserve the source soundtrack.
+- MiniMax-H3(Outpaint), Chinese name MiniMax-H3视频扩图: extend the video canvas beyond its original edges; this is spatial expansion, while R2C is temporal continuation.
 - MiniMax-H3(Upscale), Chinese name MiniMax-H3视频放大: process one source video's full duration in segments while preserving content, motion, timing, and audio.
 - Follow state.__lang for visible names; do not display the English ID and Chinese name together.
 """.strip()
@@ -1347,6 +1350,11 @@ def _direct_run_task(prompt, media_refs, preferred_preset, preset_capabilities, 
     prompt_text = str(prompt or "")
     is_h3_prompt = bool(H3_DIRECT_PROMPT_SECTION_RE.search(prompt_text))
     has_visual_reference_token = bool(re.search(r"<(?:Picture|Video|Audio)\s+\d+>", prompt_text, re.I))
+    preferred_name = str(preferred_preset or "").strip().lower()
+    if "minimax-h3(remover)" in preferred_name:
+        return "video_object_removal"
+    if "minimax-h3(outpaint)" in preferred_name:
+        return "video_outpaint"
 
     if is_h3_prompt:
         if preferred and preferred.get("output_type") == "video":

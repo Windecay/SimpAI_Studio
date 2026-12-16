@@ -2379,8 +2379,14 @@ class MiniMaxH3(BaseModel):
                 chunks = [g for g in range(0, vt, 5)
                           if f + guide_starts[g] < starts[last + 1] and f + guide_starts[min(g + 5, vt)] > starts[first]]
                 if chunks:
-                    keyframes.append({"resolved_frame_index": f + guide_starts[chunks[0]] - origin,
-                                      "latent": latent[:, :, chunks[0]:chunks[-1] + 5]})
+                    cropped = {
+                        "resolved_frame_index": f + guide_starts[chunks[0]] - origin,
+                        "latent": latent[:, :, chunks[0]:chunks[-1] + 5],
+                    }
+                    for key in ("latent_y", "latent_x"):
+                        if key in kf:
+                            cropped[key] = kf[key]
+                    keyframes.append(cropped)
             audio = kf.get("audio_latent")
             if audio is not None:
                 # audio guide frame j sits at rescale * f + j on the shared time axis; the window's audio starts at a0

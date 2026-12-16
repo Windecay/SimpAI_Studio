@@ -107,6 +107,17 @@ def _is_video_continuation(context):
     return bool(re.search(r"(?:^|[_\s/-])(?:r2c|video_extend|video_continuation)(?:$|[_\s/-])", haystack))
 
 
+def _is_video_outpaint(context):
+    data = context if isinstance(context, dict) else {}
+    if "is_video_outpaint" in data:
+        return bool(data.get("is_video_outpaint"))
+    haystack = " ".join(
+        _clean_text(data.get(key))
+        for key in ("task_method", "task_name", "task_type", "video_mode")
+    ).lower()
+    return "minimax_h3_outpaint" in haystack or "video_outpaint" in haystack
+
+
 def _is_automatic_face_mask(context):
     data = context if isinstance(context, dict) else {}
     if "automatic_face_mask" in data:
@@ -129,8 +140,21 @@ def _is_masked_video_edit(context):
     return (
         "minimax_h3_mask_r2v" in haystack
         or "h3_masked_video_edit" in haystack
+        or "minimax_h3_remover" in haystack
+        or "h3_remover" in haystack
         or _is_automatic_face_mask(data)
     )
+
+
+def _is_video_remover(context):
+    data = context if isinstance(context, dict) else {}
+    if "is_video_remover" in data:
+        return bool(data.get("is_video_remover"))
+    haystack = " ".join(
+        _clean_text(data.get(key))
+        for key in ("task_method", "task_name", "task_type", "video_mode")
+    ).lower()
+    return "minimax_h3_remover" in haystack or "h3_remover" in haystack
 
 
 def _canvas_mask_present(value):
@@ -282,6 +306,16 @@ def normalize_context(context=None):
     if director.get("enabled"):
         video_count = len(_director_ref_list(director, "video"))
         audio_count = len(_director_ref_list(director, "audio")) if bool(data.get("audio_present")) else 0
+    is_video_remover = _is_video_remover(data)
+    if is_video_remover:
+        # H3Remover creates two internal Ref2VA video references: the source
+        # clip and the synchronized marked copy. They are not user uploads,
+        # but the prompt contract still validates their labels.
+        video_count = 2
+        video_descriptors = [
+            {"index": 1, "role": "source video"},
+            {"index": 2, "role": "marked mask video"},
+        ]
     duration = _safe_duration(data.get("target_duration_seconds") or data.get("duration_seconds") or data.get("duration"))
     language = _clean_text(data.get("language") or data.get("lang") or data.get("__lang")).lower()
     if language.startswith("en"):
@@ -305,6 +339,8 @@ def normalize_context(context=None):
         "continuation_source": _clean_text(data.get("continuation_source"))
         or ("previous_segment" if _is_video_continuation(data) else ""),
         "is_video_continuation": _is_video_continuation(data),
+        "is_video_outpaint": _is_video_outpaint(data),
+        "is_video_remover": is_video_remover,
         "is_video_transition": video_transition,
         "is_video_loop": video_loop,
         "transition_sources_present": bool(data.get("transition_sources_present")),
@@ -431,7 +467,12 @@ def context_note(context=None):
             "are not automatically copied into the final soundtrack; do not promise fully_copy. "
             "Follow explicit user-provided audio roles and dialogue. Do not invent speech, add unrelated music or force silence."
         )
-    if media.get("is_masked_video_edit"):
+    if media.get("is_video_remover"):
+        lines.append(
+            "- H3Remover mode: <Video 1> is the original source and <Video 2> is the synchronized red-and-white marked copy. "
+            "Use the marked copy only to locate the target and its directly associated effects; preserve all unmarked content and source audio."
+        )
+    elif media.get("is_masked_video_edit"):
         lines.append(
             "- Masked video edit mode: the source video is supplied only as the initial AV latent and is not a numbered <Video N> reference."
         )
@@ -454,6 +495,13 @@ def context_note(context=None):
                 )
         lines.append(
             "- Only content inside the temporal mask may change. Preserve every unmasked pixel relationship, source motion and timing, camera, lighting, occlusion, and the complete source soundtrack."
+        )
+    if media.get("is_video_outpaint"):
+        lines.append(
+            "- H3 spatial video outpaint mode: the source video is execution data for the original rectangle and is not a numbered <Video N> reference."
+        )
+        lines.append(
+            "- Preserve the source rectangle, subjects, camera, timing, cuts, identity, motion, visible text, and complete soundtrack; describe only the scene and geometry beyond the requested edges."
         )
     lines.extend(_reference_inventory_lines(media))
     if media.get("is_video_continuation"):
@@ -532,6 +580,21 @@ def _r2i_context_note(context=None):
 
 def _ref2va_subject_binding_rules(context=None):
     media = normalize_context(context)
+    if media.get("is_video_remover"):
+        return (
+            "This is H3Remover temporal-mask removal. The source video and its internally marked copy are the two "
+            "Ref2VA video references: <Video 1> is the original source and <Video 2> is the synchronized red-and-white "
+            "mask visualization. Remove only the marked target and preserve all unmarked content, timing, camera motion, "
+            "and the complete source soundtrack. Do not request or invent a replacement image."
+        )
+    if media.get("is_video_outpaint"):
+        return (
+            "This is H3 spatial video outpaint, not R2C temporal continuation. The source video is encoded directly "
+            "into the initial AV latent and must never be named as <Video N>. Preserve the complete original rectangle "
+            "and extend the scene only beyond the requested top, bottom, left, or right edges. Do not change subject "
+            "identity, pose, motion, camera, timing, cuts, visible text, lighting inside the source rectangle, or the "
+            "complete source soundtrack. Do not invent numbered picture, video, or audio references."
+        )
     if media.get("is_masked_video_edit"):
         if not media["image_count"]:
             return (
@@ -688,6 +751,32 @@ def _ref2va_masked_edit_rules(context=None):
         "In summary, state that the target is a masked edit of the source video without assigning the source a media token. "
         "In retention_analysis and detailed_description, explicitly state that unmasked source content remains unchanged. "
         "Follow the source video's existing timeline and cuts; do not invent new shots, dialogue, visible text, props, or sounds."
+    )
+
+
+def _ref2va_outpaint_rules(context=None):
+    media = normalize_context(context)
+    if not media.get("is_video_outpaint"):
+        return ""
+    return (
+        "This is spatial video outpainting, not temporal continuation. The source video is execution data and is "
+        "encoded directly into the initial AV latent; never assign it a <Video N> label. Preserve everything inside "
+        "the original source rectangle, including subject identity, action, motion, camera, framing, lighting, "
+        "visible text, timing, cuts, and the complete soundtrack. In detailed_description, state what appears beyond "
+        "each requested edge and keep the expansion spatially coherent with the source scene. Do not describe a new "
+        "shot, a later time, a continuation after the final frame, or a replacement of the source content."
+    )
+
+
+def _ref2va_remover_rules(context=None):
+    media = normalize_context(context)
+    if not media.get("is_video_remover"):
+        return ""
+    return (
+        "This is temporal video object removal. Use <Video 1> as the original source and <Video 2> as the internal "
+        "marked-mask copy. Remove only the object inside the marked region and its directly associated shadows, "
+        "reflections, emitted light, and light spill. Preserve every unmarked pixel relationship, camera move, timing, "
+        "cut, visible word, and source audio. Never add a replacement subject or ask for an external reference image."
     )
 
 
@@ -1005,6 +1094,23 @@ def _continuation_validation_warnings(values, timeline, media):
 def _masked_edit_validation_warnings(values, timeline, media):
     if not media.get("is_masked_video_edit"):
         return []
+    if media.get("is_video_remover"):
+        warnings = []
+        summary = values.get("summary", [""])[0] if values.get("summary") else ""
+        retention = values.get("retention_analysis", [""])[0] if values.get("retention_analysis") else ""
+        if summary and not re.search(
+            r"video\s+editing|object\s+remov|remove|temporal\s+mask",
+            summary,
+            re.IGNORECASE,
+        ):
+            warnings.append("H3Remover summary should identify temporal video object removal.")
+        if not re.search(
+            r"unmasked|outside\s+the\s+(?:temporal\s+)?mask|outside\s+the\s+marked\s+region|蒙版外|标注区域外",
+            "\n".join((retention, timeline)),
+            re.IGNORECASE,
+        ):
+            warnings.append("H3Remover prompt should state that content outside the marked region remains unchanged.")
+        return list(dict.fromkeys(warnings))
     warnings = []
     summary = values.get("summary", [""])[0] if values.get("summary") else ""
     retention = values.get("retention_analysis", [""])[0] if values.get("retention_analysis") else ""
@@ -1147,6 +1253,8 @@ def build_rewrite_request(prompt, target_or_compiler, context=None):
         )
     subject_binding_lock = ""
     masked_edit_lock = ""
+    outpaint_lock = ""
+    remover_lock = ""
     continuation_lock = ""
     motion_transfer_lock = ""
     if mode == MODE_REF2VA:
@@ -1157,6 +1265,12 @@ def build_rewrite_request(prompt, target_or_compiler, context=None):
         masked_edit_rules = _ref2va_masked_edit_rules(target_context)
         if masked_edit_rules:
             masked_edit_lock = "\n\nRef2VA temporal-mask editing contract:\n" + masked_edit_rules
+        outpaint_rules = _ref2va_outpaint_rules(target_context)
+        if outpaint_rules:
+            outpaint_lock = "\n\nRef2VA spatial video outpaint contract:\n" + outpaint_rules
+        remover_rules = _ref2va_remover_rules(target_context)
+        if remover_rules:
+            remover_lock = "\n\nRef2VA H3Remover contract:\n" + remover_rules
         continuation_rules = _ref2va_continuation_rules(target_context)
         if continuation_rules:
             continuation_lock = "\n\nRef2VA continuation source and identity binding:\n" + continuation_rules
@@ -1166,7 +1280,7 @@ def build_rewrite_request(prompt, target_or_compiler, context=None):
     return (
         f"Compile this rough request into the required MiniMax H3 {mode} structure.\n\n"
         f"Runtime context:\n{context_note(target_context)}\n\n"
-        f"User intent:\n{user_intent}{storyboard_lock}{reference_lock}{subject_binding_lock}{masked_edit_lock}{continuation_lock}{motion_transfer_lock}"
+        f"User intent:\n{user_intent}{storyboard_lock}{reference_lock}{subject_binding_lock}{masked_edit_lock}{outpaint_lock}{remover_lock}{continuation_lock}{motion_transfer_lock}"
     )
 
 
@@ -1513,6 +1627,7 @@ def validate_prompt(prompt, target_or_compiler, context=None):
         and not media.get("motion_picture_index")
         and not media.get("is_video_continuation")
         and not media.get("is_masked_video_edit")
+        and not media.get("is_video_outpaint")
     ):
         media["motion_picture_index"] = _infer_motion_picture_index(
             text,
@@ -1594,9 +1709,16 @@ def validate_prompt(prompt, target_or_compiler, context=None):
             warnings.extend(_masked_edit_validation_warnings(values, timeline, media))
         if media.get("is_video_continuation"):
             warnings.extend(_continuation_validation_warnings(values, timeline, media))
+        if media.get("is_video_outpaint"):
+            summary = values.get("summary", [""])[0] if values.get("summary") else ""
+            if not re.search(r"outpaint|spatial|expand|edge|扩图|空间", summary, re.IGNORECASE):
+                warnings.append("H3 outpaint summary should identify spatial video outpainting as the primary task type.")
+            if not re.search(r"beyond|outside|edge|extend|outpaint|扩展|边缘|画布", timeline, re.IGNORECASE):
+                warnings.append("H3 outpaint detailed_description should describe content beyond the source edges.")
         if (
             not media.get("is_video_continuation")
             and not media.get("is_masked_video_edit")
+            and not media.get("is_video_outpaint")
             and media.get("video_requested")
             and media.get("video_source") == "reference_video"
             and media.get("reference_video_present")
@@ -1609,6 +1731,7 @@ def validate_prompt(prompt, target_or_compiler, context=None):
         if (
             not media.get("is_video_continuation")
             and not media.get("is_masked_video_edit")
+            and not media.get("is_video_outpaint")
             and (media.get("video_requested") or media.get("video_used"))
             and selected_video
             and media.get("image_count")
@@ -1731,6 +1854,8 @@ def context_from_task(task):
         "continuation_source": _clean_text(params.get("continuation_source")),
     }
     is_video_continuation = _is_video_continuation(task_context)
+    is_video_outpaint = _is_video_outpaint(task_context)
+    is_video_remover = _is_video_remover(task_context)
     is_masked_video_edit = _is_masked_video_edit(task_context)
     is_video_transition = _is_video_transition(task_context)
     is_video_loop = _is_video_loop(task_context)
@@ -1763,7 +1888,7 @@ def context_from_task(task):
     reference_video = None if is_video_loop else params.get("reference_video")
     reference_video2 = None if is_video_transition else params.get("reference_video2")
     video_descriptors = []
-    if main_video and not is_masked_video_edit and not is_video_transition:
+    if main_video and not is_masked_video_edit and not is_video_outpaint and not is_video_remover and not is_video_transition:
         if is_video_continuation:
             main_video_role = "previous H3 clip continuation source"
         elif reference_video or reference_video2:
@@ -1790,7 +1915,7 @@ def context_from_task(task):
     selected_video_index = (
         len(video_descriptors)
         if reference_video or reference_video2
-        else (1 if main_video and not is_masked_video_edit and not is_video_transition else 0)
+        else (1 if main_video and not is_masked_video_edit and not is_video_outpaint and not is_video_remover and not is_video_transition else 0)
     )
     return {
         "duration_seconds": getattr(task, "scene_video_duration", None) or params.get("video_duration"),
@@ -1800,19 +1925,21 @@ def context_from_task(task):
         "video_reference_index": selected_video_index,
         "video_requested": bool(video_descriptors),
         "video_used": bool(video_descriptors),
-        "video_source": "reference_video2" if reference_video2 else ("" if is_video_transition else ("reference_video" if reference_video else ("main_video" if main_video and not is_masked_video_edit else ""))),
+        "video_source": "reference_video2" if reference_video2 else ("" if is_video_transition or is_video_outpaint or is_video_remover else ("reference_video" if reference_video else ("main_video" if main_video and not is_masked_video_edit else ""))),
         "continuation_source": _clean_text(params.get("continuation_source"))
         or ("previous_segment" if is_video_continuation else ""),
         "is_video_continuation": is_video_continuation,
+        "is_video_outpaint": is_video_outpaint,
+        "is_video_remover": is_video_remover,
         "is_video_transition": is_video_transition,
         "is_video_loop": is_video_loop,
         "transition_sources_present": bool(main_video) if is_video_loop else bool(main_video and reference_video) if is_video_transition else False,
         "is_masked_video_edit": is_masked_video_edit,
         "automatic_face_mask": automatic_face_mask,
-        "masked_source_video_present": bool(main_video) if is_masked_video_edit else False,
+        "masked_source_video_present": bool(main_video) if is_masked_video_edit or is_video_remover else False,
         "temporal_mask_present": (
             bool(params.get("mask_video")) or automatic_face_mask
-            if is_masked_video_edit
+            if is_masked_video_edit or is_video_remover
             else False
         ),
         "is_masked_image_edit": is_masked_image_edit,

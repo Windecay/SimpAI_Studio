@@ -106,6 +106,14 @@
     <section id="rpStrip" hidden>
       <div><strong id="rpSpeaker"></strong><span id="rpScene"></span></div>
       <select id="rpNext" aria-label="Next speaker"></select>
+      <div id="rpPresence" class="rp-presence" hidden aria-live="polite">
+        <div class="rp-presence-zone" data-presence-zone="present">
+          <strong>Present</strong><div id="rpPresentPeople"></div>
+        </div>
+        <div class="rp-presence-zone is-absent" data-presence-zone="absent">
+          <strong>Absent</strong><div id="rpAbsentPeople"></div>
+        </div>
+      </div>
       <section class="rp-shortcuts" aria-label="Story controls">
         <button id="rpSetup" type="button" aria-haspopup="dialog">Story settings</button>
         <button id="rpBranches" type="button" aria-haspopup="dialog">Story branches</button>
@@ -162,6 +170,7 @@
             <option value="image_audio_to_video">Image and audio to video</option>
             <option value="audio_to_video">Audio to video</option>
             <option value="video_edit">Edit video</option><option value="video_extend">Extend video</option>
+            <option value="video_object_removal">Remove object from video</option><option value="video_outpaint">Expand video canvas</option>
             <option value="video_upscale">Upscale video</option><option value="audio_to_music">Audio to music</option>
             <option value="studio_workflow">ComfyD · Studio</option><option value="workflow">ComfyD · Standalone</option>
             <option value="cloud">Image API · Direct</option>
@@ -421,6 +430,8 @@
         <label><span>Your name</span><input id="rpPlayer" maxlength="200" placeholder="Player"></label>
       </div>
       <label><span>Character description</span><textarea id="rpIdentity" rows="3" maxlength="240000" placeholder="Who are they? What do they want?"></textarea></label>
+      <label><span>Character portrait</span><input id="rpAvatarFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
+      <img id="rpAvatarPreview" class="rp-avatar-preview" hidden alt="Character portrait">
       <label><span>Opening message</span><textarea id="rpOpening" rows="2" maxlength="240000" placeholder="Optional. Use {{char}} and {{user}} for names."></textarea></label>
       <select id="rpGreeting" hidden aria-label="Choose opening"></select>
       <details id="rpGroup"><summary><span>Other characters</span> · <b id="rpGroupCount">0</b></summary>

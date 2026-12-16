@@ -193,7 +193,8 @@
     ]);
     const CREATIVE_VIDEO_TASKS = new Set([
         'text_to_video', 'image_to_video', 'multi_image_to_video', 'video_upscale',
-        'audio_to_video', 'image_audio_to_video', 'video_audio_to_video'
+        'audio_to_video', 'image_audio_to_video', 'video_audio_to_video',
+        'video_extend', 'video_object_removal', 'video_outpaint'
     ]);
     const CREATIVE_MANUAL_OUTPUT_TASKS = new Set([
         'text_to_image', 'image_edit', 'multi_image_edit',
@@ -206,7 +207,10 @@
         ...[...CREATIVE_IMAGE_TASKS].filter((task) => task !== 'text_to_image'),
         'image_to_video', 'multi_image_to_video', 'image_audio_to_video'
     ]);
-    const CREATIVE_VIDEO_INPUT_TASKS = new Set(['video_audio_to_video', 'video_upscale']);
+    const CREATIVE_VIDEO_INPUT_TASKS = new Set([
+        'video_audio_to_video', 'video_upscale', 'video_extend',
+        'video_object_removal', 'video_outpaint'
+    ]);
     const CREATIVE_AUDIO_INPUT_TASKS = new Set(['audio_to_video', 'image_audio_to_video', 'video_audio_to_video']);
     const CREATIVE_MULTI_IMAGE_TASKS = new Set([
         'multi_image_edit', 'image_style_transfer', 'image_face_swap', 'image_pose_transfer',
@@ -257,7 +261,11 @@
         image_audio2video: 'image_audio_to_video',
         ia2v: 'image_audio_to_video',
         video_audio2video: 'video_audio_to_video',
-        va2v: 'video_audio_to_video'
+        va2v: 'video_audio_to_video',
+        video_remove: 'video_object_removal',
+        video_remover: 'video_object_removal',
+        video_outpaint: 'video_outpaint',
+        video_canvas_outpaint: 'video_outpaint'
     };
 
     function normalizeCreativePreference(value) {
@@ -26221,7 +26229,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         const stableRequest = String(action?.requested_task || action?.task_request?.task || '').trim();
         const requested = String(stableRequest || action?.task || '').trim().toLowerCase().replace(/[- ]/g, '_');
         const normalized = CREATIVE_TASK_ALIASES[requested] || requested;
-        if (normalized === 'video_upscale') return normalized;
+        if (['video_upscale', 'video_extend', 'video_object_removal', 'video_outpaint'].includes(normalized)) return normalized;
         const generalTask = counts.image > 1 ? 'multi_image_edit' : 'image_edit';
         const instruction = String(action?.prompt || action?.task_request?.instruction || '');
         if (['image_background_removal', 'image_object_removal'].includes(normalized)
@@ -26237,7 +26245,9 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             if (counts.audio > 0) return counts.image > 0 ? 'image_audio_to_video' : 'audio_to_video';
             return counts.image > 1 ? 'multi_image_edit' : counts.image === 1 ? 'image_edit' : 'text_to_image';
         }
-        if (CREATIVE_VIDEO_TASKS.has(normalized) && counts.video > 0) return 'video_audio_to_video';
+        if (CREATIVE_VIDEO_TASKS.has(normalized)
+            && counts.video > 0
+            && !['video_extend', 'video_object_removal', 'video_outpaint'].includes(normalized)) return 'video_audio_to_video';
         if (['text_to_video', 'image_to_video', 'multi_image_to_video'].includes(normalized) && counts.audio > 0) {
             return counts.image > 0 ? 'image_audio_to_video' : 'audio_to_video';
         }
@@ -26285,7 +26295,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         if (CREATIVE_IMAGE_TASKS.has(task) || ['image_to_video', 'multi_image_to_video'].includes(task)) return new Set(['image']);
         if (task === 'audio_to_video') return new Set(['audio']);
         if (task === 'image_audio_to_video') return new Set(['image', 'audio']);
-        if (task === 'video_upscale') return new Set(['video']);
+        if (['video_upscale', 'video_extend', 'video_object_removal', 'video_outpaint'].includes(task)) return new Set(['video']);
         if (task === 'video_audio_to_video') return new Set(['image', 'video', 'audio']);
         return new Set(['image', 'video', 'audio']);
     }
@@ -27664,6 +27674,9 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             multi_image_edit: ['Multi-image edit', '多图编辑'],
             image_upscale: ['Image upscale', '图像放大'],
             video_upscale: ['Video upscale', '视频放大'],
+            video_extend: ['Video continuation', '视频续写'],
+            video_object_removal: ['Video object removal', '视频消除'],
+            video_outpaint: ['Video outpaint', '视频扩图'],
             image_restore: ['Image restoration', '图像修复'],
             image_detail_enhance: ['Detail enhancement', '细节增强'],
             image_background_removal: ['Remove background', '去背景'],

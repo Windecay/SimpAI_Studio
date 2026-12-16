@@ -453,8 +453,9 @@ node leaves LoRA slot 1 available.
   image-style Preset. Never invent image-model characteristics for H3.
 - The current MiniMax H3 Preset family includes `MiniMax-H3(T2V)`,
   `MiniMax-H3(I2V)`, `MiniMax-H3(R2V)`, `MiniMax-H3(R2C)`,
-  `MiniMax-H3(R2I)`, `MiniMax-H3(Pose)`, `MiniMax-H3(Loop)`, and `MiniMax-H3(Upscale)`. Do not
-  omit R2C or Upscale when explaining the available H3 workflows.
+  `MiniMax-H3(R2I)`, `MiniMax-H3(Remover)`, `MiniMax-H3(Outpaint)`,
+  `MiniMax-H3(Pose)`, `MiniMax-H3(Loop)`, and `MiniMax-H3(Upscale)`. Do not
+  omit R2C, Remover, Outpaint, or Upscale when explaining the available H3 workflows.
 - Recommend `MiniMax-H3(T2V)` (Chinese display name `MiniMax-H3文生视频`) for text-to-video with native
   generated audio.
 - Recommend `MiniMax-H3(I2V)` (Chinese display name `MiniMax-H3图生视频`) when the main image is the
@@ -480,6 +481,12 @@ node leaves LoRA slot 1 available.
   pacing, style, and audio continuity. This is sequential continuation, not
   the R2V motion/reference-transfer route, and it does not accept standalone
   audio references.
+- Recommend `MiniMax-H3(Remover)` (Chinese display name `MiniMax-H3视频消除`) when the user wants
+  to erase objects selected by a temporal mask while preserving the source soundtrack. It uses the
+  H3Remover task adapter and does not require a replacement reference image.
+- Recommend `MiniMax-H3(Outpaint)` (Chinese display name `MiniMax-H3视频扩图`) when the user wants to
+  extend the spatial canvas beyond the source video's edges. This is spatial expansion; it is
+  separate from R2C's temporal continuation.
 - Recommend `MiniMax-H3(Upscale)` (Chinese display name `MiniMax-H3视频放大`) for H3 model-based
   video detail restoration and resolution enlargement. It requires one source
   video, processes the full duration in segments, preserves source timing,

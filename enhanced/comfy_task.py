@@ -93,6 +93,7 @@ def _model_type_from_name(model_name):
 
 def get_comfy_task(user_did, task_class, task_name, task_method, default_params, input_images, options=None):
     from modules import ideogram46
+    from modules import yue2_music
 
     #print(f'task_class:{task_class}, task_name:{task_name}, task_method:{task_method}')
     total_steps = default_params.pop("display_steps", default_params['steps'])
@@ -115,6 +116,10 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
         if default_params.get("var_number7") is None and default_params.get("scene_var_number7") is not None:
             default_params["var_number7"] = default_params["scene_var_number7"]
     yue2_method = yue2_music.method_key(task_method_l)
+    h3_video_edit_method = task_method_l in {
+        "minimax_h3_remover_cn",
+        "minimax_h3_outpaint_cn",
+    }
     if yue2_method == yue2_music.REARRANGE:
         score = default_params.get("scene_additional_prompt_2")
         score_error = yue2_music.abc_input_error(score)
@@ -154,7 +159,13 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
                 audio = None
         if not audio:
             raise ValueError("该任务必须传入音频(audio)")
-    if "scene_" in task_method_l or "flux3" in task_method_l or task_method_l == "moss_image_sft_aio_cn" or task_class in ("Qwen", "Wan", "Z-image"):
+    if (
+        "scene_" in task_method_l
+        or "flux3" in task_method_l
+        or task_method_l == "moss_image_sft_aio_cn"
+        or h3_video_edit_method
+        or task_class in ("Qwen", "Wan", "Z-image")
+    ):
         base_model = default_params.get("base_model")
         if base_model and base_model != "auto":
             is_safetensors_model = _model_type_from_name(base_model) == 1
@@ -258,7 +269,12 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
         comfy_params.update_mapping_rule("vae_model", "VAELoader:vae_model:vae_name")
     if task_method_l == "scene_moss_reference":
         comfy_params.update_mapping_rule("cfg", "SceneInput:SceneInput:cfg")
-    if "scene_" in task_method_l or "flux3" in task_method_l or task_class in ("Qwen", "Wan", "Z-image"):
+    if (
+        "scene_" in task_method_l
+        or "flux3" in task_method_l
+        or h3_video_edit_method
+        or task_class in ("Qwen", "Wan", "Z-image")
+    ):
         comfy_params.update_mapping_rule("sampler", "GeneralInput:GeneralInput:sampler")
         comfy_params.update_mapping_rule("scheduler", "GeneralInput:GeneralInput:scheduler")
         comfy_params.update_mapping_rule("negative_prompt", "SceneInput:SceneInput:negative_prompt")
@@ -272,6 +288,9 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
         comfy_params.update_mapping_rule("video", "SimpAIOptionalVideoPath:SimpAIOptionalVideoPath:video")
         comfy_params.update_mapping_rule("mask_video", "SimpAIOptionalVideoPath:SimpAIOptionalMaskVideoPath:video")
         comfy_params.update_mapping_rule("video", "SimpAIH3UpscaleLoop:H3 Upscale Loop:source_video")
+        comfy_params.update_mapping_rule("video", "SimpAIH3VideoOutpaint:H3 Video Outpaint:video")
+        comfy_params.update_mapping_rule("video", "SimpAIH3VideoRemover:H3 Video Remover:video")
+        comfy_params.update_mapping_rule("mask_video", "SimpAIH3VideoRemover:H3 Video Remover:mask_video")
         comfy_params.update_mapping_rule("reference_video", "SimpAIOptionalReferenceVideoPath:SimpAIOptionalReferenceVideoPath:reference_video")
         comfy_params.update_mapping_rule("reference_video2", "SimpAIOptionalReferenceVideoPath:SimpAIOptionalReferenceVideoPath2:reference_video")
         comfy_params.update_mapping_rule("video", "SimpAIH3TransitionSource:H3 Transition Sources:video")

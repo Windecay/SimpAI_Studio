@@ -163,11 +163,16 @@ def _turn(row, *, story=False, variant=False):
     if row["role"] == "assistant" and "diagnostic" in row:
         from modules.standalone_chat_diagnostics import clean
         diagnostic = clean(row["diagnostic"])
-        if diagnostic.get("code") and (result.get("incomplete") or diagnostic["code"] == "storage_failed"):
+        if diagnostic.get("code") and (result.get("incomplete") or result.get("story_pending") or diagnostic["code"] == "storage_failed"):
             result["diagnostic"] = diagnostic
     if story:
         from modules.standalone_history import turn_fields
         result.update(turn_fields(row))
+        if row["role"] == "assistant" and result.get("after") and not result.get("story_pending"):
+            if row.get("scene_prompt"):
+                result["scene_prompt"] = text(row["scene_prompt"], 24000)
+            elif row.get("scene_unavailable") is True:
+                result["scene_unavailable"] = True
         if row.get("variants"):
             variants = row["variants"]
             index = row.get("variant", 0)

@@ -9,6 +9,8 @@ H3_LEGACY_NAMES = {
     "MiniMax-H3(R2V)": "MiniMax-H3多参",
     "MiniMax-H3(R2C)": "MiniMax-H3续写",
     "MiniMax-H3(R2I)": "MiniMax-H3图编",
+    "MiniMax-H3(Remover)": "MiniMax-H3视频消除",
+    "MiniMax-H3(Outpaint)": "MiniMax-H3视频扩图",
 }
 _H3_IDS = {name.casefold(): name for name in H3_LEGACY_NAMES}
 

@@ -7,6 +7,35 @@ const storyDesk = (() => {
     const plain = chat => chat.turns.filter(row => !row.job && !row.jobInput);
     const live = chat => chat === current && !chat.deleted && !streams.has(chat);
     const auth = chat => ({id:chat.id, ...(chat.ticket ? {ticket:chat.ticket} : {})});
+    function avatarSource(card) {
+        const value = String(card?.avatar_data_url || "");
+        return /^data:image\/webp;base64,/.test(value) ? value : "";
+    }
+    const speakerColors = ["#3b82f6", "#0f9f83", "#c46b1a", "#b84d72", "#4f8a3d", "#168aad"];
+    function speakerColor(id) {
+        let hash = 0;
+        for (const char of String(id || "")) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+        return speakerColors[hash % speakerColors.length];
+    }
+    function messageCard(chat, item) {
+        const story = chat?.roleplay;
+        if (!story) return null;
+        if (item.role === "user") return {...story.persona, id:story.persona.id || "player"};
+        return story.characters?.[item.speaker] || story.characters?.[story.active_character_id] || story.character;
+    }
+    function decorateMessage(chat, item, row) {
+        const card = messageCard(chat, item);
+        if (!card) return;
+        row.classList.add("roleplay-message");
+        row.style.setProperty("--speaker-color", speakerColor(card.id || item.speakerName));
+        const head = node("div", "", "roleplay-message-head");
+        const source = avatarSource(card);
+        const avatar = source ? Object.assign(new Image(), {src:source, alt:""}) :
+            node("span", (card.name || item.speakerName || "?").trim().slice(0, 1) || "?", "rp-avatar-fallback");
+        avatar.classList.add("roleplay-message-avatar");
+        head.append(avatar, node("strong", card.name || item.speakerName || t("Character")));
+        row.append(head);
+    }
     const setup = $("#rpSetup"), branches = $("#rpBranches"), book = $("#rpWorld");
     setup.onclick = () => settings(current);
     branches.onclick = () => tree(current);
@@ -79,6 +108,69 @@ const storyDesk = (() => {
         $("#rpGroupCount").textContent = "0";
         $("#rpGroup").open = false;
         $("#rpExtraLibrary").replaceChildren();
+    }
+    function presenceCard(chat, card, present) {
+        const button = node("button", "", "rp-presence-card");
+        button.type = "button";
+        button.draggable = true;
+        button.dataset.presenceId = card.id;
+        button.style.setProperty("--speaker-color", speakerColor(card.id));
+        button.title = t(present ? "Click to move this character out of the scene." :
+            "Click to bring this character into the scene.");
+        const source = avatarSource(card);
+        button.append(source ? Object.assign(new Image(), {src:source, alt:""}) : node("span", "♙", "rp-avatar-fallback"),
+            node("span", card.name || t("Unnamed character")));
+        button.onclick = () => setPresence(chat, card.id, present ? "absent" : "present");
+        button.ondragstart = event => {
+            event.dataTransfer?.setData("text/plain", card.id);
+            event.dataTransfer.effectAllowed = "move";
+            button.classList.add("is-dragging");
+        };
+        button.ondragend = () => button.classList.remove("is-dragging");
+        return button;
+    }
+    function renderPresence(chat) {
+        const root = $("#rpPresence");
+        if (!root || !chat?.roleplay) return;
+        const story = chat.roleplay, presentIds = new Set(story.story_state.scene.present_character_ids || []);
+        const present = $("#rpPresentPeople"), absent = $("#rpAbsentPeople");
+        present.replaceChildren(); absent.replaceChildren();
+        root.querySelector('[data-presence-zone="present"] strong').textContent = t("Present");
+        root.querySelector('[data-presence-zone="absent"] strong').textContent = t("Absent");
+        for (const card of cards(story)) (presentIds.has(card.id) ? present : absent)
+            .append(presenceCard(chat, card, presentIds.has(card.id)));
+        root.hidden = false;
+        for (const zone of root.querySelectorAll("[data-presence-zone]")) {
+            zone.ondragover = event => { event.preventDefault(); zone.classList.add("is-drag-over"); };
+            zone.ondragleave = () => zone.classList.remove("is-drag-over");
+            zone.ondrop = event => {
+                event.preventDefault();
+                zone.classList.remove("is-drag-over");
+                const id = event.dataTransfer?.getData("text/plain");
+                if (id) setPresence(chat, id, zone.dataset.presenceZone);
+            };
+        }
+    }
+    async function setPresence(chat, id, status) {
+        if (!live(chat) || !chat.roleplay || !id) return;
+        const source = structuredClone(chat.roleplay);
+        const ids = new Set(source.story_state.scene.present_character_ids || []);
+        if (status === "present") ids.add(id);
+        else if (ids.size > 1) ids.delete(id);
+        else return notice(chat, t("At least one character must remain in the scene."));
+        source.story_state.scene.present_character_ids = [...ids];
+        if (!ids.has(source.active_character_id)) {
+            source.active_character_id = [...ids][0];
+            source.character = source.characters[source.active_character_id];
+        }
+        try {
+            const result = await archive.call({action:"edit_story", ...auth(chat), roleplay:source});
+            if (!live(chat)) return;
+            chat.roleplay = result.roleplay;
+            chat.notice = "";
+            await archive.save(chat);
+            roleplay.show(chat);
+        } catch (error) { fail(chat, error); }
     }
     function characterFields(parent, card) {
         const name = field(parent, "Character name", card.name, 0, 200);
@@ -193,7 +285,11 @@ const storyDesk = (() => {
         const s = chat.roleplay, choices = $("#rpChoices");
         choices.replaceChildren();
         choices.hidden = true;
-        if (!s) return;
+        if (!s) {
+            $("#rpPresence").hidden = true;
+            return;
+        }
+        renderPresence(chat);
         for (const button of [setup, branches, book]) button.disabled = streams.has(chat) || !!autoplay;
         branches.title = `${chat.routeName || t("Main route")} · ${1 + (chat.branches?.length || 0)}`;
         book.title = `${t("World book")} · ${s.world_book.entries.length}`;
@@ -320,6 +416,13 @@ const storyDesk = (() => {
         });
     }
     function actions(chat, row, parent) {
+        if (row.scene_prompt) {
+            const proposal = button("Illustrate scene", () => picture(chat, row.scene_prompt).catch(err => fail(chat, err)),
+                "rpSceneProposal");
+            proposal.className = "story-scene-proposal";
+            proposal.title = t("Review the proposed scene image before creating it.");
+            parent.append(proposal);
+        }
         const menu = node("details", "", "story-actions"), summary = node("summary","•••");
         summary.ariaLabel = t("Story actions");
         menu.append(summary);
@@ -890,9 +993,10 @@ const storyDesk = (() => {
         const goal = field(fields, "Chapter goal", cfg.chapter_goal, 2, 1000);
         fields.append(button("Draft one input", () => start(true).catch(e => fail(chat,e)), "rpProxy"));
     };
-    async function picture(chat) {
-        const result = await archive.call({action:"visual_story", id:chat.id, roleplay:chat.roleplay});
-        if (!live(chat) || chat.ticket || !journal.open) return;
+    async function picture(chat, suggestedPrompt = "") {
+        const result = suggestedPrompt ? {prompt:suggestedPrompt} :
+            await archive.call({action:"visual_story", id:chat.id, roleplay:chat.roleplay});
+        if (!live(chat) || chat.ticket) return;
         if (!open(chat, "Illustrate scene", "Open in Studio creation", () => {
             if (!live(chat) || chat.ticket || !prompt.value.trim()) return;
             if ($("#create").hidden || $("#medium option[value=text_to_image]").disabled) {
@@ -910,7 +1014,7 @@ const storyDesk = (() => {
             $("#create").click();
         })) return;
         const prompt = field(fields, "Visible scene", result.prompt, 9, 24000);
-        fields.append(node("p", t("Opens a separate creation chat. Preview and confirm there.")));
+        fields.append(node("p", t("Review the proposed scene image before creating it.")));
     }
     function tools(chat) {
         const el = $("#rpTools");
@@ -931,5 +1035,5 @@ const storyDesk = (() => {
         }
     }
     return {show:display, tools, library, reset, companions:() => Array.from(group.children, row => row.read()),
-        actions, codec, metadata, begin, commit};
+        actions, codec, metadata, begin, commit, avatarSource, decorateMessage};
 })();

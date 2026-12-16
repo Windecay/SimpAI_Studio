@@ -373,8 +373,15 @@ def _prompt_action_masked_video_edit(task_method):
     return (
         "minimax_h3_mask_r2v" in value
         or "h3_masked_video_edit" in value
+        or "minimax_h3_remover" in value
+        or "h3_remover" in value
         or _prompt_action_automatic_face_mask(value)
     )
+
+
+def _prompt_action_video_outpaint(task_method):
+    value = str(task_method or "").strip().lower()
+    return "minimax_h3_outpaint" in value or "video_outpaint" in value
 
 
 def _prompt_action_h3_r2i(task_method):
@@ -766,6 +773,8 @@ def prepare_prompt_action_resources(state, input_images, scene_resources=None, i
         or ""
     ).strip()
     masked_video_edit = _prompt_action_masked_video_edit(task_method)
+    video_outpaint = _prompt_action_video_outpaint(task_method)
+    video_remover = "minimax_h3_remover" in task_method.lower()
     automatic_face_mask = _prompt_action_automatic_face_mask(task_method)
     video_loop = "minimax_h3_loop" in task_method.lower()
     video_transition = video_loop or "minimax_h3_transition" in task_method.lower()
@@ -1098,6 +1107,22 @@ def prepare_prompt_action_resources(state, input_images, scene_resources=None, i
         video_descriptors = []
         first_frame = ""
 
+    if video_remover and sam3_mask_video:
+        context_source_video = sam3_source_video or main_video_path
+        if context_source_video:
+            video_path = context_source_video
+            video_source = "masked_source_video"
+            video_reference_index = 0
+            video_descriptors = []
+            first_frame = ""
+
+    if video_outpaint and main_video_path:
+        video_path = main_video_path
+        video_source = "outpaint_source_video"
+        video_reference_index = 0
+        video_descriptors = []
+        first_frame = ""
+
     if video_transition:
         video_path = ""
         video_source = ""
@@ -1224,6 +1249,29 @@ def prepare_prompt_action_resources(state, input_images, scene_resources=None, i
         })
         if video_path:
             context["video_source"] = "masked_source_video"
+    if video_remover:
+        context.update({
+            "is_video_remover": True,
+            "automatic_face_mask": False,
+            "masked_source_video_present": bool(video_path),
+            "temporal_mask_present": bool(sam3_mask_video),
+            "temporal_mask_path": sam3_mask_video,
+            "video_count": 0,
+            "video_descriptors": [],
+            "video_reference_index": 0,
+            "reference_video_present": False,
+        })
+    if video_outpaint:
+        context.update({
+            "is_video_outpaint": True,
+            "video_source": "outpaint_source_video",
+            "video_count": 0,
+            "video_descriptors": [],
+            "video_reference_index": 0,
+            "video_requested": False,
+            "video_used": False,
+            "reference_video_present": False,
+        })
     if video_transition:
         following_path = main_video_path if video_loop else reference_video_path
         context.update({

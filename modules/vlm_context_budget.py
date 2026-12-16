@@ -20,6 +20,17 @@ def estimate_message_tokens(message):
     return 12 + estimate_text_tokens(message.get("content")) + estimate_text_tokens(message.get("name"))
 
 
+def text_output_limits(messages, context_window, preferred, retry_ceiling=0):
+    """Fit a text-only call and at most one larger attempt into the same input budget."""
+    budget = request_budget(messages, context_window, preferred)
+    remaining = context_window - budget["input_tokens"] - budget["reserve_tokens"]
+    if remaining < 128:
+        return ()
+    first = min(preferred, remaining)
+    retry = min(retry_ceiling, remaining)
+    return (first, retry) if retry >= first + 128 else (first,)
+
+
 def request_budget(messages, context_window, max_output_tokens):
     context_window = max(1, int(context_window))
     output_tokens = max(64, int(max_output_tokens))

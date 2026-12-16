@@ -34,6 +34,8 @@ IMAGE_GENERATION_TASKS = {
 VIDEO_GENERATION_TASKS = {
     "video_edit",
     "video_upscale",
+    "video_object_removal",
+    "video_outpaint",
     "text_to_video",
     "image_to_video",
     "multi_image_to_video",
@@ -55,7 +57,14 @@ IMAGE_INPUT_GENERATION_TASKS = (IMAGE_GENERATION_TASKS - {"text_to_image"}) | {
     "image_audio_to_video",
 }
 AUDIO_INPUT_GENERATION_TASKS = {"audio_to_music", "audio_to_video", "image_audio_to_video", "video_audio_to_video", "video_edit"}
-VIDEO_INPUT_GENERATION_TASKS = {"video_audio_to_video", "video_edit", "video_upscale", "video_extend"}
+VIDEO_INPUT_GENERATION_TASKS = {
+    "video_audio_to_video",
+    "video_edit",
+    "video_upscale",
+    "video_extend",
+    "video_object_removal",
+    "video_outpaint",
+}
 MULTI_IMAGE_GENERATION_TASKS = {
     "multi_image_edit",
     "image_style_transfer",
@@ -112,6 +121,10 @@ GENERATION_TASK_ALIASES = {
     "ia2v": "image_audio_to_video",
     "video_audio2video": "video_audio_to_video",
     "va2v": "video_audio_to_video",
+    "video_remove": "video_object_removal",
+    "video_remover": "video_object_removal",
+    "video_outpaint": "video_outpaint",
+    "video_canvas_outpaint": "video_outpaint",
     "t2m": "text_to_music",
     "music": "text_to_music",
     "text2music": "text_to_music",
@@ -130,9 +143,9 @@ PRESET_FAMILY_ALIASES = {
     "qwen2.1": ("Qwen2.1-Edit",),
     "qwen image 2.1": ("Qwen2.1-Edit",),
     "qwen-image-2.1": ("Qwen2.1-Edit",),
-    "h3": ("MiniMax-H3(T2V)", "MiniMax-H3(I2V)", "MiniMax-H3(R2V)", "MiniMax-H3(R2C)", "MiniMax-H3(R2I)", "MiniMax-H3(Upscale)"),
-    "minimax-h3": ("MiniMax-H3(T2V)", "MiniMax-H3(I2V)", "MiniMax-H3(R2V)", "MiniMax-H3(R2C)", "MiniMax-H3(R2I)", "MiniMax-H3(Upscale)"),
-    "minimax h3": ("MiniMax-H3(T2V)", "MiniMax-H3(I2V)", "MiniMax-H3(R2V)", "MiniMax-H3(R2C)", "MiniMax-H3(R2I)", "MiniMax-H3(Upscale)"),
+    "h3": ("MiniMax-H3(T2V)", "MiniMax-H3(I2V)", "MiniMax-H3(R2V)", "MiniMax-H3(R2C)", "MiniMax-H3(R2I)", "MiniMax-H3(Remover)", "MiniMax-H3(Outpaint)", "MiniMax-H3(Upscale)"),
+    "minimax-h3": ("MiniMax-H3(T2V)", "MiniMax-H3(I2V)", "MiniMax-H3(R2V)", "MiniMax-H3(R2C)", "MiniMax-H3(R2I)", "MiniMax-H3(Remover)", "MiniMax-H3(Outpaint)", "MiniMax-H3(Upscale)"),
+    "minimax h3": ("MiniMax-H3(T2V)", "MiniMax-H3(I2V)", "MiniMax-H3(R2V)", "MiniMax-H3(R2C)", "MiniMax-H3(R2I)", "MiniMax-H3(Remover)", "MiniMax-H3(Outpaint)", "MiniMax-H3(Upscale)"),
 }
 CREATIVE_ASPECT_RATIOS = {"auto", "1:1", "16:9", "9:16", "4:3", "3:4", "2:3", "3:2", "7:4", "4:7"}
 CREATIVE_REFERENCE_MEDIA_LIMITS = {"image": 9, "video": 3, "audio": 3}
@@ -221,7 +234,8 @@ def _generation_task_media_requirements(task, capability=None):
             declared_minimums["image"],
         )
     if normalized_task in VIDEO_INPUT_GENERATION_TASKS:
-        requirements["video"] = max(1, declared_minimums["video"])
+        minimum_videos = 2 if normalized_task == "video_object_removal" else 1
+        requirements["video"] = max(minimum_videos, declared_minimums["video"])
     if normalized_task in AUDIO_INPUT_GENERATION_TASKS:
         requirements["audio"] = max(
             1 if normalized_task in {"audio_to_music", "audio_to_video", "image_audio_to_video"} else 0,
@@ -240,7 +254,12 @@ def _generation_task_allowed_media_types(task):
         return {"audio"}
     if normalized_task == "image_audio_to_video":
         return {"image", "audio"}
-    if normalized_task == "video_upscale":
+    if normalized_task in {
+        "video_upscale",
+        "video_extend",
+        "video_object_removal",
+        "video_outpaint",
+    }:
         return {"video"}
     if normalized_task in {"video_audio_to_video", "video_edit"}:
         return {"image", "video", "audio"}
@@ -381,7 +400,13 @@ def _normalize_preset_capabilities(value, limit=100):
         for media_type, allowed_slots_for_type, raw_slots_for_type, maximum in (
             (
                 "video",
-                ("scene_video", "scene_reference_video", "scene_reference_video2"),
+                (
+                    "scene_video",
+                    "scene_reference_video",
+                    "scene_reference_video2",
+                    "sam3_input_video",
+                    "sam3_mask_video",
+                ),
                 item.get("video_slots"),
                 max_videos,
             ),
@@ -845,6 +870,24 @@ def _infer_specialized_generation_task(text):
 def _infer_video_generation_task(text, media_refs=None, available_media_refs=None):
     source = str(text or "").strip()
     refs = media_refs if isinstance(media_refs, list) else []
+    if re.search(
+        r"视频(?:消除|移除|去除|擦除|抹掉|删掉|物体移除)|"
+        r"(?:消除|移除|去除|擦除|抹掉|删掉).{0,12}视频|"
+        r"\b(?:video|temporal)\s+(?:object\s+)?(?:removal|remover|erase|inpaint)\b|"
+        r"\bremove\b.{0,30}\b(?:object|person|subject)\b.{0,18}\bvideo\b",
+        source,
+        re.I,
+    ):
+        return "video_object_removal"
+    if re.search(
+        r"视频(?:扩图|扩展画布|空间扩展|画布扩展)|"
+        r"(?:扩图|扩展画布|空间扩展).{0,12}视频|"
+        r"\b(?:video\s+)?outpaint(?:ing)?\b|"
+        r"\bextend\b.{0,24}\b(?:video\s+)?canvas\b",
+        source,
+        re.I,
+    ):
+        return "video_outpaint"
     timed_motion = (
         _creative_duration_from_value(source) is not None
         and CREATIVE_MOTION_INTENT_RE.search(source)
@@ -893,7 +936,12 @@ def _infer_music_generation_task(text, media_refs=None, available_media_refs=Non
 def _normalize_generation_task(value, media_refs, intent_text="", available_media_refs=None, *, infer_task=True):
     task_key = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
     task = GENERATION_TASK_ALIASES.get(task_key, task_key)
-    if task in {"video_upscale", "video_extend"} or (not infer_task and task in GENERATION_TASKS):
+    if task in {
+        "video_upscale",
+        "video_extend",
+        "video_object_removal",
+        "video_outpaint",
+    } or (not infer_task and task in GENERATION_TASKS):
         return task
     counts = _generation_media_counts(media_refs, available_media_refs)
     inferred_task = _infer_specialized_generation_task(intent_text)
@@ -927,7 +975,11 @@ def _normalize_generation_task(value, media_refs, intent_text="", available_medi
         task = inferred_task
     if not media_refs:
         return task
-    if task in VIDEO_GENERATION_TASKS and task != "video_edit" and counts["video"]:
+    if (
+        task in VIDEO_GENERATION_TASKS
+        and task not in {"video_edit", "video_object_removal", "video_outpaint"}
+        and counts["video"]
+    ):
         return "video_audio_to_video"
     if task in {"text_to_video", "image_to_video", "multi_image_to_video"} and counts["audio"]:
         return "image_audio_to_video" if counts["image"] else "audio_to_video"
@@ -1023,6 +1075,8 @@ GENERATION_PRESET_PRIORITIES = {
     "image_audio_to_video": ("MiniMax-H3(R2V)", "LTX(IA2V)"),
     "video_audio_to_video": ("MiniMax-H3(R2V)",),
     "video_extend": ("MiniMax-H3(R2C)",),
+    "video_object_removal": ("MiniMax-H3(Remover)",),
+    "video_outpaint": ("MiniMax-H3(Outpaint)",),
     "image_upscale": ("Z-TTP", "Wan-TTP"),
     "image_restore": ("Imagerepair+", "Qwen2.1-Edit", "OneKeyKontext"),
     "image_edit": ("Qwen2.1-Edit", "MiniMax-H3(R2I)", "QwenEdit+", "Flux2-KleinEdit", "Krea2-ImageEdit", "QwenNSFW", "Bernini-ImageEdit", "OneKeyKontext"),
@@ -1361,16 +1415,19 @@ OUTPAINT_DIRECTION_PATTERNS = {
 }
 
 
-def _outpaint_percent(value):
+def _outpaint_percent(value, maximum=100):
     try:
-        return max(0, min(100, int(round(float(value)))))
+        return max(0, min(int(maximum), int(round(float(value)))))
     except Exception:
         return 0
 
 
-def _normalize_outpaint_intent(value, intent_text=""):
+def _normalize_outpaint_intent(value, intent_text="", maximum=100):
     source = value if isinstance(value, dict) else {}
-    normalized = {direction: _outpaint_percent(source.get(direction)) for direction in OUTPAINT_DIRECTIONS}
+    normalized = {
+        direction: _outpaint_percent(source.get(direction), maximum)
+        for direction in OUTPAINT_DIRECTIONS
+    }
     text = str(intent_text or "")
     selected = set()
     if re.search(r"(?:左右|横向|两侧|both sides|horizontal)", text, re.I):
@@ -1388,7 +1445,10 @@ def _normalize_outpaint_intent(value, intent_text=""):
         selected.update(OUTPAINT_DIRECTIONS)
 
     generic_match = re.search(r"(?:扩图|外扩|扩展|outpaint|extend).{0,12}?(\d{1,3}(?:\.\d+)?)\s*%", text, re.I)
-    generic_percent = _outpaint_percent(generic_match.group(1)) if generic_match else OUTPAINT_DEFAULT_PERCENT
+    generic_percent = (
+        _outpaint_percent(generic_match.group(1), maximum)
+        if generic_match else OUTPAINT_DEFAULT_PERCENT
+    )
     for direction in selected:
         pattern = OUTPAINT_DIRECTION_PATTERNS[direction]
         directional_match = re.search(
@@ -1397,7 +1457,10 @@ def _normalize_outpaint_intent(value, intent_text=""):
             re.I,
         )
         explicit = next((group for group in directional_match.groups() if group is not None), None) if directional_match else None
-        normalized[direction] = _outpaint_percent(explicit) if explicit is not None else normalized[direction] or generic_percent
+        normalized[direction] = (
+            _outpaint_percent(explicit, maximum)
+            if explicit is not None else normalized[direction] or generic_percent
+        )
     for direction in set(OUTPAINT_DIRECTIONS) - selected:
         normalized[direction] = 0
     if not any(normalized.values()):
@@ -1479,7 +1542,13 @@ def normalize_creative_task_request(item, available_media_refs=None, user_messag
     outpaint = _normalize_outpaint_intent(
         source.get("outpaint") or source.get("outpaint_percentages"),
         intent_text,
-    ) if task == "image_outpaint" else {}
+    ) if task == "image_outpaint" else (
+        _normalize_outpaint_intent(
+            source.get("outpaint") or source.get("outpaint_percentages"),
+            intent_text,
+            maximum=200,
+        ) if task == "video_outpaint" else {}
+    )
     request = {
         "task": task,
         "media_refs": refs,
@@ -1754,13 +1823,14 @@ def compile_creative_execution_plan(
             bindings.append({"ref": ref, "slot": slots[position]})
         slot_positions[media_type] += 1
     parameter_overrides = {}
-    if task == "image_outpaint":
+    if task in {"image_outpaint", "video_outpaint"}:
         outpaint = request.get("outpaint") if isinstance(request.get("outpaint"), dict) else {}
+        maximum = 200 if task == "video_outpaint" else 100
         parameter_overrides = {
-            "scene_var_number7": _outpaint_percent(outpaint.get("up")),
-            "scene_var_number8": _outpaint_percent(outpaint.get("down")),
-            "scene_var_number9": _outpaint_percent(outpaint.get("left")),
-            "scene_var_number10": _outpaint_percent(outpaint.get("right")),
+            "scene_var_number7": _outpaint_percent(outpaint.get("up"), maximum),
+            "scene_var_number8": _outpaint_percent(outpaint.get("down"), maximum),
+            "scene_var_number9": _outpaint_percent(outpaint.get("left"), maximum),
+            "scene_var_number10": _outpaint_percent(outpaint.get("right"), maximum),
         }
     if task in VIDEO_GENERATION_TASKS and request.get("video_duration") is not None:
         parameter_overrides["scene_video_duration"] = _creative_video_duration_for_capability(

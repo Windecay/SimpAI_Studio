@@ -7,9 +7,12 @@ from modules.agent_mcp_client import ConnectionError
 from modules.standalone_references import EXTENSIONS, MAX_ASSET_BYTES
 
 
-TASKS = ("text_to_image", "text_to_video", "image_edit", "multi_image_edit", "image_object_transfer",
-         "image_to_video", "multi_image_to_video", "audio_to_video", "image_audio_to_video",
-         "video_audio_to_video", "video_edit", "video_extend", "video_upscale", "audio_to_music")
+TASKS = (
+    "text_to_image", "text_to_video", "image_edit", "multi_image_edit", "image_object_transfer",
+    "image_to_video", "multi_image_to_video", "audio_to_video", "image_audio_to_video",
+    "video_audio_to_video", "video_edit", "video_extend", "video_upscale",
+    "video_object_removal", "video_outpaint", "audio_to_music",
+)
 PREVIOUS_AV = re.compile(r"(?:(?:上|前)一?(?:段|条|个|首|次)|刚才|刚刚|刚生成|[这那]一?(?:段|条|个|首)?)"
                          r"(?:生成|制作|输出)?的?(?:一[段条个首])?(视频|短片|音频|音乐|歌曲)|"
                          r"\b(?:last|previous|this|that) (video|clip|audio|music|song)\b", re.I)
@@ -212,7 +215,24 @@ def task_for(text, task, types, *, explicit=False):
     if task and task not in TASKS:
         raise ValueError("task")
     if not explicit and (not task or task in planner.VIDEO_GENERATION_TASKS):
-        if re.search(r"续写|续拍|延长.{0,10}视频|视频延长|\b(?:extend|continue) (?:the |this |that |my )?video\b", text, re.I):
+        if re.search(
+            r"视频(?:消除|移除|去除|擦除|物体移除)|"
+            r"(?:消除|移除|去除|擦除).{0,12}视频|"
+            r"\b(?:video|temporal)\s+(?:object\s+)?(?:removal|remover|erase|inpaint)\b",
+            text,
+            re.I,
+        ):
+            task = "video_object_removal"
+        elif re.search(
+            r"视频(?:扩图|扩展画布|空间扩展)|"
+            r"(?:扩图|扩展画布|空间扩展).{0,12}视频|"
+            r"\b(?:video\s+)?outpaint(?:ing)?\b|"
+            r"\bextend\b.{0,24}\b(?:video\s+)?canvas\b",
+            text,
+            re.I,
+        ):
+            task = "video_outpaint"
+        elif re.search(r"续写|续拍|延长.{0,10}视频|视频延长|\b(?:extend|continue) (?:the |this |that |my )?video\b", text, re.I):
             task = "video_extend"
         elif re.search(r"放大.{0,10}视频|视频放大|\bupscale\b.{0,16}\bvideo\b", text, re.I):
             task = "video_upscale"

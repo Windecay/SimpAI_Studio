@@ -45,6 +45,7 @@ aside{width:242px;background:var(--rail);padding:22px 15px;display:flex;flex-dir
 #rpStrip :is(span,p){color:var(--muted);font-size:13px}
 #rpStrip p{flex-basis:100%;margin:3px 0}
 #rpNotes{padding:5px 9px;color:var(--accent);background:var(--panel)}
+#rpSceneProposal{margin:8px 0 0;color:var(--accent);background:var(--tint);font-size:13px}
 #rpEmpty{margin:auto;padding:20px;color:var(--muted)}
 .rp-dialog{border:1px solid var(--line);background:var(--panel);color:var(--ink);width:min(600px,94vw);max-height:92dvh;padding:18px 22px;border-radius:10px;box-shadow:0 16px 60px #0003}
 .rp-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
@@ -126,11 +127,22 @@ dialog::backdrop{background:rgb(5 7 12 / 52%)}
 }
 h2,small{font-size:12px;color:var(--muted);margin:14px 12px 0}
 nav{overflow:auto;flex:1}
-nav button{display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;margin-bottom:4px}
+nav button{display:flex;align-items:center;gap:7px;width:100%;text-align:left;overflow:hidden;font-size:14px;margin-bottom:4px}
 .chat-row{display:flex;align-items:center;min-width:0;margin-bottom:4px;border-radius:9px}
 .chat-row:has([aria-current=true]){background:var(--tint);box-shadow:inset 3px 0 var(--primary)}
 .chat-row button[aria-current=true]{font-weight:600}
 .chat-row button:first-child{min-width:0;flex:1;margin:0}
+.chat-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-running{width:12px;height:12px;flex:none;border:1.6px solid currentColor;border-right-color:transparent;border-radius:50%;
+  color:var(--primary);animation:chat-running-spin 1.15s linear infinite}
+.chat-waiting{width:12px;height:12px;flex:none;border:1.6px solid #e19a20;border-radius:50%;position:relative;
+  color:#e19a20;box-shadow:0 0 0 3px color-mix(in srgb,#e19a20 13%,transparent)}
+.chat-waiting::after{content:"";position:absolute;width:4px;height:4px;left:50%;top:50%;border-radius:50%;
+  background:currentColor;transform:translate(-50%,-50%)}
+.chat-error{width:15px;height:15px;flex:none;display:inline-flex;align-items:center;justify-content:center;
+  border-radius:50%;background:var(--error);color:var(--paper);font-size:11px;font-weight:700;line-height:1}
+@keyframes chat-running-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.chat-running{animation:none;border-right-color:currentColor}}
 .chat-row .chat-more,#rpPrivate .chat-more{flex:none;width:34px;padding:4px 2px;margin:0;text-align:center;font-size:18px;color:var(--muted)}
 @media(hover:hover){.chat-row:not(:hover,:focus-within,:has([aria-current=true])) .chat-more{opacity:0}}
 #chatMenu{max-width:92vw;width:380px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
@@ -349,6 +361,7 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 .job{border-left:3px solid var(--primary);padding-left:16px;container-type:inline-size}
 .job strong{display:block;font-size:14px}
 .job .job-status{font-weight:600;color:var(--accent)}
+.job .job-resource{color:var(--accent);font-weight:550}
 .job:is([data-state=failed],[data-state=uncertain],[data-state=paused]) .job-status{color:var(--error)}
 .job[data-state=done] .job-status{color:var(--ink)}
 .job progress{display:block;width:100%;height:8px;margin:6px 0 12px;accent-color:var(--primary)}

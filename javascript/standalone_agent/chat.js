@@ -78,6 +78,11 @@ const errors = {
     invalid_size: t("Request too large. Remove some attachments and try again."),
     cancelled: t("Generation stopped."),
     incomplete: t("Incomplete response. Please try again."),
+    output_limit: t("The model reached its output limit before completing the reply."),
+    content_filter: t("The model service filtered the response."),
+    unfinished_sentence: t("The last sentence of the reply was left unfinished."),
+    unclosed_dialogue: t("The character stopped in the middle of a quotation."),
+    invalid_story_update: t("The story update could not be verified. Previous notes were kept."),
     task_unavailable:t("The task is no longer running. Reopen this chat to check the saved result."),
     workspace_expired:t("Background access expired. Authorize the folder again."),
     command_busy:t("Another task is using this project. Wait for it to finish."),
@@ -108,6 +113,43 @@ const labels = {local_time:t("Check local time"), calculate:t("Calculate"), "vlm
     "simpai.parameter_profiles.list":t("Find saved profiles"), "simpai.parameter_profiles.get":t("Read saved profile"),
     "simpai.models.list":t("Find models"), "simpai.models.status":t("Check model files"),
     "vlm.read_document":t("Read document")};
+const lookupTools = new Set(["generation_services","generation_details","generation_log","comfy_status",
+    "find_workflows","inspect_workflow","simpai_help_search","simpai_help_read","simpai.presets.list",
+    "simpai.presets.get","simpai.models.list","simpai.models.status","workspace.files.list","workspace.files.search",
+    "vlm.list_documents","vlm.read_document","vlm.list_skills","vlm.load_skill","list_skills","load_skill",
+    "vlm.tool_schema","web.read","web.search_github","simpai.vlm.models","simpai.vlm.status",
+    "simpai.vlm.analyze","simpai.assets.read","simpai.workflows.get","simpai.workflows.node_types",
+    "simpai.workflows.preview","simpai.runs.get"]);
+const creationTools = new Set(["studio_plan","workflow_plan","image_api_plan"]);
+const fileTools = new Set(["workspace.files.read","workspace.files.write","workspace.files.search",
+    "workspace.files.list","run_command","run_workspace_tests"]);
+function isLookupTool(tool) {
+    return lookupTools.has(tool) || /^simpai\.(help|presets|models|parameter_profiles|prompts)\./.test(tool);
+}
+function planStatus(rows) {
+    if (!Array.isArray(rows) || !rows.length) return "";
+    const done = rows.filter(row => ["completed","done"].includes(row.status || row.state)).length;
+    const activeStep = rows.find(row => ["in_progress","running"].includes(row.status || row.state));
+    const current = Math.min(rows.length, done + (activeStep ? 1 : 0) || 1);
+    return t("Executing step {current}/{total}")
+        .replace("{current}", current).replace("{total}", rows.length);
+}
+function activityStatus(part) {
+    const rows = part.plan || part.workers;
+    const planned = planStatus(rows);
+    if (planned) return planned;
+    if (part.tool) {
+        if (isLookupTool(part.tool)) return t("Checking information");
+        if (creationTools.has(part.tool)) return t("Preparing creation task");
+        if (fileTools.has(part.tool)) return t("Working with project files");
+        if (part.tool === "ask_user") return t("Waiting for your reply");
+        return labels[part.tool] || t("Executing task");
+    }
+    if (part.command_request) return t("Awaiting confirmation");
+    if (part.question) return t("Waiting for your reply");
+    if (part.proposal) return t("Task card created. Progress and results will appear below.");
+    return "";
+}
 let active = null, connected = false, vision = false, remote = false, pending = [], reading = false, stopping = false;
 const streams = new Map();
 let chats = [], current = null;
@@ -283,6 +325,15 @@ function metricDetails(m) {
     details.append(head, ...lines.map(line => node("div", line)));
     return details;
 }
+const storyPhases = {actor:"Character reply", speaker:"Speaker selection", director:"Story update",
+    numeric:"Story values", memory:"Story memory", proxy:"Player draft", continuity:"Continuity check",
+    outline:"Story outline", visual:"Scene image proposal"};
+function diagnosticMessage(info) {
+    const phase = storyPhases[info?.roleplay_phase];
+    const code = info?.code === "incomplete" && ["length","max_tokens","max_output_tokens"].includes(info.finish)
+        ? "output_limit" : info?.code;
+    return [phase && t(phase), errors[code] || t("Incomplete response")].filter(Boolean).join(" · ");
+}
 function failureDetails(info) {
     const phases = {preparing:"Preparing request", queued:"Queued", gpu_wait:"Waiting for GPU",
         loading:"Loading model", first_output:"Waiting for output", streaming:"Receiving output",
@@ -290,7 +341,7 @@ function failureDetails(info) {
     const operations = {prepare:"Preparing model files", start:"Starting engine", load:"Requesting model load",
         status:"Reading engine status", wake:"Waking model", chat:"Sending model request", stream:"Reading model stream"};
     const details = node("details", "", "turn-diagnostic");
-    const reason = errors[info.code] || t("Incomplete response");
+    const reason = diagnosticMessage(info);
     const lines = [reason, [
         Object.hasOwn(phases, info.stage) && t(phases[info.stage]),
         Object.hasOwn(operations, info.operation) && t(operations[info.operation]),
@@ -305,7 +356,9 @@ function failureDetails(info) {
     ], [
         info.first_ms != null && `${t("First output")} ${seconds(info.first_ms)}`,
         info.last_ms != null && `${t("Last output")} ${seconds(info.last_ms)}`,
-        info.finish && `finish_reason=${info.finish}`
+        info.finish && `finish_reason=${info.finish}`, info.max_tokens && `max_tokens=${info.max_tokens}`,
+        info.output_chars != null && t("Reply characters: {n}").replace("{n}", info.output_chars),
+        info.attempt && t("Attempt {n}").replace("{n}", info.attempt)
     ], [
         info.code, info.kind && info.kind !== "HarnessStopped" && info.kind,
         info.http && `HTTP ${info.http}`, info.errno && `errno ${info.errno}`
@@ -323,6 +376,7 @@ function render(item) {
     if (item.job && window.jobCard) return window.jobCard(item);
     const row = node("div", "", `turn ${item.role}`);
     if (current?.roleplay && item.role === "assistant") row.dataset.speaker = item.speakerName || current.roleplay.character.name;
+    if (current?.roleplay) storyDesk.decorateMessage(current, item, row);
     if (item.names?.length) row.append(node("div", item.names.join(" · "), "trace"));
     const stream = streams.get(current);
     if (item.role === "assistant") transcript.mount(row, item, stream?.answer === item ? stream : null);
@@ -353,13 +407,37 @@ function navigation() {
     const privateList = $("#rpPrivate div");
     privateList.replaceChildren();
     for (const entry of chats) {
-        const card = streams.get(entry)?.commandCard;
+        const stream = streams.get(entry);
+        const card = stream?.commandCard;
         const question = card?.classList.contains("task-question") || entry.background?.phase === "question";
-        const button = node("button", (question ? `${t("Waiting for your reply")} · ` :
-            card || entry.background?.waiting ? `${t("Awaiting confirmation")} · ` :
-            streams.has(entry) ? "•••  " : entry.background ? `${t("Running in background")} · ` : "") +
-            (entry.name || entry.title || entry.turns[0]?.text?.slice(0,120) || entry.draft?.slice(0,120) || t("New chat")));
-        if (entry.error) button.prepend("!  ");
+        const waiting = question || !!card || !!entry.background?.waiting;
+        const running = !waiting && (!!stream || !!entry.background);
+        const label = entry.background_notice && !entry.background ? `${t("Background task completed")} · ` :
+            question ? `${t("Waiting for your reply")} · ` :
+            waiting ? `${t("Awaiting confirmation")} · ` :
+            entry.background && !stream ? `${t("Running in background")} · ` : "";
+        const title = entry.name || entry.title || entry.turns[0]?.text?.slice(0,120) ||
+            entry.draft?.slice(0,120) || t("New chat");
+        const button = node("button");
+        if (waiting) {
+            const notice = node("span", "", "chat-waiting");
+            notice.setAttribute("aria-hidden", "true");
+            button.append(notice);
+            button.setAttribute("data-state", question ? "question" : "waiting");
+        } else if (running) {
+            const spinner = node("span", "", "chat-running");
+            spinner.setAttribute("aria-hidden", "true");
+            button.append(spinner);
+            button.setAttribute("aria-busy", "true");
+            button.setAttribute("data-state", "running");
+        }
+        const text = node("span", label + title, "chat-title");
+        button.append(text);
+        if (entry.error) {
+            const issue = node("span", "!", "chat-error");
+            issue.setAttribute("aria-label", t("Not saved. Keep this window open and retry."));
+            button.prepend(issue);
+        }
         button.setAttribute("aria-current", String(entry === current));
         button.onclick = () => archive.choose(entry);
         const row = node("div", "", "chat-row"), more = node("button", "…", "chat-more");
@@ -755,7 +833,8 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
     history.push({role:"user", content:prompt});
     const user = {role:"user", text:prompt, names:pending.map(t => t.name)};
     const answer = {role:"assistant", text:"", reasoning:"", activity:[], incomplete:true};
-    const chat = current, stream = {id:crypto.randomUUID(), answer, prompt:chat.system_prompt, previous, start:performance.now()};
+    const chat = current, stream = {id:crypto.randomUUID(), answer, prompt:chat.system_prompt, previous,
+        start:performance.now(), status:t("Understanding request")};
     const story = chat.roleplay;
     const folder = !story && workspace?.attachment();
     const binding = folder && workspace.bind(folderScope(), folder, () => streams.get(chat) === stream && !stream.stopping);
@@ -898,7 +977,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
                 continue;
             }
             stream.started = true;
-            stream.status = "";
+            stream.status = activityStatus(part) || stream.status || t("Working");
             if (part.stage) stream.stage = part.stage;
             transcript.receive(stream, part);
             if (part.tool_result?.name === "comfy_status") window.refreshAgentJobs?.();
@@ -917,6 +996,22 @@ async function followTurn(chat, stream, user, binding, body, saved) {
                 if (answer.text) answer.text += `\n\n${part.speakerName}：`;
                 else Object.assign(answer, {speaker:part.speaker, speakerName:part.speakerName});
             }
+            if (story && part.stage === "actor") {
+                if (part.retry_limit) {
+                    // A retry rewrites only this speaker; do not append the rejected draft twice.
+                    const start = stream.actorStart || {text:0, reasoning:0, activity:0};
+                    answer.text = answer.text.slice(0, start.text);
+                    answer.reasoning = answer.reasoning.slice(0, start.reasoning);
+                    answer.activity.length = start.activity;
+                    stream.live = null;
+                    if (current === chat) show(chat);
+                } else {
+                    stream.actorStart = {text:answer.text.length, reasoning:answer.reasoning.length,
+                        activity:answer.activity.length};
+                }
+            }
+            if (story && part.stage) stream.retryLimit = part.retry_limit;
+            if (story && (part.text || part.thinking)) stream.retryLimit = null;
             if (part.file_workspace_request) {
                 const event = part.file_workspace_request;
                 if (!binding || event.conversation_id !== chat.id || event.request_id !== stream.id) throw new Error("file_workspace_unavailable");
@@ -947,14 +1042,17 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             }
             if (Number.isInteger(part.usage?.completion_tokens)) chat.usage = `${part.usage.completion_tokens} tokens`;
             if (part.done) {
+                if (answer.existing_job) stream.status = t("Task card created. Progress and results will appear below.");
                 if (story) {
                     if (stream.stopping || streams.get(chat) !== stream || chat.roleplay !== story) throw new Error("cancelled");
                     if (part.story_pending) {
                         answer.story_pending = true;
+                        if (part.diagnostic) chat.notice = diagnosticMessage(part.diagnostic);
                         if (part.dialogue) {
                             const lines = part.dialogue.map(item => ({role:"assistant", ...item,
                                 before:answer.before, messageId:crypto.randomUUID(), story_pending:true}));
                             if (lines.length && answer.metrics) lines.at(-1).metrics = answer.metrics;
+                            if (lines.length && part.diagnostic) lines.at(-1).diagnostic = part.diagnostic;
                             chat.turns.splice(chat.turns.indexOf(answer), 1, ...lines);
                         }
                     } else {
@@ -990,7 +1088,11 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             error instanceof SyntaxError ? "invalid_response" : "connection_lost";
         answer.diagnostic ||= error.diagnostic || {code, request:stream.id, stage:"connection", http:error.status,
             elapsed_ms:Math.round(performance.now()-stream.start)};
-        chat.notice = errors[answer.diagnostic.code] || t("Request failed. Check service status in the launcher.");
+        chat.notice = diagnosticMessage(answer.diagnostic);
+        if (!story && !stream.stopping && !["cancelled","interrupted","task_unavailable","storage_failed","chat_changed",
+                "connection_lost","identity_context_changed"].includes(answer.diagnostic.code)) {
+            chat.notice += " " + t("Failed, retry available.");
+        }
         if (!chat.draft && chat.goal?.turn !== stream.id) chat.draft = prompt;
         if (current === chat && !input.value) input.value = chat.draft;
     } finally {
@@ -1019,6 +1121,15 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             if (atBottom) pane.scrollTop = pane.scrollHeight;
             showUsage(chat);
             $("#message").textContent = chat.notice;
+            // An explicit media request that could not be prepared should take
+            // the user to the creation panel directly. The recovery button stays
+            // in the transcript, but the user should not have to discover it or
+            // hunt for the top-right Create button.
+            if (!chat.roleplay && answer.creation?.creation_request &&
+                answer.creation.creation_issue !== "creation_read_only") {
+                queueMicrotask(() => window.openCreation?.(
+                    answer.creation.creation_request, answer.creation.video));
+            }
             archive.status();
         }
         navigation();
@@ -1031,7 +1142,9 @@ async function followTurn(chat, stream, user, binding, body, saved) {
 }
 let connecting = false;
 async function checkConnection() {
-    if (connecting || active || document.hidden) return;
+    // Keep the low-frequency status poll alive while another chat is streaming,
+    // so background work in the sidebar does not look idle.
+    if (connecting || document.hidden) return;
     connecting = true;
     try {
         const revision = memoryRevision;
@@ -1044,6 +1157,10 @@ async function checkConnection() {
         for (const chat of chats) {
             if (!chat.unloaded || chat.ticket) continue;
             const task = data.background?.[chat.id];
+            if (chat.background && !task) {
+                chat.background_notice = true;
+                chat.notice = t("Background task completed");
+            }
             if (task?.id !== chat.background?.id || task?.phase !== chat.background?.phase) {
                 chat.background = task;
                 refreshList = true;

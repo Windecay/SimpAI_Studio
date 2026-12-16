@@ -34,6 +34,15 @@ _HINTS = {
     "skill_changed": ("提示词技能已变更或不可用，请刷新后重新预览。", "The prompt guide changed or is unavailable. Refresh and preview again."),
     "task_not_ready": ("预览未通过，请核对模型、参数和输入素材。", "Check the preset models, parameters and inputs."),
     "generation_failed": ("生成失败，当前回执没有提供更具体的原因。", "Generation failed without a more specific diagnostic."),
+    "incomplete": ("模型未正常结束输出，未能确认具体原因。", "The model did not finish normally. The cause is unknown."),
+    "output_limit": ("模型输出达到上限，未使用截断的内容。建议缩短单次任务或分段规划。", "Output limit reached. The partial response was discarded. Shorten the task or plan it in sections."),
+    "prompt_too_long": ("生成提示词超过 16000 字符，请缩短单次任务或分段规划。", "The prompt exceeds 16,000 characters. Shorten the task or plan it in sections."),
+    "empty_response": ("模型没有返回正文，请检查模型和响应格式。", "The model returned no text. Check the model and response format."),
+    "reasoning_only": ("模型只返回了思考内容，没有正文。", "The model returned reasoning without an answer."),
+    "missing_finish": ("模型没有返回结束标记，未使用可能不完整的内容。", "No finish reason was received. The response was not used."),
+    "content_filter": ("模型服务报告内容被过滤。", "The model service reported a content filter."),
+    "invalid_tool_calls": ("模型返回了工具调用，未能得到所需的正文。", "The model returned a tool call instead of the requested text."),
+    "context_too_short": ("输入内容和预置指引占用过多上下文，请缩短输入或增加上下文。", "The input and preset guidance leave too little room. Shorten the input or increase context."),
 }
 _STAGES = {
     "proposed": "待许可", "planning": "准备方案", "choosing": "待选择", "ready": "已预览",
@@ -44,6 +53,15 @@ _STAGES = {
 _RUN = {"submitted": "已提交", "queued": "排队", "pending": "排队", "running": "运行中",
         "processing": "处理中", "preparing": "准备中", "starting": "启动中",
         "canceling": "取消中", "cancelling": "取消中", "skipping": "跳过中"}
+_RESOURCE = {
+    "scheduling": ("正在协调显存资源", "Coordinating GPU resources"),
+    "waiting_gpu": ("正在等待显存调度", "Waiting for GPU scheduling"),
+    "reclaiming_vram": ("正在取回显存", "Retrieving GPU memory"),
+    "gpu_reserved": ("显存已协调，准备执行", "GPU memory reserved; preparing to run"),
+    "submitting": ("显存交接完成，正在提交任务", "Submitting after GPU handoff"),
+    "backend_running": ("显存任务执行中", "GPU task running"),
+    "returning_vram": ("正在归还显存", "Returning GPU memory"),
+}
 
 
 def preview_code(preview):
@@ -85,6 +103,10 @@ def record(job):
         entry["run"] = job["run_state"]
     if state == "waiting" and job.get("retries"):
         entry["retries"] = job["retries"]
+    if job.get("resource_phase") in _RESOURCE:
+        entry["resource_phase"] = job["resource_phase"]
+    if job.get("inference"):
+        entry.update(job["inference"])
     code = job.get("failure_kind") or job.get("error") or job.get("assessment_error")
     if state == "uncertain":
         code = "submission_uncertain"
@@ -106,10 +128,15 @@ def log(owner, job, lang):
     from modules import standalone_workflows as workflows
     data = dict(backend=owner.backend, task=job["task"], state=job["state"], results=len(job.get("assets", [])),
                 events=job.get("generation_events", [])[-12:])
+    if job.get("resource_phase") in _RESOURCE:
+        data["resource_phase"] = job["resource_phase"]
     if job.get("percent") is not None:
         data["percent"] = round(100 * job["percent"], 1)
     if data["events"]:
         code = data["events"][-1].get("code")
+        if code == "unknown_error" and job.get("error") in _HINTS:
+            code = job["error"]
+            data["events"][-1] = dict(data["events"][-1], code=code)
         if code in _HINTS:
             data["diagnosis"] = _HINTS[code][0 if lang == "cn" else 1]
     elif job.get("error") in _HINTS:
@@ -179,9 +206,18 @@ def describe(data, lang):
         stage = event.get("run", event["stage"])
         label = _RUN.get(stage, _STAGES.get(stage, stage)) if cn else stage
         stamp = datetime.fromtimestamp(event["at"]).strftime("%H:%M:%S")
-        lines.append(" · ".join(filter(None, [stamp, label, event.get("code")])))
+        details = [stamp, label, event.get("code")]
+        if event.get("finish_reason"):
+            details.append("finish_reason=" + event["finish_reason"])
+        if event.get("max_tokens"):
+            details.append(f"max_tokens={event['max_tokens']}")
+        if "output_chars" in event:
+            details.append(f"{event['output_chars']} 字符" if cn else f"{event['output_chars']} characters")
+        lines.append(" · ".join(filter(None, details)))
     for row in data.get("issues", []):
         lines.append(f"#{row['node_id']} · {row['code']}")
+    if data.get("resource_phase") in _RESOURCE:
+        lines.append(_RESOURCE[data["resource_phase"]][0 if cn else 1])
     if data.get("queue_position") is not None:
         lines.append(("队列位置：" if cn else "Queue position: ") + str(data["queue_position"]))
     if data.get("diagnosis"):

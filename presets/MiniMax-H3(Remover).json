@@ -1,0 +1,163 @@
+{
+  "supported_tasks": ["video_object_removal"],
+  "prompt_agent_required": false,
+  "preset_category": "H3",
+  "default_engine": {
+    "backend_engine": "Comfy",
+    "engine_type": "video",
+    "disvisible": [
+      "input_image_checkbox",
+      "prompt_panel_checkbox",
+      "performance_selection"
+    ],
+    "disinteractive": [
+      "input_image_checkbox",
+      "prompt_panel_checkbox",
+      "performance_selection"
+    ],
+    "available_aspect_ratios_selection": "Custom",
+    "scene_frontend": {
+      "version": "v1.1",
+      "theme": ["H3Remover"],
+      "theme_labels": {
+        "H3Remover": {
+          "en": "Video Object Removal",
+          "zh": "视频消除"
+        }
+      },
+      "theme_title": "MiniMax H3 Object Removal",
+      "task_method": {
+        "H3Remover": "minimax_h3_remover_cn"
+      },
+      "disable_canvas_mask": true,
+      "divisible": [
+        "sam3_video_mask_accordion",
+        "sam3_input_video",
+        "sam3_mask_video"
+      ],
+      "disvisible": [
+        "minimax_h3_storyboard_control",
+        "scene_canvas_image",
+        "scene_input_image1",
+        "scene_input_image2",
+        "scene_input_image3",
+        "scene_input_image4",
+        "scene_input_image5",
+        "scene_input_image6",
+        "scene_input_image7",
+        "scene_input_image8",
+        "scene_video",
+        "scene_reference_video",
+        "scene_reference_video2",
+        "scene_audio",
+        "scene_audio2",
+        "scene_audio3",
+        "scene_video_duration",
+        "scene_aspect_ratio",
+        "scene_additional_prompt",
+        "scene_additional_prompt_2",
+        "scene_var_number",
+        "scene_var_number2",
+        "scene_var_number5",
+        "scene_var_number6",
+        "scene_var_number7",
+        "scene_var_number8",
+        "scene_var_number9",
+        "scene_var_number10",
+        "scene_switch_option1",
+        "scene_switch_option2",
+        "scene_switch_option3",
+        "scene_refiner_model",
+        "scene_batch"
+      ],
+      "director_capability": {
+        "director_supported": true,
+        "prompt_mode": "none",
+        "image_policy": "forbidden",
+        "audio_policy": "forbidden",
+        "video_policy": "required",
+        "min_images": 0,
+        "max_images": 0,
+        "max_audios": 0,
+        "min_videos": 2,
+        "max_videos": 2,
+        "image_modes": ["none"],
+        "video_modes": ["explicit"],
+        "duration_strategy": "video_min",
+        "audio_output": "source_audio",
+        "mixed_segments": false
+      },
+      "prompt": {
+        "H3Remover": ""
+      },
+      "multimodal_prompt": {
+        "H3Remover": ""
+      },
+      "overwrite_step": {
+        "H3Remover": 50
+      },
+      "overwrite_step_min": 2,
+      "overwrite_step_max": 80,
+      "switch_option4_title": "Sparse Attention Acceleration",
+      "switch_option4": true,
+      "aspect_ratio": ["origin|Original"],
+      "resolution_control": {
+        "mode": "input_passthrough",
+        "source": "sam3_input_video",
+        "interactive": false,
+        "frontend_preprocess": false,
+        "preserve_audio": true
+      },
+      "var_number3_title": "Video Shift",
+      "var_number3_min": 0.01,
+      "var_number3_max": 100,
+      "var_number3_step": 0.01,
+      "var_number3": {
+        "H3Remover": 12
+      },
+      "var_number4_title": "Audio Shift",
+      "var_number4_min": 0.01,
+      "var_number4_max": 100,
+      "var_number4_step": 0.01,
+      "var_number4": {
+        "H3Remover": 3
+      }
+    }
+  },
+  "default_model": "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+  "previous_default_models": ["minimax_h3_fl2va_pruned_int8_convrot.safetensors"],
+  "default_refiner": "None",
+  "default_refiner_switch": 0.5,
+  "default_upscale_model": "default",
+  "default_clip_model": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+  "default_loras": [
+    ["None", 1],
+    ["None", 1],
+    ["None", 1],
+    ["None", 1],
+    ["None", 1]
+  ],
+  "default_cfg_scale": 1,
+  "default_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+  "default_sample_sharpness": 2,
+  "default_sampler": "er_sde",
+  "default_scheduler": "simple",
+  "default_performance": "Speed",
+  "default_styles": [],
+  "default_aspect_ratio": "origin|Original",
+  "default_image_number": 1,
+  "default_overwrite_step": 50,
+  "default_prompt": "",
+  "default_prompt_negative": "",
+  "checkpoint_downloads": {},
+  "embeddings_downloads": {},
+  "lora_downloads": {},
+  "vae_downloads": {},
+  "model_list": [
+    "diffusion_models,minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors,20970379632,0,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/diffusion_models/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors,https://huggingface.co/smhfacct/Minimax-H3-fl2va-ref2va-hybrid-models/resolve/main/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+    "loras,h3remover.safetensors,160613888,0,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/loras/h3remover.safetensors,https://huggingface.co/windecay/SimpleSDXL2/resolve/main/SimpleModels/loras/h3remover.safetensors",
+    "text_encoders,qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors,15687142551,0,https://modelscope.cn/models/Comfy-Org/MiniMax-H3/resolve/master/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors,https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "vae,minimax_h3_video_vae_int8_convrot.safetensors,3171670912,0,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/vae/minimax_h3_video_vae_int8_convrot.safetensors,https://huggingface.co/Kijai/MiniMax-H3-experimental/resolve/main/minimax_h3_video_vae_int8_convrot.safetensors",
+    "checkpoints,sam3.1_multiplex_fp16.safetensors,1745546848,0,https://www.modelscope.cn/models/Comfy-Org/sam3.1/resolve/master/checkpoints/sam3.1_multiplex_fp16.safetensors,https://huggingface.co/Comfy-Org/sam3.1/resolve/main/checkpoints/sam3.1_multiplex_fp16.safetensors"
+  ]
+}

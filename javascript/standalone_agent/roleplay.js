@@ -41,8 +41,10 @@ const roleplay = (() => {
         if (journal.open) notes();
     }
     function progress(stream) {
-        if (stream?.stage) $("#status").textContent = t(({director:"Updating story", actor:"Generating",
-            speaker:"Choosing speakers", numeric:"Checking values", memory:"Organizing memories"})[stream.stage] || "Working");
+        if (stream?.retryLimit) $("#status").textContent = t("Retrying with more output space");
+        else if (stream?.stage) $("#status").textContent = t(({director:"Updating story", actor:"Generating",
+            speaker:"Choosing speakers", numeric:"Checking values", memory:"Organizing memories",
+            visual:"Preparing a scene image proposal"})[stream.stage] || "Working");
     }
     function loreTitle(item) {
         // Imported books may have numbered placeholders instead of a useful title.
@@ -162,6 +164,9 @@ const roleplay = (() => {
     function fill(card = {}) {
         draft = card;
         for (const [name, selector] of Object.entries(fields)) $(selector).value = card[name] || "";
+        const portrait = $("#rpAvatarPreview");
+        portrait.src = storyDesk.avatarSource(card);
+        portrait.hidden = !portrait.src;
         const greetings = [card.first_message || "", ...(card.import_metadata?.tavern?.alternate_greetings || [])];
         const choice = $("#rpGreeting");
         choice.replaceChildren(...greetings.map((line, i) => new Option(`${i+1}. ${line.slice(0, 55)}`, i)));
@@ -175,6 +180,7 @@ const roleplay = (() => {
         const card = {...draft};
         for (const [name, selector] of Object.entries(fields)) card[name] = $(selector).value.trim();
         if (!card.name) throw new Error("character_name");
+        card.avatar_data_url = storyDesk.avatarSource(card);
         card.world_book = {...draft.world_book, entries:Array.from(entries.children, row => row.read())};
         return card;
     }
@@ -235,6 +241,30 @@ const roleplay = (() => {
     $("#rpImport").onclick = () => $("#rpFile").click();
     $("#rpImportBook").onclick = () => $("#rpBookFile").click();
     $("#rpPresetImport").onclick = () => $("#rpPresetFile").click();
+    async function avatarDataUrl(file) {
+        const source = URL.createObjectURL(file);
+        try {
+            const image = new Image();
+            image.src = source;
+            await image.decode();
+            const scale = Math.min(1, 256 / Math.max(image.naturalWidth, image.naturalHeight));
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+            canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+            return canvas.toDataURL("image/webp", 0.82);
+        } finally { URL.revokeObjectURL(source); }
+    }
+    $("#rpAvatarFile").onchange = event => run(async () => {
+        const file = event.target.files[0];
+        event.target.value = "";
+        if (!file) return;
+        if (!/^image\/(?:png|jpeg|webp)$/.test(file.type) || file.size > 16 * 1024 * 1024)
+            throw new Error("invalid_size");
+        draft.avatar_data_url = await avatarDataUrl(file);
+        fill(draft);
+        feedback.textContent = t("Portrait added to this character.");
+    });
     $("#rpPresetRemove").onclick = () => {
         tavernPreset = undefined;
         $("#rpPresetRemove").hidden = true;
@@ -280,9 +310,12 @@ const roleplay = (() => {
         const buffer = await file.arrayBuffer();
         const bom = new DataView(buffer).getUint16(0);
         const encoding = bom === 0xfffe ? "utf-16le" : bom === 0xfeff ? "utf-16be" : "utf-8";
+        const avatar = !book && /^image\/png$/i.test(file.type) ? await avatarDataUrl(file).catch(() => "") : "";
         const payload = !book && /\.png$/i.test(file.name)
             ? {png_metadata:await metadata(buffer)} : {data:JSON.parse(new TextDecoder(encoding).decode(buffer))};
-        return archive.call({action:book ? "import_world" : "import_character", ...payload});
+        const result = await archive.call({action:book ? "import_world" : "import_character", ...payload});
+        if (!book && avatar && result.character) result.character.avatar_data_url = avatar;
+        return result;
     }
     $("#rpFile").onchange = $("#rpBookFile").onchange = event => run(async () => {
         const field = event.target, file = field.files[0], book = field.id === "rpBookFile";

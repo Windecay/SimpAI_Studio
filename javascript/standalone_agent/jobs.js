@@ -659,7 +659,7 @@
         const types = pending.filter(x => x.job || x.local || x.url).map(x => x.type || "image");
         const images = types.filter(x => x === "image").length;
         if (types.includes("video")) {
-            if (["video_edit","video_extend","video_upscale"].includes(task)) return task;
+            if (["video_edit","video_extend","video_upscale","video_object_removal","video_outpaint"].includes(task)) return task;
             return "video_audio_to_video";
         }
         if (types.includes("audio")) {
@@ -714,18 +714,10 @@
         if (enabled(preferred)) {
             referenceBase = preferred === base ? "" : base;
             medium.value = preferred;
-        }
-        else if (/Studio/i.test(prompt)) {
-            $("#message").textContent = t("Connect Studio to use its presets.");
-            return;
         } else if (enabled("workflow")) {
             medium.value = "workflow";
             mode.value = "new";
         } else if (!video && enabled("cloud")) medium.value = "cloud";
-        else {
-            $("#message").textContent = t("Start Studio or standalone ComfyD in the launcher to generate video.");
-            return;
-        }
         if (!input.value.trim()) {
             input.value = prompt;
             input.dispatchEvent(new Event("input"));
@@ -1035,17 +1027,39 @@
             submitting:"Generating with the image provider", stopped:"Stopped",
             uncertain:"Submission uncertain. Check provider history before retrying.",
             failed:reasons[job.error] || "Generation failed"};
-        const label = job.draft_stopped ? t("Draft cancelled. Nothing was submitted.") :
+        const completed = job.state === "done" && job.assets?.length
+            ? t("Result added to chat") : "";
+        const retryable = job.state === "paused" && job.can_retry !== false;
+        const label = job.state === "planning" && job.inference?.retry_limit ?
+            t("Prompt truncated. Retrying with up to {n} tokens.").replace("{n}", job.inference.retry_limit) :
+            job.draft_stopped ? t("Draft cancelled. Nothing was submitted.") :
             job.cancelled ? t(job.run_state === "finished" ? "Batch stopped. Completed images kept." : "Generation cancelled by Studio.") :
             job.cancel_requested ? t("Stopping generation · Waiting for Studio") :
+            completed || (retryable ? t("Failed, retry available") :
             job.state === "stopped" && job.assets?.length && job.percent === 1 ? t("Review stopped. Results are available.") :
             job.position ? `${t("Queued")} · ${job.position}` : queued ? t("Queued") :
             job.state === "waiting" && job.run_state === "submitted" ? t("Submitted · Awaiting progress") :
-            t((cloud && cloudStates[job.state]) || (direct && workflowStates[job.state]) || states[job.state]) + percent;
+            t((cloud && cloudStates[job.state]) || (direct && workflowStates[job.state]) || states[job.state]) + percent);
         const status = node("div", label, "job-state job-status");
         status.setAttribute("role", "status");
         row.dataset.state = job.state;
         row.append(status);
+        const resourceLabels = {
+            scheduling: "Coordinating GPU resources",
+            waiting_gpu: "Waiting for GPU scheduling",
+            reclaiming_vram: "Retrieving GPU memory",
+            gpu_reserved: "GPU memory reserved",
+            submitting: "Submitting after GPU handoff",
+            backend_running: "GPU task running",
+            returning_vram: "Returning GPU memory"
+        };
+        const resourceLabel = resourceLabels[job.resource_phase];
+        if (resourceLabel && !["done","failed","stopped","paused","uncertain"].includes(job.state)) {
+            const resource = node("div", t(resourceLabel), "job-state job-resource");
+            resource.setAttribute("role", "status");
+            resource.setAttribute("aria-live", "polite");
+            row.append(resource);
+        }
         if (job.batch_total) {
             row.append(node("div", t("Images received: {done}/{total} · Up to 4 per submission")
                 .replace("{done}",job.assets?.length || 0).replace("{total}",job.batch_total), "job-state"));
@@ -1061,7 +1075,14 @@
         if (job.followup) row.append(node("div", t("Next step") + ": " + job.followup, "job-state"));
         if (direct && (job.problem || job.repair_count)) row.append(repairReport(job));
         if (job.error && !job.can_repair && !["uncertain","failed"].includes(job.state)) {
-            row.append(node("div", errors[job.error] || t(reasons[job.error] || "Check the service and permissions."), "job-state"));
+            const reason = job.error === "output_limit" && !job.run_token && !job.assets?.length
+                ? t("The prompt reached the output limit. Shorten the request or plan it in sections.")
+                : job.error === "prompt_too_long" ? t("The prompt exceeds 16,000 characters. Shorten the request.")
+                : errors[job.error] || t(reasons[job.error] || "Check the service and permissions.");
+            const info = job.inference;
+            row.append(node("div", [reason, info?.max_tokens && `max_tokens=${info.max_tokens}`,
+                info?.finish_reason && `finish_reason=${info.finish_reason}`,
+                info && t("Reply characters: {n}").replace("{n}", info.output_chars)].filter(Boolean).join(" · "), "job-state"));
         }
         if (job.prompt_mode === "edit") {
             row.append(promptEditor.mount(job, row, call, () => pendingEdits.has(job.id)));
