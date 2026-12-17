@@ -9,6 +9,7 @@ from modules.agent_mcp_client import ConnectionError, _protect
 
 
 EXTENSIONS = {
+    "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp",
     "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov", "video/x-matroska": "mkv",
     "audio/wav": "wav", "audio/x-wav": "wav", "audio/mpeg": "mp3", "audio/ogg": "ogg",
     "audio/flac": "flac", "audio/mp4": "m4a", "audio/webm": "weba",
@@ -18,6 +19,12 @@ MAX_STORAGE_BYTES = 2 * 1024**3
 
 
 def matches(mime, header):
+    if mime == "image/png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime == "image/jpeg":
+        return header.startswith(b"\xff\xd8\xff")
+    if mime == "image/webp":
+        return header[:4] == b"RIFF" and header[8:12] == b"WEBP"
     if mime in ("video/mp4", "video/quicktime", "audio/mp4"):
         return header[4:8] in (b"ftyp", b"moov", b"mdat", b"wide", b"free")
     if mime in ("video/webm", "video/x-matroska", "audio/webm"):

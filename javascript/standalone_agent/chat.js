@@ -89,8 +89,16 @@ const errors = {
     question_expired:t("This question is no longer waiting for an answer."),
     storage_failed:t("The chat could not be saved. Keep this window open and retry."),
     chat_changed:t("This chat changed in another window. Save your edits as a new chat."),
+    roleplay_state_changed:t("The story changed while this image was generating. Review the new state before adopting it."),
+    character_not_found:t("This character is no longer in the story."),
     harness_context_limit:t("The current request and tools exceed the model context. Shorten the input or increase context."),
     roleplay_context_budget:t("Story materials do not fit. Shorten the input or increase context in the launcher."),
+    memory_selection:t("Select one to twenty memories."),
+    memory_text:t("Memory text must contain 1 to 1600 characters."),
+    memory_visibility:t("Check memory visibility and the selected characters."),
+    memory_merge_scope:t("Only active memories with the same chapter and knowledge scope can be merged."),
+    memory_changed:t("The memory changed in another edit. Refresh before saving."),
+    memory_undo_unavailable:t("There is no safe memory change to undo."),
     tool_limit: t("Tool limit reached. Please narrow your question."),
     file_read_stalled: t("The model repeated the same file request without progress. Try specifying a function or search term."),
     invalid_tool_calls: t("Could not interpret the tool request. Try again."),
@@ -106,6 +114,9 @@ const labels = {local_time:t("Check local time"), calculate:t("Calculate"), "vlm
     update_plan:t("Task plan"), delegate_tasks:t("Subagents"), compact_context:t("Conversation summary"),
     previous_image:t("Read the previous image"),
     previous_media:t("Reference a previous result"),
+    select_image_context:t("Select conversation images"),
+    "web.search":t("Search the public web"), "web.read":t("Read a public page"),
+    "web.search_github":t("Search GitHub repositories"),
     "workspace.files.list":t("Browse local files"), "workspace.files.read":t("Reading local files..."),
     "workspace.files.search":t("Search files"), "workspace.files.write":t("Writing a local file..."),
     list_skills:t("Find skills"), load_skill:t("Read skill"),
@@ -117,7 +128,7 @@ const lookupTools = new Set(["generation_services","generation_details","generat
     "find_workflows","inspect_workflow","simpai_help_search","simpai_help_read","simpai.presets.list",
     "simpai.presets.get","simpai.models.list","simpai.models.status","workspace.files.list","workspace.files.search",
     "vlm.list_documents","vlm.read_document","vlm.list_skills","vlm.load_skill","list_skills","load_skill",
-    "vlm.tool_schema","web.read","web.search_github","simpai.vlm.models","simpai.vlm.status",
+    "vlm.tool_schema","web.search","web.read","web.search_github","simpai.vlm.models","simpai.vlm.status",
     "simpai.vlm.analyze","simpai.assets.read","simpai.workflows.get","simpai.workflows.node_types",
     "simpai.workflows.preview","simpai.runs.get"]);
 const creationTools = new Set(["studio_plan","workflow_plan","image_api_plan"]);
@@ -261,7 +272,7 @@ function files() {
     $("#files").replaceChildren();
     pending.forEach((entry, i) => {
         const label = entry.type === "video" ? t("Video") : entry.type === "audio" ? t("Audio") :
-            entry.url || entry.job ? t("Image") : "";
+            entry.type === "image" || entry.url || entry.job || entry.local ? t("Image") : "";
         const button = node("button", `${i+1}. ${label ? label + " · " : ""}${entry.name}  ×`);
         button.type = "button";
         button.title = t("Included in follow-up questions. Click to remove.");
@@ -577,20 +588,26 @@ $("#autoImprove").onchange = event => {
 $("#nextStep").oninput = () => { current.followup = $("#nextStep").value; archive.edit(current); };
 $("#attach").onclick = () => $("#upload").click();
 $("#attach").title = t("Add images, video, audio or documents. You can also drop files here.");
-function composerImage(bitmap, name) {
+async function composerImage(bitmap, name, chat) {
     const width = bitmap.naturalWidth || bitmap.width, height = bitmap.naturalHeight || bitmap.height;
     const ratio = Math.min(1, 1600 / Math.max(width, height));
     const canvas = node("canvas");
     canvas.width = Math.max(1, Math.round(width * ratio));
     canvas.height = Math.max(1, Math.round(height * ratio));
     canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return {name, url:canvas.toDataURL("image/webp", 0.85)};
+    const blob = await new Promise((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error(errors.invalid_media)), "image/webp", 0.85));
+    const res = await fetch("/references", {method:"POST", body:blob, redirect:"error",
+        headers:{Authorization:"Bearer " + key, "Content-Type":"image/webp", "X-Chat-Id":encodeURIComponent(chat.id),
+            "X-File-Name":encodeURIComponent(name.slice(0, 160))}, signal:AbortSignal.timeout(90000)});
+    const data = await res.json();
+    if (!res.ok) throw new Error(errors[data.error?.code] || errors.invalid_media);
+    return {name, local:data.local, type:"image"};
 }
 const referenceMimes = {mp4:"video/mp4", webm:"video/webm", mov:"video/quicktime", mkv:"video/x-matroska",
     wav:"audio/wav", mp3:"audio/mpeg", flac:"audio/flac", ogg:"audio/ogg", m4a:"audio/mp4", weba:"audio/webm"};
 function attachmentBlock() {
     if (!current || active || reading) return t("Wait for the current task before adding files.");
-    if (current.roleplay || current.ticket) return t("Attachments are unavailable in this chat.");
+    if (current.ticket) return t("Attachments are unavailable in this chat.");
     if (pending.length >= 4) return t("Attach up to four files at a time.");
     return "";
 }
@@ -609,6 +626,8 @@ async function addAttachments(selected, valid = () => true) {
         if (pending.length + selected.length > 4) throw new Error(t("Attach up to four files at a time."));
         for (const file of selected) {
             if (current !== chat || !valid()) return;
+            if (chat.roleplay && !/^image\/(?:png|jpeg|webp|gif)$/.test(file.type))
+                throw new Error(t("RP chat currently accepts image references only."));
             const ext = file.name.split(".").pop().toLowerCase();
             const mime = ext === "webm" && file.type === "audio/webm" ? file.type :
                 Object.hasOwn(referenceMimes, ext) ? referenceMimes[ext] : "";
@@ -632,7 +651,7 @@ async function addAttachments(selected, valid = () => true) {
                 entries.push({name:file.name, text, ref:"chat-document:" + crypto.randomUUID()});
             } else if (/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
                 const bitmap = await createImageBitmap(file);
-                try { entries.push(composerImage(bitmap, file.name)); }
+                try { entries.push(await composerImage(bitmap, file.name, chat)); }
                 finally { bitmap.close(); }
             } else throw new Error(t("Select an image, video, audio, TXT, MD or JSON file."));
         }
@@ -830,8 +849,14 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
     }
     const references = sources();
     const docs = pending.filter(t => !t.url && !t.job && !t.local).map(t => ({...t}));
+    const imageHistory = rows.filter(row => Array.isArray(row.media) && row.media.length).slice(-48)
+        .map(row => ({turn_id:row.turnId || "", message:row.text || "", media:row.media}));
     history.push({role:"user", content:prompt});
-    const user = {role:"user", text:prompt, names:pending.map(t => t.name)};
+    const media = pending.filter(t => t.url || t.job || t.local).map(t => {
+        const source = t.job ? {job:t.job,index:t.index} : t.local ? {local:t.local} : {url:t.url};
+        return {name:t.name, type:t.type || "image", ...source};
+    });
+    const user = {role:"user", text:prompt, names:pending.map(t => t.name), ...(media.length ? {media} : {})};
     const answer = {role:"assistant", text:"", reasoning:"", activity:[], incomplete:true};
     const chat = current, stream = {id:crypto.randomUUID(), answer, prompt:chat.system_prompt, previous,
         start:performance.now(), status:t("Understanding request")};
@@ -858,7 +883,7 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
     show(chat);
     const saved = archive.save(chat);
     const body = {messages:history, documents:docs, request_id:stream.id, chat:chat.id,
-        system_prompt:stream.prompt, sources:references, local_file_workspace:!!binding, thinking:!!chat.thinking,
+        system_prompt:stream.prompt, sources:references, image_history:imageHistory, local_file_workspace:!!binding, thinking:!!chat.thinking,
         ...effortFor(chat), ...skillDesk.options(chat),
         activity:true, metrics:true, command_review:!story && !readOnly,
         ...(grant ? {native_grant:grant} : {}),
@@ -871,7 +896,8 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
             ...(results.length ? {recent_jobs:results} : {}),
             ...(interrupted ? {interrupted} : {}),
             ...(memory ? {memory} : {}), ...(plan ? {plan} : {})} : {}),
-        ...(story ? {roleplay:story, story_history:rows.map(storyDesk.metadata), turn_intent:user.intent,
+        ...(story ? {roleplay:story, sources:references, image_history:imageHistory,
+                     story_history:rows.map(storyDesk.metadata), turn_intent:user.intent,
                      autoplay_turn:autoplayTurn} : {}), ...(chat.ticket ? {ticket:chat.ticket} : {})};
     return followTurn(chat, stream, user, binding, body, saved);
 }
@@ -1182,11 +1208,11 @@ async function checkConnection() {
                 browserHost:$("#deskLocal"), onBrowser:explorer.local,
                 onFolderSelected:projectList.assign,
                 onAttachMedia:(file, valid) => addAttachments([file], valid),
-                onAttachImage:(image, file) => {
+                onAttachImage:async (image, snapshot) => {
                     if (active || reading) return t("Wait for the current task before adding an image.");
-                    if (pending.length >= 4 || file.size > 16 * 1024 * 1024) return t("Attach up to 4 files, 16 MB each.");
-                    const item = composerImage(image, file.name);
-                    if (pending.some(entry => entry.url === item.url)) return t("This image is already attached.");
+                    if (pending.length >= 4 || snapshot.size > 16 * 1024 * 1024) return t("Attach up to 4 files, 16 MB each.");
+                    const item = await composerImage(image, snapshot.name || "workspace-image.webp", current);
+                    if (pending.some(entry => entry.local === item.local)) return t("This image is already attached.");
                     pending.push(item);
                     attachmentsChanged();
                 },

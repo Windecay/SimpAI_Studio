@@ -43,6 +43,53 @@ def catalog(jobs, chat):
     return rows, candidates
 
 
+def conversation_catalog(jobs, chat, history_media=None):
+    """Build a private, metadata-only image catalog for historical selection.
+
+    The selector receives refs, names and turn context. Bytes remain in the
+    chat-scoped reference store or the verified generation job and are resolved
+    only after a ref has been selected and validated.
+    """
+    rows, choices = catalog(jobs, chat)
+    seen = {row["ref"] for row in rows}
+    for turn_index, turn in enumerate(history_media or []):
+        if not isinstance(turn, dict):
+            continue
+        turn_id = str(turn.get("turn_id") or turn_index)[:80]
+        message = str(turn.get("message") or "")[:240]
+        media = turn.get("media")
+        if not isinstance(media, list):
+            continue
+        for index, item in enumerate(media[:4]):
+            if not isinstance(item, dict):
+                continue
+            source = {key: item[key] for key in ("local", "job", "index", "url") if key in item}
+            name = str(item.get("name") or f"Attachment {index + 1}")[:96]
+            kind = str(item.get("type") or "image")[:16]
+            try:
+                if "local" in source:
+                    mime = jobs.references.get(chat, source["local"])
+                    kind = mime.partition("/")[0]
+                elif "job" in source:
+                    origin, asset = resolve(jobs, chat, source)
+                    kind = asset["mime"].partition("/")[0]
+                elif "url" in source:
+                    kind = "image"
+                else:
+                    continue
+            except ConnectionError:
+                continue
+            if kind not in ("image", "video", "audio"):
+                continue
+            ref = f"chat-image:turn:{turn_id}:{index}"
+            if ref in seen:
+                continue
+            seen.add(ref)
+            rows.append(dict(ref=ref, type=kind, name=name, message=message, origin="attachment"))
+            choices[ref] = source
+    return rows[-48:], {key: choices[key] for key in [row["ref"] for row in rows[-48:]] if key in choices}
+
+
 def previous_kind(text):
     match = PREVIOUS_AV.search(text)
     if match:
@@ -157,14 +204,23 @@ def kinds(jobs, chat, sources):
 
 
 def vision_parts(jobs, chat, sources, types):
+    import io
     from modules.standalone_jobs import samples, webp, video_frames
+    from PIL import Image
     # Reserve at least one slot for every visual attachment, up to four in total.
     remaining = 4 - sum(kind != "audio" for kind in types)
     for i, (source, kind) in enumerate(zip(sources, types), 1):
         if kind == "audio":
             continue
         if kind == "image":
-            urls = [source.get("url") or image_url(*resolve(jobs, chat, source))]
+            if source.get("url"):
+                urls = [source["url"]]
+            elif source.get("local"):
+                raw, mime = jobs.references.get(chat, source["local"], content=True)
+                with Image.open(io.BytesIO(raw)) as image:
+                    urls = [webp(image.convert("RGB"), 1600)]
+            else:
+                urls = [image_url(*resolve(jobs, chat, source))]
         else:
             frames = (video_frames(jobs.references.get(chat, source["local"], content=True)[0])
                       if "local" in source else samples(*resolve(jobs, chat, source)))

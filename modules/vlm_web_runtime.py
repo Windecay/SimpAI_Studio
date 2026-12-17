@@ -9,7 +9,7 @@ import re
 import socket
 import ssl
 import time
-from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import getproxies, proxy_bypass
 
 from lxml import html
@@ -260,6 +260,8 @@ def _size(value):
 
 
 def _access(context):
+    if context.get("_standalone_public_web") is True:
+        return
     from modules.agent_service import AgentContext
     principal = context.get("agent_api_context")
     if not isinstance(principal, AgentContext) or not principal.user_id or principal.user_context.get("role") == "guest":
@@ -310,6 +312,114 @@ def _read_page(arguments, context):
 
 def search_github(arguments, context):
     return _execute(arguments, context, _search_github)
+
+
+def search_web(arguments, context):
+    return _execute(arguments, context, _search_web)
+
+
+def _search_web(arguments, context):
+    query = str(arguments.get("query") or "").strip()
+    if not query or len(query) > 240:
+        raise WebReadError("web_invalid_query", "Provide a web search query of 1 to 240 characters.")
+    # Keep the search keyless and server-rendered. Providers can return a
+    # challenge or a temporary 202/429, so try another public HTML endpoint
+    # before reporting that search is unavailable. Each page still passes
+    # through the same public-host, redirect, size and timeout checks as an
+    # explicitly supplied URL.
+    providers = (
+        ("Bing", "https://www.bing.com/search?" + urlencode({"q": query})),
+        ("DuckDuckGo", "https://html.duckduckgo.com/html/?" + urlencode({"q": query})),
+    )
+    last_error = None
+    page = document = sources = None
+    provider_name = ""
+    for name, url in providers:
+        try:
+            candidate = _page(url, context)
+            candidate_document = _document(candidate["body"], candidate["content_type"])
+            candidate_sources = _search_provider_results(name, candidate, candidate_document)
+            if candidate_sources:
+                page, document, sources, provider_name = candidate, candidate_document, candidate_sources, name
+                break
+            last_error = WebReadError("web_search_unavailable", "The public search page did not expose readable results.")
+        except WebReadError as exc:
+            last_error = exc
+    if not sources:
+        raise last_error or WebReadError("web_search_unavailable", "Try another public search query.")
+    data = {"url": page["url"], "query": query, "notice": NOTICE, "sources": sources,
+            "truncated": False, "scope": f"Anonymous public web results via {provider_name}; pages still require web.read."}
+    while _size(data) > _budget(context) and data["sources"]:
+        data["sources"].pop()
+        data["truncated"] = True
+    return data
+
+
+def _search_provider_results(name, page, document):
+    """Extract direct public links from a server-rendered search page."""
+    if name == "Bing":
+        items = document.xpath(
+            "//*[contains(concat(' ', normalize-space(@class), ' '), ' b_algo ')]"
+        )
+        rows = []
+        for item in items:
+            anchors = item.xpath(".//h2/a[@href]") or item.xpath(".//a[@href]")
+            if not anchors:
+                continue
+            raw_target = anchors[0].get("href")
+            title_nodes = item.xpath(".//h2")
+            snippet_nodes = item.xpath(
+                ".//*[contains(concat(' ', normalize-space(@class), ' '), ' b_caption ')]//p"
+            ) or item.xpath(".//*[contains(concat(' ', normalize-space(@class), ' '), ' b_snippet ')]")
+            rows.append((raw_target, title_nodes, snippet_nodes))
+    else:
+        items = document.xpath("//*[contains(concat(' ', normalize-space(@class), ' '), ' result ')]")
+        rows = []
+        for item in items:
+            anchors = item.xpath(
+                ".//*[contains(concat(' ', normalize-space(@class), ' '), ' result__a ')]/@href"
+            )
+            if not anchors:
+                continue
+            title_nodes = item.xpath(
+                ".//*[contains(concat(' ', normalize-space(@class), ' '), ' result__title ')]"
+            )
+            snippet_nodes = item.xpath(
+                ".//*[contains(concat(' ', normalize-space(@class), ' '), ' result__snippet ')]"
+            )
+            rows.append((anchors[0], title_nodes, snippet_nodes))
+    sources, seen = [], set()
+    for raw_target, title_nodes, snippet_nodes in rows:
+        try:
+            if raw_target.startswith("//"):
+                raw_target = "https:" + raw_target
+            raw_parts = urlsplit(raw_target)
+            if name == "Bing" and (raw_parts.hostname or "").lower() in {"bing.com", "www.bing.com"}:
+                encoded = parse_qs(raw_parts.query).get("u", [""])[0]
+                if encoded.startswith("a1"):
+                    payload = encoded[2:]
+                    payload += "=" * (-len(payload) % 4)
+                    try:
+                        raw_target = base64.urlsafe_b64decode(payload).decode("utf-8")
+                    except (ValueError, UnicodeDecodeError):
+                        raw_target = ""
+            if (raw_parts.hostname or "").endswith("duckduckgo.com"):
+                redirected = parse_qs(raw_parts.query).get("uddg", [raw_target])[0]
+                raw_target = unquote(redirected)
+            target = _parse_url(urljoin(page["url"], raw_target)).geturl()
+        except (AttributeError, WebReadError):
+            continue
+        if target in seen or (urlsplit(target).hostname or "").lower() in {
+            "bing.com", "www.bing.com", "duckduckgo.com", "www.duckduckgo.com"
+        }:
+            continue
+        title = " ".join(title_nodes[0].text_content().split()) if title_nodes else ""
+        snippet = " ".join(snippet_nodes[0].text_content().split()) if snippet_nodes else ""
+        seen.add(target)
+        sources.append({"title": title[:180], "url": target, "snippet": snippet[:420]})
+        if len(sources) >= 8:
+            break
+    return sources
 
 
 def _search_github(arguments, context):

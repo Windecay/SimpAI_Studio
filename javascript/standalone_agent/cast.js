@@ -5,7 +5,9 @@ const castDesk = (() => {
     const plan = $("#castPlan"), connect = $("#castLibrary");
     const fields = {name:"Character name", appearance:"Appearance", personality:"Personality", voice_description:"Voice description"};
     const storyFields = {name:"Character name", identity:"Character description", appearance:"Appearance",
-        personality:"Personality", background:"Background", speech_style:"Speech style", first_message:"Opening message"};
+        personality:"Personality", background:"Background", speech_style:"Speech style", behavior_rules:"Behavior rules",
+        example_dialogues:"Example dialogue", image_prompt:"Image prompt", negative_prompt:"Negative prompt",
+        initial_state_fields:"Initial state fields", first_message:"Opening message"};
     let serial = 0, lookup = 0, scope = "", catalog = [], origin, writing, timer, forStory = false;
     const call = async body => (await request("/roleplay", body)).json();
     const live = seq => dialog.open && serial === seq && current === origin;
@@ -119,7 +121,7 @@ const castDesk = (() => {
         for (const [key, label] of Object.entries(forStory ? storyFields : fields)) {
             const el = node(key === "name" ? "input" : "textarea"), field = node("label");
             editors[key] = el;
-            el.value = card[key] || "";
+            el.value = Array.isArray(card[key]) ? card[key].join("\n") : card[key] || "";
             el.maxLength = key === "name" ? 200 : forStory ? 240000 : key === "appearance" ? 2400 : 1200;
             field.append(node("span", t(label)), el);
             section.append(field);

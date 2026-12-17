@@ -24,7 +24,7 @@ const archive = (() => {
         ...(chat.ticket ? {ticket:chat.ticket} : {})
     });
     const trigger = $("#promptOpen");
-    for (const el of document.querySelectorAll("#chatMenu button,#promptDialog button,#promptTitle,#promptScope,#promptOpen span,.prompt-name span,#vectorSetting span,#vectorSetting p")) {
+    for (const el of document.querySelectorAll("#chatMenu button,#promptDialog button,#promptTitle,#promptScope,#promptOpen span,.prompt-name span,#vectorSetting span,#vectorSetting p,#runtimeRules summary,#runtimeRules li")) {
         el.textContent = t(el.textContent);
     }
     function status() {

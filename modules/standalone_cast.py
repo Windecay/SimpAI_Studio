@@ -8,7 +8,9 @@ from modules.vlm_harness import HarnessStopped
 
 
 FIELDS = {"name": 200, "appearance": 2400, "personality": 1200, "voice_description": 1200}
-STORY_FIELDS = ("name", "identity", "appearance", "background", "personality", "speech_style", "first_message")
+STORY_FIELDS = ("name", "identity", "appearance", "background", "personality", "speech_style",
+               "behavior_rules", "example_dialogues", "image_prompt", "negative_prompt",
+               "initial_state_fields", "first_message")
 
 
 def review_draft(value):
@@ -122,7 +124,8 @@ def draft(agent, task, script, lang, *, story=False):
             messages[0] = {"role":"system", "content":(
                 "You are the roleplay form assistant. Return one valid JSON object, no markdown. "
                 'Shape: {"character":{"name":"","identity":"","appearance":"","personality":"",'
-                '"speech_style":"","background":"","first_message":""}}. '
+                '"speech_style":"","background":"","behavior_rules":[],"example_dialogues":[],'
+                '"image_prompt":"","negative_prompt":"","initial_state_fields":[],"first_message":""}}. '
                 "Keep each value under 120 characters, no literal line breaks or embedded double quotes. "
                 "Use the requested name. Write one spoken greeting in first_message. "
                 + ("Write in Chinese." if lang == "cn" else "Write in English."))}

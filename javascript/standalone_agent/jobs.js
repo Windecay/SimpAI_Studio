@@ -424,6 +424,21 @@
                 reuse.onclick = () => window.useJobReference(job, index);
                 tools.append(reuse);
             }
+            if (job.state === "done" && job.roleplay_target?.kind === "state_image" && window.adoptRoleplayJob) {
+                const adopt = (label, mode) => {
+                    const button = node("button", `${t(label)} ${index + 1}`);
+                    button.onclick = async () => {
+                        button.disabled = true;
+                        try {
+                            await window.adoptRoleplayJob(job, index, mode);
+                            await refresh();
+                        } catch (errorValue) { error(errorValue); button.disabled = false; }
+                    };
+                    tools.append(button);
+                };
+                adopt("Adopt as current state", "current");
+                adopt("Add to state history", "history");
+            }
             projectOutputs.mount(job, index, tools);
             if (tools !== controls) figure.append(tools);
             gallery.append(figure);
@@ -686,6 +701,12 @@
     mode.onchange = () => { if (mode.value === "new") editing = null; list(); };
     workflow.onchange = () => { editing = null; list(); };
     $("#dismiss").onclick = () => {
+        const roleplayTarget = window.getRoleplayGenerationContext?.(current);
+        if (roleplayTarget) {
+            input.value = roleplayTarget.composer_draft || "";
+            input.oninput?.();
+            window.clearRoleplayGenerationContext?.(current);
+        }
         generation++;
         imageAPI.reset();
         clearAccess();
@@ -707,10 +728,16 @@
         input.focus();
     };
     window.openCreation = (prompt, video) => {
-        if (!current || current.roleplay || active || reading) return;
+        // RP state-image requests use the same task-card flow in the current
+        // story. Ordinary creation requests still stay out of RP chats.
+        if (!current || (current.roleplay && !window.getRoleplayGenerationContext?.(current)) || active || reading) return false;
         const base = video ? "text_to_video" : "text_to_image";
         const preferred = withReferences(base);
         const enabled = value => [...medium.options].some(o => o.value === value && !o.disabled);
+        const roleplayTarget = window.getRoleplayGenerationContext?.(current);
+        const supported = [preferred, !video ? "cloud" : ""].some(value => value && enabled(value));
+        if (!supported && (!roleplayTarget || !enabled("workflow"))) return false;
+        if (roleplayTarget && !supported) return false;
         if (enabled(preferred)) {
             referenceBase = preferred === base ? "" : base;
             medium.value = preferred;
@@ -725,6 +752,7 @@
         studio.hidden = false;
         list();
         input.focus();
+        return true;
     };
     plan.onclick = async () => {
         const direct = isWorkflow(), author = direct && mode.value !== "original";
@@ -752,14 +780,16 @@
                 {choose_profile:$("#combination").value === "profile", choose_lora:$("#combination").value === "lora"};
             if (serial !== generation || current !== chat) return;
             const imageTask = !refs.length ? "text_to_image" : refs.length === 1 ? "image_edit" : "multi_image_edit";
+            const roleplay_target = window.getRoleplayGenerationContext?.(chat);
             await call({action:"plan", task:direct ? "workflow" : task === "cloud" ? imageTask : task, sources:refs, preset, chat:chat.id, after_turn, ...extra, ...vector,
-                        instruction:draft.trim() || t("Run the selected workflow."), ...result, history, system_prompt, skill_names});
+                        instruction:draft.trim() || t("Run the selected workflow."), ...result, history, system_prompt, skill_names,
+                        ...(roleplay_target ? {roleplay_target} : {})});
             if (serial === generation && current === chat && input.value === draft && $("#nextStep").value === followup && medium.value === task) {
-                input.value = chat.draft = "";
+                input.value = chat.draft = roleplay_target?.composer_draft || "";
                 if (result.followup) $("#nextStep").value = chat.followup = "";
                 archive.save(chat);
                 $("#dismiss").click();
-            }
+            } else window.clearRoleplayGenerationContext?.(chat);
             await refresh();
         } catch (e) {
             if (generation !== serial || current !== chat) return;

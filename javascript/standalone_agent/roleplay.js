@@ -3,10 +3,62 @@ const roleplay = (() => {
     const dialog = $("#rpDialog"), journal = $("#rpJournal"), library = $("#rpLibrary");
     const feedback = $("#rpFeedback"), entries = $("#rpEntries");
     const fields = {name:"#rpName", identity:"#rpIdentity", first_message:"#rpOpening", appearance:"#rpAppearance",
-        background:"#rpBackground", personality:"#rpPersonality", speech_style:"#rpSpeech"};
+        background:"#rpBackground", personality:"#rpPersonality", speech_style:"#rpSpeech",
+        behavior_rules:"#rpBehavior", example_dialogues:"#rpExamples",
+        image_prompt:"#rpImagePrompt", negative_prompt:"#rpNegativePrompt", initial_state_fields:"#rpInitialState"};
     const privacy = t("The API receives the selected character, relevant lore, dialogue and memories when you send a message.");
     const placeholder = input.placeholder;
     let draft = {}, busy = false, listSerial = 0, tavernPreset;
+    function stateText(value) {
+        return Array.isArray(value) ? value.filter(item => item && typeof item === "object").map(item => `${item.label || ""}=${item.value || ""}`).filter(Boolean).join("\n") : "";
+    }
+    function stateFields(value) {
+        return String(value || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+            const index = line.indexOf("=");
+            return index < 1 ? {label:line.slice(0,80), value:""} : {label:line.slice(0,index).trim().slice(0,80), value:line.slice(index + 1).trim().slice(0,240)};
+        });
+    }
+    function renderCardPreview(card = {}) {
+        const box = $("#rpCardPreview"), image = $("#rpCardPreviewImage");
+        const source = storyDesk.avatarSource(card);
+        box.hidden = !source && !card.name;
+        image.hidden = !source;
+        image.src = source || "";
+        $("#rpCardPreviewName").textContent = card.name || t("New character");
+        $("#rpCardPreviewIdentity").textContent = card.identity || card.appearance || t("No character description yet.");
+    }
+    function renderReferences(values = []) {
+        const refs = $("#rpReferencePreview");
+        refs.replaceChildren(...values.filter(src => /^data:image\/webp;base64,/.test(String(src || ""))).slice(0, 3).map((src, index) => {
+            const item = node("div", "", "rp-reference-item");
+            const image = Object.assign(new Image(), {src, alt:`${t("Reference image")} ${index + 1}`});
+            const remove = node("button", t("Remove"));
+            remove.type = "button";
+            remove.title = t("Remove this reference image.");
+            remove.onclick = () => {
+                item.remove();
+                feedback.textContent = t("Reference image removed.");
+            };
+            item.append(image, remove);
+            return item;
+        }));
+    }
+    function renderStateImages(values = []) {
+        const root = $("#rpStatePreview");
+        root.replaceChildren(...values.filter(src => /^data:image\/webp;base64,/.test(String(src || ""))).slice(0, 5).map((src, index) => {
+            const item = node("div", "", "rp-reference-item");
+            const image = Object.assign(new Image(), {src, alt:`${t("State image")} ${index + 1}`});
+            const remove = node("button", t("Remove"));
+            remove.type = "button";
+            remove.title = t("Remove this state image.");
+            remove.onclick = () => {
+                item.remove();
+                feedback.textContent = t("State image removed.");
+            };
+            item.append(image, remove);
+            return item;
+        }));
+    }
     for (const el of document.querySelectorAll(
         "#rpNew span,#rpQuick,.rp-shortcuts button,.rp-dialog button,.rp-dialog label span,#rpScope,#rpMore summary,#rpBook summary span,#rpGroup summary span"
     )) el.textContent = t(el.textContent);
@@ -71,7 +123,8 @@ const roleplay = (() => {
         section(t("Chapter summary"), [chapter?.summary]);
         const memories = story.memory_store.items.filter(item => item.enabled && !item.merged_into && (!item.status || item.status === "active"));
         section(t("Memories"), memories.length ? memories.map(item => item.text) : [t("No lasting memories yet.")]);
-        if (state.resource_review?.pending?.length) record.append(node("p", t("Long passages will continue to be reviewed on the next turn.")));
+        if (state.resource_review?.pending?.length) record.append(node("p", `${t("Long passages will continue to be reviewed on the next turn.")} · ${state.resource_review.pending.length}`));
+        if (state.resource_review?.failed?.length) record.append(node("p", `${t("Some story resources need manual review.")} · ${state.resource_review.failed.length}`, "story-resource-warning"));
         if (story.world_book.enabled) section(t("World book"), story.world_book.entries.filter(item => item.enabled)
             .map(item => loreTitle(item) === item.content ? item.content : `${loreTitle(item)} · ${item.content}`));
         section(t("Open threads"), (state.agenda?.items || []).map(item => item.text || item.title));
@@ -163,10 +216,15 @@ const roleplay = (() => {
     }
     function fill(card = {}) {
         draft = card;
-        for (const [name, selector] of Object.entries(fields)) $(selector).value = card[name] || "";
+        for (const [name, selector] of Object.entries(fields)) $(selector).value = name === "initial_state_fields" ? stateText(card[name])
+            : ["behavior_rules", "example_dialogues"].includes(name) ? (Array.isArray(card[name]) ? card[name].join("\n") : card[name] || "")
+            : card[name] || "";
         const portrait = $("#rpAvatarPreview");
         portrait.src = storyDesk.avatarSource(card);
         portrait.hidden = !portrait.src;
+        renderReferences(card.reference_data_urls || []);
+        renderStateImages(card.state_image_data_urls || []);
+        renderCardPreview(card);
         const greetings = [card.first_message || "", ...(card.import_metadata?.tavern?.alternate_greetings || [])];
         const choice = $("#rpGreeting");
         choice.replaceChildren(...greetings.map((line, i) => new Option(`${i+1}. ${line.slice(0, 55)}`, i)));
@@ -178,9 +236,19 @@ const roleplay = (() => {
     }
     function read() {
         const card = {...draft};
-        for (const [name, selector] of Object.entries(fields)) card[name] = $(selector).value.trim();
+        for (const [name, selector] of Object.entries(fields)) card[name] = name === "initial_state_fields" ? stateFields($(selector).value)
+            : ["behavior_rules", "example_dialogues"].includes(name) ? $(selector).value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+            : $(selector).value.trim();
         if (!card.name) throw new Error("character_name");
-        card.avatar_data_url = storyDesk.avatarSource(card);
+        // Keep the fixed portrait separate from the generated current-state image.
+        // avatarSource() prefers the current state only for display; writing it back
+        // as avatar_data_url would silently replace the character card portrait.
+        card.avatar_data_url = /^data:image\/webp;base64,/.test(String(draft.avatar_data_url || ""))
+            ? draft.avatar_data_url : "";
+        card.current_state_image_data_url = /^data:image\/webp;base64,/.test(String(draft.current_state_image_data_url || ""))
+            ? draft.current_state_image_data_url : "";
+        card.reference_data_urls = Array.from($("#rpReferencePreview").querySelectorAll("img"), image => image.src).slice(0, 3);
+        card.state_image_data_urls = Array.from($("#rpStatePreview").querySelectorAll("img"), image => image.src).slice(0, 5);
         card.world_book = {...draft.world_book, entries:Array.from(entries.children, row => row.read())};
         return card;
     }
@@ -233,6 +301,9 @@ const roleplay = (() => {
         const data = {id:card.id, name:card.name, description:card.identity, personality:card.personality, scenario:card.background,
             first_mes:card.first_message, speech_style:card.speech_style, appearance:card.appearance,
             example_dialogues:card.example_dialogues, behavior_rules:card.behavior_rules, initial_state_fields:card.initial_state_fields,
+            image_prompt:card.image_prompt, negative_prompt:card.negative_prompt, avatar_data_url:card.avatar_data_url,
+            reference_data_urls:card.reference_data_urls, current_state_image_data_url:card.current_state_image_data_url,
+            state_image_data_urls:card.state_image_data_urls,
             system_prompt:tavern.system_prompt, post_history_instructions:tavern.post_history_instructions,
             alternate_greetings:tavern.alternate_greetings, character_book:card.world_book};
         download({spec:"chara_card_v2", spec_version:"2.0", data}, card.name);
@@ -264,6 +335,28 @@ const roleplay = (() => {
         draft.avatar_data_url = await avatarDataUrl(file);
         fill(draft);
         feedback.textContent = t("Portrait added to this character.");
+    });
+    $("#rpReferenceFiles").onchange = event => run(async () => {
+        const existing = Array.from($("#rpReferencePreview").querySelectorAll("img"), image => image.src);
+        const files = Array.from(event.target.files || []).slice(0, Math.max(0, 3 - existing.length));
+        event.target.value = "";
+        for (const file of files) {
+            if (!/^image\/(?:png|jpeg|webp)$/.test(file.type) || file.size > 16 * 1024 * 1024) throw new Error("invalid_size");
+        }
+        const images = await Promise.all(files.map(file => avatarDataUrl(file)));
+        renderReferences([...existing, ...images.filter(Boolean)]);
+        feedback.textContent = images.length ? t("Reference images added to this character.") : "";
+    });
+    $("#rpStateFiles").onchange = event => run(async () => {
+        const existing = Array.from($("#rpStatePreview").querySelectorAll("img"), image => image.src);
+        const files = Array.from(event.target.files || []).slice(0, Math.max(0, 5 - existing.length));
+        event.target.value = "";
+        for (const file of files) {
+            if (!/^image\/(?:png|jpeg|webp)$/.test(file.type) || file.size > 16 * 1024 * 1024) throw new Error("invalid_size");
+        }
+        const images = await Promise.all(files.map(file => avatarDataUrl(file)));
+        renderStateImages([...existing, ...images.filter(Boolean)]);
+        feedback.textContent = images.length ? t("State images added to this character.") : "";
     });
     $("#rpPresetRemove").onclick = () => {
         tavernPreset = undefined;
@@ -386,8 +479,12 @@ const roleplay = (() => {
         if (generated) {
             // A character draft edits only the visible fields, not the player's world book.
             for (const [name, selector] of Object.entries(fields)) {
-                if (name in card) $(selector).value = card[name];
+                if (name in card) $(selector).value = name === "initial_state_fields" ? stateText(card[name])
+                    : ["behavior_rules", "example_dialogues"].includes(name) ? (Array.isArray(card[name]) ? card[name].join("\n") : card[name] || "")
+                    : card[name];
             }
+            if (card.reference_data_urls) renderReferences(card.reference_data_urls);
+            renderCardPreview(card);
         } else fill(card);
         feedback.textContent = t(generated ? "Draft ready. Edit the character before starting." :
             "Studio card copied into this draft. The original stays in Studio.");

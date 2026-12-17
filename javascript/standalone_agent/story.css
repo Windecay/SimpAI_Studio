@@ -1,31 +1,45 @@
 #rpNext,#rpPlay{font:inherit;color:var(--accent);background:var(--panel);padding:5px 9px;border-radius:8px;border:0;max-width:160px}
 #rpNext:focus-visible,.story-actions summary:focus-visible{outline:2px solid var(--primary)}
-#rpStrip{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 12px}
-#rpStrip>div:first-child{grid-column:1;grid-row:1;display:flex;flex:none;min-width:0;gap:8px}
+#rpStrip{display:grid;grid-template-columns:minmax(130px,24%) minmax(260px,1fr) auto;grid-template-areas:
+  "identity presence next"
+  "shortcuts shortcuts shortcuts"
+  "privacy privacy privacy";align-items:center;gap:4px 8px;padding:5px max(4%,calc(50% - 380px))}
+#rpStrip>div:first-child{grid-area:identity;display:flex;align-items:baseline;min-width:0;gap:8px}
 #rpStrip>div:first-child strong{min-width:0;overflow:hidden;text-overflow:ellipsis}
-#rpStrip>div:first-child span{flex:none}
-#rpStrip #rpNext{grid-column:2;grid-row:1}
-#rpStrip .rp-presence{grid-column:1/-1;grid-row:2}
-#rpStrip .rp-shortcuts{grid-column:1/-1;grid-row:3;display:flex;align-items:center;flex-wrap:wrap;gap:4px}
-#rpStrip #rpPrivacy{grid-column:1/-1;grid-row:4}
-.rp-shortcuts button{background:var(--panel);color:var(--accent);padding:5px 9px;white-space:nowrap}
+#rpStrip>div:first-child span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#rpStrip #rpNext{grid-area:next}
+#rpStrip #rpPresence{grid-area:presence;display:flex;align-items:center;min-width:0;max-width:100%;overflow:hidden;flex:0 1 auto;flex-wrap:nowrap}
+#rpStrip .rp-shortcuts{grid-area:shortcuts;display:flex;align-items:center;min-width:0;overflow-x:auto;flex-wrap:nowrap;gap:3px;scrollbar-width:thin}
+#rpStrip #rpPrivacy{grid-area:privacy;min-width:0;max-width:100%;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-shortcuts button{background:var(--panel);color:var(--accent);padding:4px 7px;white-space:nowrap}
 #rpSetup{color:var(--ink);font-weight:600}
 .rp-presence{display:flex;align-items:stretch;gap:6px;min-width:0;flex-wrap:wrap}
-#rpStrip .rp-presence-zone{display:flex;align-items:center;gap:5px;min-width:0;padding:4px 6px;border:1px solid var(--line);
-  border-radius:8px;background:var(--panel);transition:border-color .12s,background .12s;flex:0 1 auto;max-width:48%}
+#rpStrip .rp-presence-zone{display:flex;align-items:center;gap:5px;min-width:0;padding:2px 5px;border:1px solid var(--line);
+  border-radius:8px;background:var(--panel);transition:border-color .12s,background .12s;flex:0 1 auto;max-width:49%;overflow:hidden}
 .rp-presence-zone.is-absent{color:var(--muted)}
 .rp-presence-zone.is-drag-over{border-color:var(--primary);background:var(--tint)}
 .rp-presence-zone>strong{font-size:11px;white-space:nowrap}
-#rpStrip .rp-presence-zone>div{display:flex;align-items:center;gap:4px;min-width:0;flex:0 1 auto;flex-wrap:wrap}
+#rpStrip .rp-presence-zone>div{display:flex;align-items:center;gap:4px;min-width:0;flex:0 1 auto;max-width:calc(100% - 28px);overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
 #rpPresence span{font-size:12px;color:inherit;white-space:nowrap;overflow:visible}
 .rp-presence-card{display:inline-flex;align-items:center;gap:4px;max-width:150px;padding:3px 6px;border:1px solid color-mix(in srgb,var(--speaker-color,var(--line)) 55%,var(--line));
   border-radius:999px;background:color-mix(in srgb,var(--speaker-color,var(--panel)) 12%,var(--panel));color:inherit;font-size:12px;cursor:grab;flex:0 1 auto}
 .rp-presence-card:hover,.rp-presence-card:focus-visible{border-color:var(--speaker-color,var(--primary));outline:0}
+.rp-presence-card.rp-presence-player{font-weight:600;background:color-mix(in srgb,var(--primary) 12%,var(--panel))}
 .rp-presence-card.is-dragging{opacity:.45}
 .rp-presence-card img,.rp-presence-card .rp-avatar-fallback{width:20px;height:20px;flex:none;border-radius:50%;object-fit:cover}
 .rp-avatar-fallback{display:inline-flex;align-items:center;justify-content:center;background:var(--speaker-color,var(--primary));color:#fff;font-size:11px;font-weight:700}
 .rp-presence-card>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rp-avatar-preview{display:block;width:92px;height:92px;object-fit:cover;border-radius:12px;border:1px solid var(--line);margin:4px 0 10px}
+.rp-card-preview{display:flex;align-items:center;gap:10px;padding:8px 10px;margin:8px 0 12px;border:1px solid var(--line);border-radius:9px;background:var(--rail)}
+.rp-card-preview img{width:54px;height:54px;flex:none;object-fit:cover;border-radius:9px;border:1px solid var(--line)}
+.rp-card-preview>div{min-width:0;display:grid;gap:2px}
+.rp-card-preview strong,.rp-card-preview span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-card-preview span{font-size:12px;color:var(--muted)}
+.rp-reference-preview{display:flex;flex-wrap:wrap;gap:8px;margin:5px 0 10px}
+.rp-reference-item{position:relative;width:76px;height:76px}
+.rp-reference-item img{width:76px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
+.rp-reference-item button{position:absolute;right:2px;bottom:2px;padding:2px 5px;border:0;border-radius:5px;background:#000a;color:#fff;font-size:11px}
+.rp-reference-item button:hover,.rp-reference-item button:focus-visible{background:var(--accent)}
 .roleplay-message{border-left:3px solid var(--speaker-color,var(--accent));padding-left:14px}
 .roleplay-message-head{display:flex;align-items:center;gap:8px;margin-bottom:6px;color:var(--speaker-color,var(--accent));font-size:13px}
 .roleplay-message-head strong{font-weight:700}
@@ -73,13 +87,16 @@
 .story-actions[open] summary{color:var(--accent)}
 .roleplaying .turn.user{padding-bottom:5px}
 @media(max-width:640px){
-  #rpStrip{grid-template-columns:1fr}
-  #rpStrip>div:first-child,#rpStrip #rpNext,#rpStrip .rp-presence,#rpStrip .rp-shortcuts,#rpStrip #rpPrivacy{grid-column:1;grid-row:auto}
-  #rpStrip :is(button,select){font-size:13px;padding:5px 6px}
+  #rpStrip{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:
+    "identity next"
+    "presence presence"
+    "shortcuts shortcuts"
+    "privacy privacy";gap:3px 6px;padding:5px 4%}
+  #rpStrip :is(button,select){font-size:13px;padding:4px 6px}
   #rpNext{max-width:36vw;min-width:0}
   #rpWorldSettings .prompt-tools input[type=search]{flex-basis:100%}
-  .rp-presence{overflow:auto;flex-wrap:nowrap}
-  .rp-presence-zone{flex:0 1 auto;max-width:none}
+  #rpStrip #rpPresence{overflow-x:auto}
+  #rpStrip .rp-presence-zone{flex:0 0 auto;max-width:none}
   .rp-scene-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .rp-scene-grid label:first-child{grid-column:1/-1}
   #rpTools button{font-size:13px;padding:6px}

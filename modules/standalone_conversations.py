@@ -142,6 +142,32 @@ def _turn(row, *, story=False, variant=False):
             if not isinstance(row[key], list) or len(row[key]) > 100:
                 raise ValueError("turn")
             result[key] = [text(item, 2048) for item in row[key]]
+    if "media" in row:
+        media = row["media"]
+        if not isinstance(media, list) or len(media) > 4:
+            raise ValueError("turn")
+        result["media"] = []
+        for item in media:
+            if not isinstance(item, dict):
+                raise ValueError("turn")
+            name = text(item.get("name"), 160).strip()
+            kind = text(item.get("type"), 16).strip()
+            if kind not in ("image", "video", "audio"):
+                raise ValueError("turn")
+            source = {key: item[key] for key in ("local", "job", "index", "url") if key in item}
+            if set(source) == {"local"}:
+                if not isinstance(source["local"], str) or not re.fullmatch(r"[a-f0-9]{32}", source["local"]):
+                    raise ValueError("turn")
+            elif set(source) == {"job", "index"}:
+                if (not isinstance(source["job"], str) or not re.fullmatch(r"[a-f0-9]{32}", source["job"])
+                        or type(source["index"]) is not int or not 0 <= source["index"] < 100):
+                    raise ValueError("turn")
+            elif set(source) == {"url"}:
+                if not isinstance(source["url"], str) or len(source["url"]) > 2_000_000 or not source["url"].startswith("data:image/"):
+                    raise ValueError("turn")
+            else:
+                raise ValueError("turn")
+            result["media"].append({"name": name, "type": kind, **source})
     if row["role"] == "assistant" and "activity" in row:
         result["activity"] = _activity(row["activity"])
     if not story and row["role"] == "assistant" and row.get("existing_job"):
@@ -404,7 +430,7 @@ class Conversations:
             if op == "start_story":
                 from modules.standalone_roleplay import start
                 return start(body, key, lang)
-            if op in ("edit_story", "visual_story", "import_pack", "export_pack"):
+            if op in ("edit_story", "visual_story", "memory_maintenance", "import_pack", "export_pack"):
                 from modules.standalone_roleplay import edit_story
                 return edit_story(body, key, lang)
             if op == "import_story":

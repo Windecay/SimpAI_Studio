@@ -8,8 +8,12 @@ const storyDesk = (() => {
     const live = chat => chat === current && !chat.deleted && !streams.has(chat);
     const auth = chat => ({id:chat.id, ...(chat.ticket ? {ticket:chat.ticket} : {})});
     function avatarSource(card) {
+        const state = String(card?.current_state_image_data_url || "");
+        if (/^data:image\/webp;base64,/.test(state)) return state;
         const value = String(card?.avatar_data_url || "");
-        return /^data:image\/webp;base64,/.test(value) ? value : "";
+        if (/^data:image\/webp;base64,/.test(value)) return value;
+        const fallback = Array.isArray(card?.reference_data_urls) ? String(card.reference_data_urls[0] || "") : "";
+        return /^data:image\/webp;base64,/.test(fallback) ? fallback : "";
     }
     const speakerColors = ["#3b82f6", "#0f9f83", "#c46b1a", "#b84d72", "#4f8a3d", "#168aad"];
     function speakerColor(id) {
@@ -22,6 +26,10 @@ const storyDesk = (() => {
         if (!story) return null;
         if (item.role === "user") return {...story.persona, id:story.persona.id || "player"};
         return story.characters?.[item.speaker] || story.characters?.[story.active_character_id] || story.character;
+    }
+    function playerCard(story) {
+        const persona = story?.persona || {};
+        return {...persona, id:persona.id || "player", name:persona.name || t("Player")};
     }
     function decorateMessage(chat, item, row) {
         const card = messageCard(chat, item);
@@ -40,7 +48,7 @@ const storyDesk = (() => {
     setup.onclick = () => settings(current);
     branches.onclick = () => tree(current);
     book.onclick = () => settings(current, "world");
-    let editing, autoplay, pendingTask, owner, changing = false;
+    let editing, autoplay, pendingTask, owner, changing = false, generationContext = null;
     errors.no_speaker = t("Choose a character present in this scene.");
     errors.player_choice = t("The scene needs a decision from you.");
     const notice = (chat, message) => {
@@ -53,6 +61,92 @@ const storyDesk = (() => {
         else if (current === chat && journal.open) $("#rpExportStatus").textContent = message;
         else notice(chat, message);
     }
+    window.getRoleplayGenerationContext = chat => {
+        if (!generationContext || generationContext.chat_id !== chat?.id) return null;
+        return structuredClone(generationContext);
+    };
+    window.clearRoleplayGenerationContext = chat => {
+        if (!chat || !generationContext || generationContext.chat_id === chat.id) generationContext = null;
+    };
+    function stateImagePrompt(card, runtime, lang) {
+        const fields = (runtime?.state_fields || []).map(item => `${item.label}=${item.value}`).join("; ");
+        const current = [runtime?.state_text, runtime?.appearance, runtime?.current_action,
+            runtime?.emotion, ...(runtime?.condition || []), fields].filter(Boolean).join("\n");
+        const fixed = [card?.identity, card?.appearance, card?.background, card?.image_prompt].filter(Boolean).join("\n");
+        const language = lang === "cn" ? "Chinese" : "English";
+        return [
+            `Create one current-state character image. Prompt language: ${language}.`,
+            "Keep the character's identity, face, hairstyle, body proportions, age and recognizable traits consistent with the fixed character description.",
+            "Show the current clothing, condition, pose, expression and action clearly. One character only; no captions, interface text, logos or unrelated people.",
+            `Character: ${card?.name || "Character"}`,
+            `Fixed character description:\n${fixed || "Use the character card as the identity anchor."}`,
+            `Current story state:\n${current || "Use a natural neutral current state."}`,
+            card?.negative_prompt ? `Negative prompt:\n${card.negative_prompt}` : "",
+        ].filter(Boolean).join("\n\n").slice(0, 16000);
+    }
+    function startRoleplayGeneration(chat, kind, characterId, prompt) {
+        if (!live(chat) || chat.ticket || !prompt.trim()) return false;
+        generationContext = {
+            chat_id: chat.id,
+            kind,
+            character_id: characterId || "",
+            state_version: chat.roleplay?.state_version ?? 0,
+            turn_id: chat.roleplay?.active_turn_id || "",
+            updated_at: chat.roleplay?.updated_at || "",
+            composer_draft: input.value,
+        };
+        input.value = "";
+        closeEditors();
+        if (typeof window.openCreation !== "function" || !window.openCreation(prompt, false)) {
+            input.value = generationContext.composer_draft || "";
+            input.oninput?.();
+            generationContext = null;
+            notice(chat, t("Connect Studio or ComfyD before creating a state image."));
+            return false;
+        }
+        return true;
+    }
+    async function imageDataUrl(response) {
+        if (!response.ok || !String(response.headers.get("content-type") || "").startsWith("image/"))
+            throw new Error("asset_unavailable");
+        const source = URL.createObjectURL(await response.blob());
+        try {
+            const image = new Image();
+            image.src = source;
+            await image.decode();
+            const scale = Math.min(1, 1024 / Math.max(image.naturalWidth, image.naturalHeight));
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+            canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+            return canvas.toDataURL("image/webp", 0.82);
+        } finally { URL.revokeObjectURL(source); }
+    }
+    async function adoptStateImage(job, index, mode) {
+        const target = job?.roleplay_target;
+        const chat = current;
+        if (!target || target.kind !== "state_image" || !live(chat) || chat.id !== job.chat || !job.assets?.[index])
+            throw new Error("job_changed");
+        if (chat.roleplay.state_version !== target.state_version ||
+            (target.updated_at && chat.roleplay.updated_at !== target.updated_at))
+            throw new Error("roleplay_state_changed");
+        const source = structuredClone(chat.roleplay);
+        const card = source.characters?.[target.character_id];
+        if (!card) throw new Error("character_not_found");
+        const data = await imageDataUrl(await request(`/result/${encodeURIComponent(job.id)}/${index}`));
+        const history = [data, ...(card.state_image_data_urls || []).filter(item => item !== data)].slice(0, 5);
+        card.state_image_data_urls = history;
+        if (mode === "current") card.current_state_image_data_url = data;
+        source.characters[target.character_id] = card;
+        if (source.active_character_id === target.character_id) source.character = card;
+        const result = await archive.call({action:"edit_story", ...auth(chat), roleplay:source});
+        if (!live(chat)) throw new Error("chat_changed");
+        chat.roleplay = result.roleplay;
+        chat.notice = "";
+        await archive.save(chat);
+        roleplay.show(chat);
+    }
+    window.adoptRoleplayJob = adoptStateImage;
     function button(label, action, id = "") {
         const b = node("button", t(label));
         b.type = "button";
@@ -109,18 +203,22 @@ const storyDesk = (() => {
         $("#rpGroup").open = false;
         $("#rpExtraLibrary").replaceChildren();
     }
-    function presenceCard(chat, card, present) {
+    function presenceCard(chat, card, present, isPlayer = false) {
         const button = node("button", "", "rp-presence-card");
         button.type = "button";
         button.draggable = true;
         button.dataset.presenceId = card.id;
+        button.dataset.presenceRole = isPlayer ? "player" : "character";
+        button.classList.toggle("rp-presence-player", isPlayer);
         button.style.setProperty("--speaker-color", speakerColor(card.id));
-        button.title = t(present ? "Click to move this character out of the scene." :
-            "Click to bring this character into the scene.");
+        button.title = t(isPlayer
+            ? (present ? "Click to move the player out of the scene." : "Click to bring the player into the scene.")
+            : (present ? "Click to move this character out of the scene." : "Click to bring this character into the scene."));
         const source = avatarSource(card);
-        button.append(source ? Object.assign(new Image(), {src:source, alt:""}) : node("span", "♙", "rp-avatar-fallback"),
+        button.append(source ? Object.assign(new Image(), {src:source, alt:""}) : node("span", isPlayer ? "☻" : "♙", "rp-avatar-fallback"),
             node("span", card.name || t("Unnamed character")));
-        button.onclick = () => setPresence(chat, card.id, present ? "absent" : "present");
+        button.onclick = () => isPlayer ? setPlayerPresence(chat, present ? "absent" : "present")
+            : setPresence(chat, card.id, present ? "absent" : "present");
         button.ondragstart = event => {
             event.dataTransfer?.setData("text/plain", card.id);
             event.dataTransfer.effectAllowed = "move";
@@ -137,6 +235,8 @@ const storyDesk = (() => {
         present.replaceChildren(); absent.replaceChildren();
         root.querySelector('[data-presence-zone="present"] strong').textContent = t("Present");
         root.querySelector('[data-presence-zone="absent"] strong').textContent = t("Absent");
+        const player = playerCard(story), playerPresent = story.story_state.player_state?.status !== "absent";
+        (playerPresent ? present : absent).append(presenceCard(chat, player, playerPresent, true));
         for (const card of cards(story)) (presentIds.has(card.id) ? present : absent)
             .append(presenceCard(chat, card, presentIds.has(card.id)));
         root.hidden = false;
@@ -147,9 +247,25 @@ const storyDesk = (() => {
                 event.preventDefault();
                 zone.classList.remove("is-drag-over");
                 const id = event.dataTransfer?.getData("text/plain");
-                if (id) setPresence(chat, id, zone.dataset.presenceZone);
+                if (!id) return;
+                const playerId = playerCard(chat.roleplay).id;
+                if (id === playerId) setPlayerPresence(chat, zone.dataset.presenceZone);
+                else setPresence(chat, id, zone.dataset.presenceZone);
             };
         }
+    }
+    async function setPlayerPresence(chat, status) {
+        if (!live(chat) || !chat.roleplay) return;
+        const source = structuredClone(chat.roleplay);
+        source.story_state.player_state = {...source.story_state.player_state, status};
+        try {
+            const result = await archive.call({action:"edit_story", ...auth(chat), roleplay:source});
+            if (!live(chat)) return;
+            chat.roleplay = result.roleplay;
+            chat.notice = "";
+            await archive.save(chat);
+            roleplay.show(chat);
+        } catch (error) { fail(chat, error); }
     }
     async function setPresence(chat, id, status) {
         if (!live(chat) || !chat.roleplay || !id) return;
@@ -213,6 +329,25 @@ const storyDesk = (() => {
     function metadata(row) {
         const {speaker, known, visibility, intent, control, observations} = row;
         return {speaker, known, visibility, intent, control, observations};
+    }
+    function stateChanges(chat, row) {
+        if (!row?.before || !row?.after || !chat.states?.[row.before] || !chat.states?.[row.after]) return [];
+        const before = chat.states[row.before], after = chat.states[row.after], changes = [];
+        const speaker = row.speaker || after.active_character_id;
+        const beforeRuntime = before.story_state?.characters?.[speaker] || {};
+        const afterRuntime = after.story_state?.characters?.[speaker] || {};
+        for (const [key, label] of [["state_text", "State"], ["appearance", "Appearance"], ["current_action", "Action"], ["emotion", "Emotion"], ["location", "Location"]]) {
+            if (String(beforeRuntime[key] || "") !== String(afterRuntime[key] || ""))
+                changes.push(`${t(label)}: ${String(afterRuntime[key] || t("Empty")).slice(0, 500)}`);
+        }
+        if (JSON.stringify(beforeRuntime.state_fields || []) !== JSON.stringify(afterRuntime.state_fields || []))
+            changes.push(`${t("Attributes")}: ${(afterRuntime.state_fields || []).map(item => `${item.label}=${item.value}`).join("; ") || t("Empty")}`);
+        const beforeScene = before.story_state?.scene || {}, afterScene = after.story_state?.scene || {};
+        for (const [key, label] of [["location", "Scene location"], ["time", "Time"], ["weather", "Weather"], ["current_event", "Current event"]]) {
+            if (String(beforeScene[key] || "") !== String(afterScene[key] || ""))
+                changes.push(`${t(label)}: ${String(afterScene[key] || t("Empty")).slice(0, 500)}`);
+        }
+        return changes;
     }
     function remember(chat, state) {
         const ref = uid();
@@ -416,6 +551,13 @@ const storyDesk = (() => {
         });
     }
     function actions(chat, row, parent) {
+        const changes = stateChanges(chat, row);
+        if (changes.length) {
+            const detail = node("details", "", "story-state-changes");
+            detail.append(node("summary", `${t("State changes")} · ${changes.length}`), ...changes.map(item => node("div", item)));
+            detail.append(button("Correct current state", () => settings(chat, "cast")));
+            parent.append(detail);
+        }
         if (row.scene_prompt) {
             const proposal = button("Illustrate scene", () => picture(chat, row.scene_prompt).catch(err => fail(chat, err)),
                 "rpSceneProposal");
@@ -761,6 +903,19 @@ const storyDesk = (() => {
             const present = check(box, "In this scene", fresh || scene.present_character_ids.includes(card.id));
             const read = characterFields(box, card);
             const runtime = runtimeFields(box, state.characters[card.id] || {});
+            box.append(button("Generate state image", async event => {
+                const trigger = event.currentTarget;
+                trigger.disabled = true;
+                try {
+                    const editedCard = read(), editedRuntime = runtime();
+                    s.characters[card.id] = editedCard;
+                    state.characters[card.id] = editedRuntime;
+                    if (s.active_character_id === card.id) s.character = editedCard;
+                    const prompt = stateImagePrompt(editedCard, editedRuntime, stage.__lang);
+                    if (await saveSettings(chat, s)) startRoleplayGeneration(chat, "state_image", card.id, prompt);
+                } catch (error) { fail(chat, error); }
+                finally { if (trigger.isConnected) trigger.disabled = false; }
+            }));
             box.append(button("Remove from cast", () => box.remove()));
             const imports = fresh ? (card.world_book?.entries || []).map(entry => ({...entry, id:uid()})) : [];
             const label = box.querySelector("input:not([type=checkbox])");
@@ -812,17 +967,28 @@ const storyDesk = (() => {
     function resources(s, commits, roster) {
         const agenda = s.story_state.agenda ??= {items:[]};
         for (const [title, store, key, prop] of [["Memories",s.memory_store,"items","text"],
-            ["Chapters",s.chapters,"items","summary"],
-            ["Open threads",agenda,"items","title"]]) {
+            ["Chapters",s.chapters,"items","summary"], ["Open threads",agenda,"items","title"]]) {
             const box = fold(fields, `${t(title)} · ${store[key].length}`);
             if (prop === "text") box.id = "rpMemories";
             box.ontoggle = () => {
                 if (!box.open || box.childElementCount > 1) return;
                 const entries = node("div"), editors = [];
+                let mergeDraft = null;
                 const add = (item, fresh = false) => {
                     const row = fold(entries, (item.title || item[prop] || t("New entry")).slice(0, 65), fresh);
+                    const select = prop === "text" && node("input");
+                    if (select) { select.type = "checkbox"; select.ariaLabel = t("Select memory"); row.insertBefore(select, row.firstChild.nextSibling); }
                     const value = field(row, title, item[prop], 3, ({title:200, text:1600, summary:6000, content:240000})[prop]);
                     const enabled = prop === "text" && check(row, "Enabled", item.enabled !== false);
+                    const locked = prop === "text" && check(row, "Locked", item.locked === true);
+                    const pinned = prop === "text" && check(row, "Pinned", item.pinned === true);
+                    const status = prop === "text" && node("select");
+                    if (status) {
+                        status.ariaLabel = t("Memory status");
+                        status.append(new Option(t("Active"), "active"), new Option(t("Invalid"), "invalid"), new Option(t("Merged"), "superseded"));
+                        status.value = item.status || "active";
+                        row.append(status);
+                    }
                     const heading = prop === "summary" && field(row, "Chapter title", item.title);
                     const currentChapter = prop === "summary" && check(row, "Active chapter", item.id === store.active_id);
                     const done = prop === "title" && check(row, "Completed", item.status === "completed");
@@ -830,20 +996,87 @@ const storyDesk = (() => {
                         for (const other of editors) if (other.currentChapter !== currentChapter) other.currentChapter.checked = false;
                     };
                     const access = enabled && visibilityEditor(row, item, "known_by", roster);
-                    row.append(button("Remove", () => row.remove()));
-                    editors.push({row, currentChapter, read:() => {
+                    const refresh = () => {
+                        const label = String(heading?.value || "").trim() || String(value?.value || "").trim() || t("New entry");
+                        row.firstChild.textContent = prop === "text" && status.value !== "active" ? `${t("Disabled")} · ${label}` : label;
+                    };
+                    const remove = button(prop === "text" ? "Mark invalid" : "Remove", () => {
+                        if (prop === "text") { status.value = "invalid"; enabled.checked = false; refresh(); }
+                        else row.remove();
+                    });
+                    row.append(remove);
+                    value.oninput = refresh;
+                    if (enabled) enabled.onchange = refresh;
+                    if (status) status.onchange = refresh;
+                    if (select) select.onchange = () => {};
+                    editors.push({row, select, value, enabled, locked, pinned, status, currentChapter, access, read:() => {
                         const out = {...item, [prop]:value.value.trim()};
                         if (prop !== "summary" && !out[prop]) throw new Error("invalid_entry");
-                        if (enabled) Object.assign(out, access(), {enabled:enabled.checked});
+                        if (enabled) Object.assign(out, access(), {enabled:enabled.checked, locked:locked.checked,
+                            pinned:pinned.checked, status:status.value});
                         if (heading) out.title = heading.value;
                         if (done && done.checked !== (item.status === "completed")) out.status = done.checked ? "completed" : "pending";
                         if (currentChapter?.checked) store.active_id = item.id;
                         return out;
                     }});
                 };
+                if (prop === "text") {
+                    const review = s.story_state.resource_review || {};
+                    const issues = [...(review.pending || []), ...(review.failed || [])];
+                    if (issues.length) {
+                        const detail = node("details", "", "story-resource-warning");
+                        detail.append(node("summary", `${t("Resource review needs attention")} · ${issues.length}`));
+                        for (const issue of issues.slice(0, 20)) detail.append(node("p", [issue.kind, issue.reason || issue.failure_reason,
+                            issue.id, String(issue.source || "").slice(0, 420)].filter(Boolean).join(" · ")));
+                        box.append(detail);
+                    }
+                    const toolbar = node("div", "", "prompt-tools"), count = node("span", "0");
+                    const merge = button("Merge selected"), undo = button("Undo memory change");
+                    toolbar.append(node("span", t("Selected") + " "), count, merge, undo);
+                    box.append(toolbar);
+                    const mergePanel = node("div", "", "story-memory-merge");
+                    const mergeText = field(mergePanel, "Merged memory text", "", 4, 1600);
+                    const applyMerge = button("Apply merge");
+                    mergePanel.append(applyMerge); mergePanel.hidden = true; box.append(mergePanel);
+                    const selected = () => editors.filter(editor => editor.select?.checked && editor.row.isConnected);
+                    const updateToolbar = () => { count.textContent = String(selected().length); merge.disabled = selected().length < 2; undo.disabled = !store.maintenance_undo; };
+                    merge.onclick = () => { const rows = selected(); if (rows.length < 2) return; mergeText.value = rows.map(row => row.value.value.trim()).filter(Boolean).join("\n"); mergePanel.hidden = false; mergeText.focus(); };
+                    applyMerge.onclick = () => { if (selected().length < 2 || !mergeText.value.trim()) return; mergeDraft = {rows:selected(), text:mergeText.value.trim()}; mergePanel.hidden = true; warning.textContent = t("Merge prepared. Apply the story settings to save it."); };
+                    undo.onclick = () => {
+                        const receipt = store.maintenance_undo;
+                        if (!receipt) return;
+                        const currentRows = new Map(store.items.map(item => [item.id, item]));
+                        if ((receipt.after || []).some(item => JSON.stringify(currentRows.get(item.id)) !== JSON.stringify(item))) return;
+                        const before = new Map((receipt.before || []).map(item => [item.id, item]));
+                        store.items = store.items.map(item => before.get(item.id) || item);
+                        delete store.maintenance_undo;
+                        warning.textContent = t("Last memory change undone. Apply the story settings to save it.");
+                        box.replaceChildren();
+                        box.open = true;
+                        box.ontoggle();
+                    };
+                    box.addEventListener("change", updateToolbar);
+                }
                 store[key].forEach(item => add(item));
                 box.append(entries, button("New entry", () => add({id:uid(), branch_id:s.active_branch_id, source:"manual"}, true)));
-                commits.push(() => { store[key] = editors.filter(e => e.row.isConnected).map(e => e.read()); });
+                commits.push(() => {
+                    const current = editors.filter(e => e.row.isConnected).map(e => e.read());
+                    if (prop !== "text" || !mergeDraft) { store[key] = current; return; }
+                    const selectedIds = new Set(mergeDraft.rows.filter(e => e.row.isConnected).map(e => e.read().id));
+                    const selectedRows = current.filter(item => selectedIds.has(item.id));
+                    if (selectedRows.length < 2) throw new Error("memory_selection");
+                    const scope = item => JSON.stringify([item.visibility, item.known_by || [], item.chapter_id || "", item.branch_id || ""]);
+                    if (selectedRows.some(item => item.status !== "active" || item.enabled === false || scope(item) !== scope(selectedRows[0]))) throw new Error("memory_merge_scope");
+                    const target = {...selectedRows[0], text:mergeDraft.text, keywords:[...new Set(selectedRows.flatMap(item => item.keywords || []))].slice(0,24),
+                        locked:selectedRows.some(item => item.locked), pinned:selectedRows.some(item => item.pinned)};
+                    const before = selectedRows;
+                    const next = current.map(item => selectedRows.slice(1).some(other => other.id === item.id)
+                        ? {...item, status:"superseded", merged_into:target.id, enabled:false} : item.id === target.id ? target : item);
+                    store.maintenance_undo = {session_id:s.id, branch_id:s.active_branch_id, action:"merge", before,
+                        after:next.filter(item => selectedRows.some(row => row.id === item.id))};
+                    store[key] = next;
+                    mergeDraft = null;
+                });
             };
         }
     }

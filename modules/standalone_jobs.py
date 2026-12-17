@@ -41,6 +41,39 @@ class IncompleteOutput(ConnectionError):
         self.inference = dict(finish_reason=finish, output_chars=len(text), max_tokens=limit, attempt=attempt)
 
 
+def _roleplay_target(value, chat, task):
+    """Validate the private link from a generation card back to an RP story."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.get("chat_id") != chat:
+        raise ValueError("roleplay_target")
+    kind = value.get("kind")
+    if kind not in ("state_image", "scene") or task not in {
+        "text_to_image", "image_edit", "multi_image_edit"
+    }:
+        raise ValueError("roleplay_target")
+    character_id = value.get("character_id", "")
+    if not isinstance(character_id, str) or len(character_id) > 160 or "\x00" in character_id:
+        raise ValueError("roleplay_target")
+    state_version = value.get("state_version")
+    if type(state_version) is not int or not 0 <= state_version < 2**53:
+        raise ValueError("roleplay_target")
+    turn_id = value.get("turn_id", "")
+    if not isinstance(turn_id, str) or len(turn_id) > 200 or "\x00" in turn_id:
+        raise ValueError("roleplay_target")
+    updated_at = value.get("updated_at", "")
+    if not isinstance(updated_at, str) or len(updated_at) > 80 or "\x00" in updated_at:
+        raise ValueError("roleplay_target")
+    return {
+        "chat_id": chat,
+        "kind": kind,
+        "character_id": character_id,
+        "state_version": state_version,
+        "turn_id": turn_id,
+        "updated_at": updated_at,
+    }
+
+
 class Journal:
     """Only encrypted task data and opaque task IDs are kept across launches."""
     def __init__(self, directory):
@@ -623,7 +656,8 @@ class Jobs:
             fields = ("id", "chat", "state", "run_state", "resource_phase", "percent", "batch_total", "error", "answer", "task", "preset", "instruction",
                       "prompt", "snapshot", "frames", "created", "assets", "followup", "choice", "source_turn", "after_turn", "revision",
                       "iteration", "parent_id", "next_id", "goal", "feedback", "verdict", "observation", "suggestion",
-                      "assessment_error", "assess_index", "auto_review", "iterate", "parameter_changes", "output_folder")
+                      "assessment_error", "assess_index", "auto_review", "iterate", "parameter_changes", "output_folder",
+                      "roleplay_target")
             result = []
             for job in self.items.values():
                 if job.get("sample"):
@@ -1065,6 +1099,7 @@ class Jobs:
         if op == "plan":
             options = result_options(body)
             sources = media.validate(body.get("sources", []))
+            roleplay_target = _roleplay_target(body.get("roleplay_target"), body.get("chat", ""), body.get("task", ""))
             if (self.backend == "studio" and expected_studio is not None and not casting and not sample
                     and not repeat_of and body["task"] in media.TASKS):
                 named = studio.named_preset(body["task"], body["instruction"], suggested=body.get("preset", ""))
@@ -1113,6 +1148,8 @@ class Jobs:
                            iterate=bool(not sample and options["result_mode"] == "improve" and self.agent.vision
                                         and body["task"] not in planner.AUDIO_GENERATION_TASKS),
                            **{k: body[k] for k in ("chat", "task", "preset", "instruction")})
+                if roleplay_target is not None:
+                    job["roleplay_target"] = roleplay_target
                 if options.get("output_folder") and not sample:
                     job["output_folder"] = options["output_folder"]
                 if workflow:

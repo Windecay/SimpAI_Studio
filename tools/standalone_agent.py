@@ -445,7 +445,7 @@ class Handler(BaseHTTPRequestHandler):
                             or type(body.get("autoplay_turn", 0)) is not int
                             or not 0 <= body.get("autoplay_turn", 0) <= 100):
                         raise ValueError("story_action")
-                    if (not chat or body.get("sources") or body.get("documents") or body.get("local_file_workspace")
+                    if (not chat or body.get("documents") or body.get("local_file_workspace")
                             or body["messages"][-1]["role"] != "user" or any(
                                 row["role"] not in ("user", "assistant") or set(row) != {"role", "content"}
                                 or not isinstance(row["content"], str) for row in body["messages"])):

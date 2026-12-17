@@ -316,6 +316,14 @@ def create_default_registry():
         vlm_web_runtime.search_github,
         read_only=True, side_effect="external_network", timeout_ms=25_000,
     )
+    registry.register(
+        "web.search",
+        "Search anonymous public web pages without API keys. Cite returned URLs; use web.read to inspect a result.",
+        {"type": "object", "required": ["query"], "properties": {"query": {"type": "string"}},
+         "additionalProperties": False},
+        vlm_web_runtime.search_web,
+        read_only=True, side_effect="external_network", timeout_ms=25_000,
+    )
 
     register_tool_schema(registry)
     registry.register(

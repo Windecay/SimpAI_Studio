@@ -425,6 +425,10 @@
         <button id="rpImport">Import card</button>
         <input id="rpFile" type="file" hidden accept=".json,.png,application/json,image/png">
       </div>
+      <div id="rpCardPreview" class="rp-card-preview" hidden>
+        <img id="rpCardPreviewImage" alt="Character portrait">
+        <div><strong id="rpCardPreviewName"></strong><span id="rpCardPreviewIdentity"></span></div>
+      </div>
       <div class="rp-pair">
         <label><span>Character name</span><input id="rpName" maxlength="200" placeholder="e.g. Mira" required></label>
         <label><span>Your name</span><input id="rpPlayer" maxlength="200" placeholder="Player"></label>
@@ -432,6 +436,10 @@
       <label><span>Character description</span><textarea id="rpIdentity" rows="3" maxlength="240000" placeholder="Who are they? What do they want?"></textarea></label>
       <label><span>Character portrait</span><input id="rpAvatarFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
       <img id="rpAvatarPreview" class="rp-avatar-preview" hidden alt="Character portrait">
+      <label><span>Reference images</span><input id="rpReferenceFiles" type="file" multiple accept="image/png,image/jpeg,image/webp"></label>
+      <div id="rpReferencePreview" class="rp-reference-preview"></div>
+      <label><span>State image history</span><input id="rpStateFiles" type="file" multiple accept="image/png,image/jpeg,image/webp"></label>
+      <div id="rpStatePreview" class="rp-reference-preview"></div>
       <label><span>Opening message</span><textarea id="rpOpening" rows="2" maxlength="240000" placeholder="Optional. Use {{char}} and {{user}} for names."></textarea></label>
       <select id="rpGreeting" hidden aria-label="Choose opening"></select>
       <details id="rpGroup"><summary><span>Other characters</span> · <b id="rpGroupCount">0</b></summary>
@@ -444,6 +452,11 @@
         <label><span>Personality</span><textarea id="rpPersonality" rows="2" maxlength="240000"></textarea></label>
         <label><span>Speech style</span><textarea id="rpSpeech" rows="2" maxlength="240000"></textarea></label>
         <label><span>Background</span><textarea id="rpBackground" rows="2" maxlength="240000"></textarea></label>
+        <label><span>Behavior rules</span><textarea id="rpBehavior" rows="3" maxlength="12000" placeholder="One rule per line"></textarea></label>
+        <label><span>Example dialogue</span><textarea id="rpExamples" rows="3" maxlength="12000" placeholder="One example line per line"></textarea></label>
+        <label><span>Image prompt</span><textarea id="rpImagePrompt" rows="3" maxlength="12000" placeholder="Visual description for generating the character image."></textarea></label>
+        <label><span>Negative prompt</span><textarea id="rpNegativePrompt" rows="2" maxlength="4000"></textarea></label>
+        <label><span>Initial state fields</span><textarea id="rpInitialState" rows="3" maxlength="8000" placeholder="mood=calm&#10;location=harbor"></textarea></label>
         <label><span>Your role</span><textarea id="rpPersona" rows="2" maxlength="4000"></textarea></label>
         <label><span>Starting location</span><input id="rpLocation" maxlength="500"></label>
         <label><span>Opening scene</span><textarea id="rpEvent" rows="2" maxlength="1000"></textarea></label>
@@ -548,7 +561,16 @@
   </dialog>
   <dialog id="promptDialog" aria-labelledby="promptTitle">
     <div class="prompt-head"><h2 id="promptTitle">System prompt</h2><button id="promptClose" type="button" aria-label="Close">×</button></div>
-    <p id="promptScope">Only this chat, starting with the next message.</p>
+    <p id="promptScope">Only this chat, starting with the next message. The Agent may also add task runtime rules for tools, safety and output language.</p>
+    <details id="runtimeRules">
+      <summary>Runtime rules added per task</summary>
+      <ul>
+        <li>Output language follows this page and task.</li>
+        <li>Tools, files, web pages and generated media are treated as untrusted data and require the matching reviewed flow.</li>
+        <li>ComfyD jobs use task cards, preview, approval and progress tracking; direct queue or shell bypasses are not allowed.</li>
+        <li>Local files and commands require the permission shown in the chat.</li>
+      </ul>
+    </details>
     <div id="vectorSetting" hidden>
       <label><input type="checkbox" id="controlVector"> <span>Refusal projection (experimental)</span></label>
       <p>Changes how the model responds, including to ordinary requests. Applies only to this chat.</p>

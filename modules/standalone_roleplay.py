@@ -20,8 +20,13 @@ CONVERSATION_SCHEMA = "simpai.describeVlmChat.conversation"
 
 def _avatar_data_url(value):
     """Keep only small browser-generated WebP portraits in local RP cards."""
-    prefix = "data:image/webp;base64,"
-    if not isinstance(value, str) or len(value) > 420_000 or not value.startswith(prefix):
+    if not isinstance(value, str) or len(value) > 420_000:
+        return ""
+    # New standalone cards carry the browser's ordinary data URL. Older
+    # drafts used the internal placeholder prefix, so keep those portable too.
+    prefixes = ("[image omitted]", "data:" + "image/webp;base64,")
+    prefix = next((item for item in prefixes if value.startswith(item)), "")
+    if not prefix:
         return ""
     try:
         raw = base64.b64decode(value[len(prefix):], validate=True)
@@ -30,6 +35,53 @@ def _avatar_data_url(value):
     if not raw or len(raw) > 300_000:
         return ""
     return value
+
+
+def _image_data_urls(value, limit=3):
+    """Keep small local reference images portable in standalone character cards."""
+    if not isinstance(value, list):
+        return []
+    result = []
+    total = 0
+    for item in value:
+        image = _avatar_data_url(item)
+        if not image:
+            continue
+        raw_size = len(image)
+        if total + raw_size > 900_000:
+            break
+        result.append(image)
+        total += raw_size
+        if len(result) >= limit:
+            break
+    return result
+
+
+def _restore_local_images(session, cards):
+    """Reattach standalone-only inline images after shared RP normalization.
+
+    The shared VLM roleplay schema intentionally keeps arbitrary browser data
+    URLs out of its normal character-card contract. Standalone cards are local
+    and portable, so restore their validated WebP fields after normalization.
+    """
+    normalized = session.get("characters", {}) if isinstance(session, dict) else {}
+    if not isinstance(normalized, dict):
+        return session
+    for key, source in (cards or {}).items():
+        target = normalized.get(key)
+        if not isinstance(target, dict):
+            continue
+        avatar = _avatar_data_url(source.get("avatar_data_url")) if isinstance(source, dict) else ""
+        if avatar:
+            target["avatar_data_url"] = avatar
+        current_state = _avatar_data_url(source.get("current_state_image_data_url")) if isinstance(source, dict) else ""
+        target["current_state_image_data_url"] = current_state
+        target["reference_data_urls"] = _image_data_urls(source.get("reference_data_urls")) if isinstance(source, dict) else []
+        target["state_image_data_urls"] = _image_data_urls(source.get("state_image_data_urls"), limit=5) if isinstance(source, dict) else []
+    active = session.get("active_character_id")
+    if active in normalized:
+        session["character"] = normalized[active]
+    return session
 
 
 def character(value):
@@ -43,8 +95,15 @@ def character(value):
     avatar = _avatar_data_url(value.get("avatar_data_url"))
     if avatar:
         card["avatar_data_url"] = avatar
-    # References and the raw import envelope are not portable between identities.
-    card.update(avatar_asset_id="", reference_asset_ids=[], state_image_history=[])
+    references = _image_data_urls(value.get("reference_data_urls"))
+    card["reference_data_urls"] = references
+    card["current_state_image_data_url"] = _avatar_data_url(value.get("current_state_image_data_url"))
+    card["state_image_data_urls"] = _image_data_urls(value.get("state_image_data_urls"), limit=5)
+    # Asset IDs belong to the Studio identity. Local inline images remain portable;
+    # foreign IDs are retained only as metadata and never dereferenced by Agent.
+    card["avatar_asset_id"] = ""
+    card["reference_asset_ids"] = []
+    card["state_image_history"] = []
     card["import_metadata"]["raw"] = {}
     card["example_dialogues"] = [row for row in card["example_dialogues"] if isinstance(row, str)]
     if card["id"] in ("player", "scene", "constructor", "prototype", "__proto__"):
@@ -73,7 +132,15 @@ def preview(body):
     result = rp.import_tavern_character_card(raw)
     if not result.get("ok"):
         raise ValueError("card")
-    return {"character": character(result["character"]), "warnings": result.get("warnings", [])}
+    # Preserve standalone-only inline images when importing a card exported by
+    # this page. Tavern import intentionally ignores these transport fields.
+    envelope = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else raw
+    imported = dict(result["character"])
+    if isinstance(envelope, dict):
+        for key in ("avatar_data_url", "reference_data_urls", "current_state_image_data_url", "state_image_data_urls"):
+            if key in envelope:
+                imported[key] = envelope[key]
+    return {"character": character(imported), "warnings": result.get("warnings", [])}
 
 
 def _compact(session):
@@ -114,6 +181,7 @@ def start(body, chat, lang):
         "story_state": {"scene": {"location": body.get("location"), "current_event": body.get("event"),
                                   "present_character_ids":list(cards)}},
     })
+    _restore_local_images(session, cards)
     return opening_story(session, card["first_message"])
 
 
@@ -150,6 +218,7 @@ def snapshot(value, chat):
         raise ValueError("speaker")
     data.update(id=chat, conversation_id=chat, character=cards[active], characters=cards)
     result = rp.normalize_roleplay_session(data)
+    _restore_local_images(result, cards)
     if set(result["characters"]) != set(cards):
         raise ValueError("characters")
     result["persona"]["reference_asset_ids"] = []
@@ -173,6 +242,8 @@ def edit_story(body, chat, lang):
         return dict(opening_story(session, pack["opening"]), name=pack["name"][:80],
                     system_prompt=pack["narration_prompt"], suggestions=pack["suggested_actions"])
     session = snapshot(body["roleplay"], chat)
+    if op == "memory_maintenance":
+        return {"roleplay": _memory_maintenance(session, body)}
     if op == "export_pack":
         return packs.normalize_pack({"session":session, "name":body["name"], "opening":body.get("opening"),
                                      "narration_prompt":body.get("system_prompt", ""),
@@ -182,8 +253,17 @@ def edit_story(body, chat, lang):
         result = rp.build_visual_generation_action(session, candidate, manual=True, lang=lang)
         return {"prompt":result["prompt"], "aspect_ratio":result["aspect_ratio"]}
     state = session["story_state"]
-    for key, field in (("world_book","entries"), ("memory_store","items"), ("chapters","items")):
-        if len(body["roleplay"][key][field]) > len(session[key][field]):
+    # Manual note editing is allowed to add bounded entries. The previous
+    # length-only guard made the visible "New memory" / "New chapter" controls
+    # unusable, while the normalized stores already enforce their item limits.
+    resource_limits = {
+        ("world_book", "entries"): rp.MAX_WORLD_BOOK_ENTRIES,
+        ("memory_store", "items"): rp.MAX_MEMORY_OPERATIONS,
+        ("chapters", "items"): rp.MAX_CHAPTERS,
+    }
+    for (key, field), limit in resource_limits.items():
+        value = body["roleplay"].get(key, {}).get(field, [])
+        if len(value) > limit:
             raise ValueError("resources")
     present = state["scene"]["present_character_ids"]
     if not present or any(key not in session["characters"] for key in present):
@@ -191,10 +271,115 @@ def edit_story(body, chat, lang):
     if session["active_character_id"] not in present:
         session["active_character_id"] = present[0]
         session["character"] = session["characters"][present[0]]
+    # Keep a separate wall-clock revision marker for manual corrections. The
+    # story state_version remains turn-based for compatibility with saved RP
+    # histories, while pending media tasks can still detect these edits.
+    now = time.time()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now * 1_000_000) % 1_000_000:06d}Z"
+    session["story_state"]["updated_at"] = stamp
+    session["updated_at"] = session["story_state"]["updated_at"]
     return {"roleplay":session}
 
 
-def _actor(session, history, prompt, custom, lang, ctx, limit, intent):
+def _memory_canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _memory_maintenance(session, body):
+    expected_state_version = body.get("expected_state_version")
+    if expected_state_version is not None and expected_state_version != session["state_version"]:
+        raise ValueError("memory_changed")
+    action = body.get("memory_action")
+    store = session["memory_store"]
+    rows = list(store.get("items", []))
+    by_id = {item["id"]: item for item in rows}
+    ids = list(dict.fromkeys(body.get("memory_ids") or []))
+    if action == "undo":
+        receipt = store.get("maintenance_undo")
+        if not isinstance(receipt, dict) or receipt.get("session_id") != session["id"] \
+                or receipt.get("branch_id") != session["active_branch_id"]:
+            raise ValueError("memory_undo_unavailable")
+        after = {item.get("id"): item for item in receipt.get("after", []) if isinstance(item, dict)}
+        if any(item is None or _memory_canonical(item) != _memory_canonical(after.get(item.get("id")))
+               for item in rows if item.get("id") in after):
+            raise ValueError("memory_changed")
+        before = {item.get("id"): item for item in receipt.get("before", []) if isinstance(item, dict)}
+        session["memory_store"]["items"] = [before.get(item["id"], item) for item in rows]
+        session["memory_store"].pop("maintenance_undo", None)
+    else:
+        if not 1 <= len(ids) <= 20 or any(item_id not in by_id for item_id in ids):
+            raise ValueError("memory_selection")
+        expected = body.get("expected")
+        expected_map = {item.get("id"): item for item in expected} if isinstance(expected, list) else {}
+        if expected_map and any(_memory_canonical(by_id[item_id]) != _memory_canonical(expected_map.get(item_id)) for item_id in ids):
+            raise ValueError("memory_changed")
+        selected = [by_id[item_id] for item_id in ids]
+        patch = body.get("patch") if isinstance(body.get("patch"), dict) else {}
+        allowed = {"text", "aliases", "keywords", "visibility", "known_by", "enabled", "locked", "pinned", "subject_ids"}
+        if "visibility" in patch and patch["visibility"] not in ("public", "restricted", "private"):
+            raise ValueError("memory_visibility")
+        if "known_by" in patch and (not isinstance(patch["known_by"], list) or len(patch["known_by"]) > 20
+                                     or any(not isinstance(item, str) or len(item) > 160 for item in patch["known_by"])):
+            raise ValueError("memory_visibility")
+        if action == "edit" and len(selected) != 1:
+            raise ValueError("memory_selection")
+        if action in ("edit", "merge"):
+            text = str(patch.get("text") or "").strip()
+            if not text or len(text) > 1600:
+                raise ValueError("memory_text")
+        if action == "merge":
+            scope = (selected[0].get("visibility"), tuple(sorted(selected[0].get("known_by", []))),
+                     selected[0].get("chapter_id", ""), selected[0].get("branch_id", ""))
+            if any(item.get("enabled", True) is False or item.get("status", "active") != "active"
+                   or item.get("merged_into") or
+                   (item.get("visibility"), tuple(sorted(item.get("known_by", []))),
+                    item.get("chapter_id", ""), item.get("branch_id", "")) != scope for item in selected):
+                raise ValueError("memory_merge_scope")
+        before = json.loads(json.dumps(selected, ensure_ascii=False))
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        updates = {}
+        if action == "merge":
+            target = dict(selected[0])
+            target["text"] = text
+            target["keywords"] = list(dict.fromkeys(sum((item.get("keywords", []) for item in selected), [])))[:24]
+            target["aliases"] = list(dict.fromkeys(sum((item.get("aliases", []) for item in selected), [])))[:24]
+            target["locked"] = any(item.get("locked") for item in selected)
+            target["pinned"] = any(item.get("pinned") for item in selected)
+            target["updated_at"] = now
+            updates[target["id"]] = target
+            for item in selected[1:]:
+                merged = dict(item, status="superseded", merged_into=target["id"], updated_at=now)
+                updates[item["id"]] = merged
+        elif action == "edit":
+            target = dict(selected[0])
+            for key in allowed:
+                if key in patch:
+                    target[key] = patch[key]
+            target["updated_at"] = now
+            updates[target["id"]] = target
+        elif action in ("invalidate", "restore"):
+            for item in selected:
+                updates[item["id"]] = dict(item, status="invalid" if action == "invalidate" else "active",
+                                           merged_into="" if action == "restore" else item.get("merged_into", ""),
+                                           invalid_reason=str(patch.get("invalid_reason") or "")[:400] if action == "invalidate" else "",
+                                           updated_at=now)
+        else:
+            raise ValueError("memory_action")
+        normalized_updates = {item_id: rp.normalize_memory_item(item, index) for index, (item_id, item) in enumerate(updates.items())}
+        session["memory_store"]["items"] = [normalized_updates.get(item["id"], item) for item in rows]
+        session["memory_store"]["maintenance_undo"] = {
+            "session_id": session["id"], "branch_id": session["active_branch_id"], "action": action,
+            "before": before, "after": [normalized_updates[item_id] for item_id in updates]
+        }
+    session["memory_store"]["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    session["story_state"]["memories"] = json.loads(json.dumps(session["memory_store"]["items"], ensure_ascii=False))[-rp.MAX_LEGACY_MEMORY_ITEMS:]
+    session["story_state"]["state_version"] = session["state_version"] + 1
+    session["state_version"] = session["story_state"]["state_version"]
+    session["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return session
+
+
+def _actor(session, history, prompt, custom, lang, ctx, limit, intent, media_parts=None):
     speaker = session["active_character_id"]
     context = rp.build_roleplay_context(session, history, prompt, speaker, n_ctx=ctx, max_output_tokens=limit,
                                         reserved_input_chars=len(custom))
@@ -207,9 +392,10 @@ def _actor(session, history, prompt, custom, lang, ctx, limit, intent):
         raise HarnessStopped("roleplay_context_budget")
     if tavern.get("messages"):
         return [{"role": row["role"], "content": row["content"]} for row in tavern["messages"]]
-    return [
-        {"role": "system", "content": system}, *selected, {"role": "user", "content": params["prompt"]},
-    ]
+    user_content = params["prompt"]
+    if media_parts:
+        user_content = [{"type": "text", "text": params["prompt"]}, *media_parts]
+    return [{"role": "system", "content": system}, *selected, {"role": "user", "content": user_content}]
 
 
 def _check(task, deadline):
@@ -501,7 +687,8 @@ def turn(agent, body, task, custom):
         if len(session["characters"]) > 1:
             yield {"stage":"actor", "speaker":speaker, "speakerName":session["character"]["name"]}
         _phase(task, "actor")
-        messages = _actor(session, history, question, custom, lang, agent.ctx, limit, perspective)
+        messages = _actor(session, history, question, custom, lang, agent.ctx, limit, perspective,
+                          media_parts=body.get("roleplay_media_parts") if not index else None)
         reply = yield from _generate(agent, task, deadline, messages, limit, actor=True, phase="actor",
                                      autoplay=bool(body.get("autoplay_turn")))
         yield {"stage": "director"}
