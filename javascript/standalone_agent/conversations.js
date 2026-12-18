@@ -366,8 +366,8 @@ const archive = (() => {
     async function modify(remove, detach = false) {
         const chat = target, updated = name.value.trim();
         if (committing || !available(chat)) return;
-        if (remove && chat.turns.some(row => row.job)) {
-            issue.textContent = t("Remove this chat’s creation task records before deleting the chat.");
+        if (remove && window.hasLiveCreationTasks?.(chat)) {
+            issue.textContent = errors.chat_has_active_jobs || t("Stop the active creation task before deleting this chat.");
             return;
         }
         if (remove && !confirm(`${t("Delete this chat and its messages?")}\n${title}`)) return;
@@ -409,7 +409,9 @@ const archive = (() => {
             } else navigation();
         } catch (error) {
             if (chat.ticket && studioStories.denied(error)) return studioStories.lock(chat.ticket);
-            issue.textContent = t(remove ? "Could not delete this chat. Check for changes in another window."
+            issue.textContent = remove && error.message === "chat_has_active_jobs"
+                ? (errors.chat_has_active_jobs || t("Stop the active creation task before deleting this chat."))
+                : t(remove ? "Could not delete this chat. Check for changes in another window."
                 : "Could not rename this chat. Check for changes in another window.");
         } finally {
             committing = false;

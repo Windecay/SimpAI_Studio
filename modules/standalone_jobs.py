@@ -209,6 +209,7 @@ class Jobs:
         self.stopped = threading.Event()
         self.studio = None
         self.binding = None
+        self.missions = None
         self.connection_state = "offline"
         self.items = {}
         # Transient sampling frames never enter the encrypted journal, chat history or final assets.
@@ -365,6 +366,12 @@ class Jobs:
             job.pop("approval_candidates", None)
             job.pop("inference", None)
             job.update(updated)
+            if self.missions:
+                try:
+                    self.missions.sync_job(job)
+                except Exception:
+                    # Mission bookkeeping must never break generation state updates.
+                    pass
             self._watch_job(job, resources_log.job_phase(self, job))
             if state == "submitting":
                 self.approvals.debit(job)
@@ -403,6 +410,26 @@ class Jobs:
 
     def clear_approvals(self, chat):
         with self.lock:
+            self.approvals.clear(chat)
+
+    def can_delete_chat(self, chat):
+        live = {"planning", "repairing", "confirmed", "submitting", "waiting", "review", "assessing"}
+        with self.lock:
+            return all(job.get("state") not in live
+                       for job in self.items.values() if job.get("chat") == chat)
+
+    def delete_chat(self, chat):
+        """Remove this chat's local task records after the conversation is deleted."""
+        if not self.can_delete_chat(chat):
+            raise ConnectionError("chat_has_active_jobs")
+        with self.lock:
+            jobs = [job for job in self.items.values() if job.get("chat") == chat]
+            for job in jobs:
+                self.store.delete(job)
+                self._watch_job(job, None)
+                self.discard_snapshot(job)
+                self.due.pop(job["id"], None)
+                self.items.pop(job["id"], None)
             self.approvals.clear(chat)
 
     def cancel_generation(self, studio, binding, body):
@@ -579,7 +606,8 @@ class Jobs:
                     "history", "system_prompt", "control_vector", "vector_digest", "followup", "auto_review",
                     "iterate", "goal", "output_folder", "sources", "source_types", "inputs", "selected_profile",
                     "selected_lora", "image_count", "batch_total", "prompt_skills", "messages", "cloud",
-                    "cloud_binding", "cloud_route", "cast", "versions", "cast_reference_video") if k in job}
+                    "cloud_binding", "cloud_route", "cast", "versions", "cast_reference_video",
+                    "mission_id", "mission_step_id") if k in job}
                 job.update(id=uuid.uuid4().hex, created=time.time(), state="planning")
                 if copy_stopped:
                     job["source_turn"] = body["source_turn"]
@@ -658,7 +686,7 @@ class Jobs:
                       "prompt", "snapshot", "frames", "created", "assets", "followup", "choice", "source_turn", "after_turn", "revision",
                       "iteration", "parent_id", "next_id", "goal", "feedback", "verdict", "observation", "suggestion",
                       "assessment_error", "assess_index", "auto_review", "iterate", "parameter_changes", "output_folder",
-                      "resource_release_error",
+                      "resource_release_error", "mission_id", "mission_step_id",
                       "agent_outputs",
                       "roleplay_target")
             result = []
@@ -767,6 +795,33 @@ class Jobs:
             return "unavailable"
         return "connected"
 
+    def mission_assignment(self, chat, *, binding=""):
+        """Choose the next runnable step from the chat's persistent mission ledger."""
+        store = self.missions
+        if not store or not isinstance(chat, str) or not chat:
+            return None
+        try:
+            missions = store.list(chat)
+        except (ConnectionError, OSError, ValueError, TypeError):
+            return None
+        for mission in missions:
+            if mission.get("state") in ("paused", "completed", "blocked", "failed"):
+                continue
+            steps = mission.get("steps") or []
+            by_id = {step.get("id"): step for step in steps}
+            candidates = [step for step in steps if step.get("status") in ("in_progress", "review")]
+            candidates += [step for step in steps if step.get("status") == "pending"]
+            for step in candidates:
+                dependencies = step.get("depends_on") or []
+                if all(by_id.get(dep, {}).get("status") in ("completed", "skipped")
+                       for dep in dependencies):
+                    try:
+                        store.validate_assignment(chat, mission["id"], step["id"], binding=binding)
+                    except (ConnectionError, ValueError, TypeError):
+                        continue
+                    return {"id": mission["id"], "step_id": step["id"]}
+        return None
+
     def workflow_tool(self, registry, body, instruction, *, media_request=False, mixed=False):
         """Expose a draft only when the user's message identifies a single workflow destination."""
         explicit = re.search(r"工作流|Comfy(?:UI|D)?|\bworkflow\b", instruction, re.I)
@@ -807,11 +862,15 @@ class Jobs:
                         output = "video"
                     elif re.search(r"图片|生图|海报|插画|\b(?:image|photo|poster)\b", brief, re.I):
                         output = "image"
+                mission = target.mission_assignment(body["chat"], binding=binding)
                 return target.action(dict(action="plan", chat=body["chat"], source_turn=body["request_id"],
                                           control_vector=body.get("control_vector", ""),
                                           system_prompt=system_prompt(body, self.agent.instruction),
                                           task="workflow", author=True, instruction=brief, preset="Agent.json",
-                                          sources=sources, requested_output=output, **result_options(body)),
+                                          sources=sources, requested_output=output,
+                                          **({"mission_id": mission["id"], "mission_step_id": mission["step_id"]}
+                                             if mission else {}),
+                                          **result_options(body)),
                                      expected_studio=studio, expected_binding=binding, continue_work=mixed)
             except ConnectionError as exc:
                 return {"ok": False, "code": exc.code}
@@ -828,6 +887,79 @@ class Jobs:
                    if intent == "diagnose" and body["messages"] and isinstance(body["messages"][-1]["content"], str)
                    else creation._records(self, chat))[:8]
         mixed = intent == "mixed"
+        if self.missions:
+            def mission_assignment_for_chat():
+                return self.mission_assignment(chat, binding=self.binding or "")
+
+            def mission_current(args, context):
+                rows = self.missions.list(chat)
+                assignment = mission_assignment_for_chat()
+                result = []
+                for mission in rows:
+                    if mission.get("state") in ("completed", "failed"):
+                        continue
+                    result.append({
+                        "id": mission["id"], "title": mission["title"], "objective": mission["objective"],
+                        "state": mission["state"], "revision": mission["revision"], "steps": mission["steps"],
+                        **({"next_step": assignment["step_id"]} if assignment and assignment["id"] == mission["id"] else {}),
+                    })
+                return {"missions": result}
+
+            registry.register(
+                "mission.current",
+                "Read the persistent long-running task cards fixed above this chat. "
+                "Use this before planning media for a multi-step request; follow the next runnable step.",
+                {"type": "object", "properties": {}, "additionalProperties": False},
+                mission_current, read_only=True, side_effect="read_session", timeout_ms=5000,
+            )
+
+            if intent != "diagnose":
+                def mission_create(args, context):
+                    payload = dict(args, action="create", chat=chat)
+                    return self.missions.create(payload, binding=self.binding or "")
+
+                registry.register(
+                    "mission.create",
+                    "Create a persistent task card above this chat for a genuinely multi-step objective. "
+                    "Use explicit ordered steps with stable ids; do not create a card for a one-shot request.",
+                    {"type": "object", "required": ["title", "objective", "steps"],
+                     "properties": {
+                         "title": {"type": "string", "maxLength": 240},
+                         "objective": {"type": "string", "maxLength": 4000},
+                         "steps": {"type": "array", "minItems": 1, "maxItems": 64, "items": {
+                             "type": "object", "required": ["id", "title"],
+                             "properties": {
+                                 "id": {"type": "string", "maxLength": 80},
+                                 "title": {"type": "string", "maxLength": 240},
+                                 "kind": {"type": "string", "maxLength": 40},
+                                 "depends_on": {"type": "array", "items": {"type": "string", "maxLength": 80},
+                                                "maxItems": 64},
+                             }, "additionalProperties": False,
+                         }},
+                     }, "additionalProperties": False},
+                    mission_create, read_only=False, side_effect="task_ledger", timeout_ms=5000,
+                )
+
+                def mission_update(args, context):
+                    payload = dict(args, action="update")
+                    return self.missions.update(payload, binding=self.binding or "")
+
+                registry.register(
+                    "mission.update",
+                    "Update one persistent task card step after a verified result or review. "
+                    "Use the exact mission id, revision and step id returned by mission.current.",
+                    {"type": "object", "required": ["id", "revision", "step_id"],
+                     "properties": {
+                         "id": {"type": "string", "maxLength": 160},
+                         "revision": {"type": "integer", "minimum": 1},
+                         "step_id": {"type": "string", "maxLength": 80},
+                         "status": {"type": "string", "enum": ["pending", "in_progress", "review", "completed", "blocked", "skipped"]},
+                         "review": {"type": "string", "maxLength": 4000},
+                         "note": {"type": "string", "maxLength": 4000},
+                         "event": {"type": "string", "maxLength": 120},
+                     }, "additionalProperties": False},
+                    mission_update, read_only=False, side_effect="task_ledger", timeout_ms=5000,
+                )
         if intent in ("media", "diagnose", "mixed"):
             def services(args, context):
                 # "pairing" is an authorization state, not a transport state. The
@@ -997,11 +1129,14 @@ class Jobs:
             try:
                 brief, sources = work_media.media_step(self, body, instruction, args)
                 task = media.task_for(brief, args.get("task", ""), media.kinds(self, body["chat"], sources))
+                mission = self.mission_assignment(body["chat"], binding=binding)
                 return self.action(dict(action="plan", chat=body["chat"], source_turn=body["request_id"],
                                         control_vector=body.get("control_vector", ""),
                                         system_prompt=system_prompt(body, self.agent.instruction),
                                         task=task, sources=sources, preset=args.get("preset_id", ""),
                                         instruction=brief, history=previous[-24:], **result_options(body),
+                                        **({"mission_id": mission["id"], "mission_step_id": mission["step_id"]}
+                                           if mission else {}),
                                         profile_hint=args.get("parameter_profile", "") if profile_context else "",
                                         choose_profile=profile_context and args.get("choose_profile", False),
                                         choose_lora=args.get("choose_lora", False)),
@@ -1137,6 +1272,16 @@ class Jobs:
                     optional = key == "preset"
                     if not isinstance(body[key], str) or len(body[key]) > size or (not optional and not body[key].strip()):
                         raise ValueError(key)
+                mission_id = body.get("mission_id", "")
+                mission_step_id = body.get("mission_step_id", "")
+                if not isinstance(mission_id, str) or len(mission_id) > 160 or "\x00" in mission_id:
+                    raise ValueError("mission_id")
+                if not isinstance(mission_step_id, str) or len(mission_step_id) > 80 or "\x00" in mission_step_id:
+                    raise ValueError("mission_step_id")
+                if bool(mission_id) != bool(mission_step_id):
+                    raise ValueError("mission")
+                if mission_id and self.missions:
+                    self.missions.validate_assignment(body["chat"], mission_id, mission_step_id, binding=binding)
                 history = body.get("history", [])
                 if (not isinstance(history, list) or len(history) > 24 or any(not isinstance(m, dict)
                         or set(m) != {"role", "content"} or m["role"] not in ("user", "assistant")
@@ -1153,6 +1298,8 @@ class Jobs:
                            iterate=bool(not sample and options["result_mode"] == "improve" and self.agent.vision
                                         and body["task"] not in planner.AUDIO_GENERATION_TASKS),
                            **{k: body[k] for k in ("chat", "task", "preset", "instruction")})
+                if mission_id:
+                    job.update(mission_id=mission_id, mission_step_id=mission_step_id)
                 if roleplay_target is not None:
                     job["roleplay_target"] = roleplay_target
                 if options.get("output_folder") and not sample:

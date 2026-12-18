@@ -543,3 +543,15 @@ class Conversations:
                 elif rev:
                     db.execute("DELETE FROM chat_projects WHERE chat=?", (key,))
             return {"revision": rev + 1}
+
+    def validate_delete(self, body):
+        """Check a delete revision before other stores are cleaned up."""
+        key = text(body["id"], 80)
+        rev = body.get("revision")
+        if type(rev) is not int or not 0 <= rev < 2**53:
+            raise ValueError("revision")
+        with closing(sqlite3.connect(self.path, timeout=4)) as db:
+            row = db.execute("SELECT revision FROM chats WHERE id=?", (key,)).fetchone()
+            if not row or row[0] != rev:
+                raise RevisionConflict()
+        return True

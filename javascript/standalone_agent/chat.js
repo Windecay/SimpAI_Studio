@@ -84,6 +84,7 @@ const errors = {
     unclosed_dialogue: t("The character stopped in the middle of a quotation."),
     invalid_story_update: t("The story update could not be verified. Previous notes were kept."),
     task_unavailable:t("The task is no longer running. Reopen this chat to check the saved result."),
+    chat_has_active_jobs:t("Stop the active creation task before deleting this chat."),
     workspace_expired:t("Background access expired. Authorize the folder again."),
     command_busy:t("Another task is using this project. Wait for it to finish."),
     question_expired:t("This question is no longer waiting for an answer."),
@@ -493,6 +494,7 @@ function show(chat) {
     $("#scroll").scrollTop = $("#scroll").scrollHeight;
     $("#message").textContent = chat.notice || "";
     showUsage(chat);
+    window.refreshMissions?.(chat);
     $("#think").setAttribute("aria-pressed", String(!!chat.thinking));
     selectEffort(chat);
     $("#nextStep").value = chat.followup || "";

@@ -90,11 +90,54 @@ def _normalize(chunks, tools, thinking, qwen):
             yield {**event, "choices": [{**choice, "delta": delta, "finish_reason": finish}]}
 
 
+def _inject_hidden_reasoning_boundary(chunks, usage):
+    """Restore a special-token </think> boundary hidden by normal detokenization."""
+    sent = False
+    try:
+        for event in chunks:
+            if not sent and usage.answer_ids is not None:
+                choices = event.get("choices") or []
+                for index, choice in enumerate(choices):
+                    delta = dict(choice.get("delta") or {})
+                    text = delta.get("content") or ""
+                    if text:
+                        delta["content"] = "</think>" + text
+                        updated = list(choices)
+                        updated[index] = {**choice, "delta": delta}
+                        event = {**event, "choices": updated}
+                        sent = True
+                        break
+                    if delta.get("tool_calls") or choice.get("finish_reason"):
+                        boundary = {
+                            **event,
+                            "choices": [{
+                                "index": choice.get("index", index),
+                                "delta": {"content": "</think>"},
+                                "finish_reason": None,
+                            }],
+                        }
+                        yield boundary
+                        sent = True
+                        break
+            yield event
+    finally:
+        close = getattr(chunks, "close", None)
+        if callable(close):
+            close()
+
+
 class LlamaClient:
     def __init__(self, spec, settings):
         self.spec, self.settings = spec, settings
         self.model = Path(spec["model_path"]).stem
         self.qwen = is_qwen_hybrid_vision_handler(spec["handler"])
+        self.qwen4 = str(spec.get("handler") or "").strip() in {"Qwen4", "Qwen4-Thinking"}
+        self.qwen_template = str(spec.get("handler") or "").strip() in {
+            "Qwen4", "Qwen4-Thinking",
+            "Qwen3.5", "Qwen3.5-Thinking",
+            "Qwen3.6", "Qwen3.6-Thinking",
+            "Qwen3.8", "Qwen3.8-Thinking",
+        }
         self.llm = self.vision = None
         self.cancel_check = None
 
@@ -151,7 +194,9 @@ class LlamaClient:
         return {"gpu_sleep": {"state": "idle"}}
 
     def _stream(self, messages, options):
-        from llama_cpp.llama_chat_format import Jinja2ChatFormatter, Qwen35ChatHandler, chat_formatter_to_chat_completion_handler
+        from llama_cpp.llama_chat_format import (
+            Jinja2ChatFormatter, Qwen35ChatHandler, chat_formatter_to_chat_completion_handler,
+        )
         measure = options.pop("_measure", False)
         effort = options.pop("reasoning_effort", "none")
         thinking = effort not in ("none", "off")
@@ -162,18 +207,34 @@ class LlamaClient:
             tools = []
         messages = native_tool_history(merge_hybrid_images(messages, self.spec["handler"]), self.spec["handler"])
         handler = None
-        if self.qwen:
+        if self.qwen_template:
             with request_effort(effort):
                 options.update(local_reasoning_kwargs(self.spec["handler"], options.get("max_tokens"),
                     thinking_enabled=thinking, template_opens_thinking=True))
-            formatter = Jinja2ChatFormatter(template=Qwen35ChatHandler.CHAT_FORMAT, eos_token="<|im_end|>", bos_token="")
+            if self.spec["handler"].removesuffix("-Thinking") == "Qwen4":
+                template = str((getattr(self.llm, "metadata", {}) or {}).get("tokenizer.chat_template") or "")
+            else:
+                template = str(getattr(Qwen35ChatHandler, "CHAT_FORMAT", "") or "")
+            if not template:
+                raise RuntimeError("Qwen chat template is missing from the GGUF metadata.")
+            formatter = Jinja2ChatFormatter(template=template, eos_token="<|im_end|>", bos_token="")
             handler = chat_formatter_to_chat_completion_handler(FixedTemplateArgsChatFormatter(
                 formatter, dict(enable_thinking=thinking, preserve_thinking=False, add_vision_id=False)))
         if self.vision and hasattr(self.vision, "extra_template_arguments"):
             self.vision.extra_template_arguments["enable_thinking"] = thinking
             if hasattr(self.vision, "enable_thinking"):
                 self.vision.enable_thinking = thinking
-        with completion_token_usage(self.llm) as usage, llama_cpp_request_cancellation(
+        reasoning_end = ()
+        if thinking and self.qwen4 and callable(getattr(self.llm, "tokenize", None)):
+            try:
+                reasoning_end = tuple(self.llm.tokenize(
+                    b"</think>", add_bos=False, special=True,
+                ))
+            except Exception:
+                reasoning_end = ()
+        usage_context = (completion_token_usage(self.llm, reasoning_end=reasoning_end)
+                         if reasoning_end else completion_token_usage(self.llm))
+        with usage_context as usage, llama_cpp_request_cancellation(
                 self.llm, self.cancel_check) as check:
             check()
             # This context belongs to the current worker under the inference lock.
@@ -186,8 +247,11 @@ class LlamaClient:
             raw = create_text_only_chat_completion(self.llm, messages=messages, text_handler=handler, stream=True, **options)
             supplied = False
             next_progress = time.monotonic() + .75
-            with closing(native_tool_chunks(raw, tools)) as chunks:
-                for event in _normalize(chunks, tools, thinking, self.qwen):
+            chunks = native_tool_chunks(raw, tools)
+            if reasoning_end:
+                chunks = _inject_hidden_reasoning_boundary(chunks, usage)
+            with closing(chunks):
+                for event in _normalize(chunks, tools, thinking, self.qwen_template):
                     check()
                     supplied |= bool(event.get("usage"))
                     yield event

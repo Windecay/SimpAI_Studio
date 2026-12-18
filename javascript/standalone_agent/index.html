@@ -38,6 +38,7 @@
   <script defer src="/image_api.js"></script>
   <script defer src="/project_outputs.js"></script>
   <script defer src="/prompt_editor.js"></script>
+  <script defer src="/missions.js"></script>
   <script defer src="/jobs.js"></script>
   <script defer src="/monitor.js"></script>
 </head>
@@ -127,6 +128,13 @@
         <button id="rpNotes" type="button" aria-haspopup="dialog">Story notes</button>
       </section>
       <p id="rpPrivacy" hidden></p>
+    </section>
+    <section id="missionDock" hidden aria-label="Long-running tasks">
+      <div id="missionDockHead">
+        <strong>Long-running task</strong>
+        <button id="missionNew" type="button">New task</button>
+      </div>
+      <div id="missionCards"></div>
     </section>
     <section id="scroll">
       <div id="empty">
@@ -400,6 +408,15 @@
     <p id="goalHelp"></p>
     <textarea id="goalText" rows="4" maxlength="2000" placeholder="Describe the result and how to verify it."></textarea>
     <div class="prompt-actions"><button id="goalCancel">Cancel</button><button id="goalStart">Start goal</button></div>
+  </dialog>
+  <dialog id="missionDialog" class="rp-dialog" aria-labelledby="missionHeading">
+    <div class="prompt-head"><h2 id="missionHeading">New long-running task</h2></div>
+    <label><span>Task name</span><input id="missionTitle" maxlength="240" autocomplete="off"></label>
+    <label><span>Objective</span><textarea id="missionObjective" rows="3" maxlength="4000"></textarea></label>
+    <label><span>Steps</span><textarea id="missionStepText" rows="7" maxlength="12000"
+      placeholder="One step per line"></textarea></label>
+    <p id="missionIssue" role="alert"></p>
+    <div class="prompt-actions"><button id="missionCancel" type="button">Cancel</button><button id="missionCreate" type="button">Create task</button></div>
   </dialog>
   <dialog id="skillsDialog" class="rp-dialog" aria-labelledby="skillsTitle">
     <div class="prompt-head"><h2 id="skillsTitle">Conversation skills</h2><button type="button" id="skillsClose" aria-label="Close">×</button></div>

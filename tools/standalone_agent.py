@@ -40,6 +40,7 @@ STATIC = {
     "/conversations.js": (WEB / "conversations.js", "text/javascript"),
     "/roleplay.js": (WEB / "roleplay.js", "text/javascript"),
     "/story.js": (WEB / "story.js", "text/javascript"),
+    "/story_input.js": (WEB / "story_input.js", "text/javascript"),
     "/story.css": (WEB / "story.css", "text/css"),
     "/story_archive.js": (WEB / "story_archive.js", "text/javascript"),
     "/story_codec.js": (WEB.parent / "describe_vlm_chat.js", "text/javascript"),
@@ -47,6 +48,7 @@ STATIC = {
     "/cast.js": (WEB / "cast.js", "text/javascript"),
     "/cast_samples.js": (WEB / "cast_samples.js", "text/javascript"),
     "/jobs.js": (WEB / "jobs.js", "text/javascript"),
+    "/missions.js": (WEB / "missions.js", "text/javascript"),
     "/prompt_editor.js": (WEB / "prompt_editor.js", "text/javascript"),
     "/project_outputs.js": (WEB / "project_outputs.js", "text/javascript"),
     "/image_api.js": (WEB / "image_api.js", "text/javascript"),
@@ -166,6 +168,8 @@ class Handler(BaseHTTPRequestHandler):
                         "approvals": [grant for owner in (self.server.jobs, self.server.comfy, self.server.cloud)
                                       for grant in owner.approval_status()],
                         "studio": bool(self.server.jobs.studio), "comfy": bool(self.server.comfy.studio), "cloud": True})
+        elif self.path == "/missions":
+            self.reply({"missions": self.server.missions.list(self.headers.get("X-Chat-Id", ""))})
         elif self.path.startswith("/sampling-preview/"):
             parts = self.path.split("/")
             if len(parts) != 4:
@@ -275,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(exc.code, 409)
             except (sqlite3.Error, OSError):
                 return self.error("storage_failed", 503)
-        if self.path not in ("/chat", "/task-resume", "/task-reply", "/workspace", "/resources", "/cancel", "/jobs", "/image-api", "/position", "/file-result", "/command-decision", "/conversations", "/roleplay", "/skills", "/model-memory") and not api:
+        if self.path not in ("/chat", "/task-resume", "/task-reply", "/workspace", "/resources", "/cancel", "/jobs", "/missions", "/image-api", "/position", "/file-result", "/command-decision", "/conversations", "/roleplay", "/skills", "/model-memory") and not api:
             return self.error("not_found", 404)
         try:
             size = int(self.headers.get("Content-Length", 0))
@@ -327,13 +331,27 @@ class Handler(BaseHTTPRequestHandler):
                     elif str(body.get("id", "")).startswith(PRIVATE_PREFIX) or "ticket" in body:
                         result = self.server.stories.conversation(body)
                     else:
+                        if body.get("action") == "delete":
+                            self.server.conversations.validate_delete(body)
+                            owners = tuple(owner for owner in (
+                                getattr(self.server, "jobs", None),
+                                getattr(self.server, "comfy", None),
+                                getattr(self.server, "cloud", None),
+                            ) if owner is not None)
+                            if not all(owner.can_delete_chat(body["id"]) for owner in owners):
+                                raise ConnectionError("chat_has_active_jobs")
                         background = getattr(self.server, "background", None)
                         result = (background.conversation(body, agent.instruction) if background else
                                   self.server.conversations.action(body, agent.instruction, self.server.lang))
+                        if body.get("action") == "delete" and owners:
+                            for owner in owners:
+                                owner.delete_chat(body["id"])
+                        missions = getattr(self.server, "missions", None)
+                        if body.get("action") == "delete" and missions:
+                            binding = getattr(getattr(self.server, "jobs", None), "binding", "") or ""
+                            missions.delete_chat(body["id"], binding=binding)
                         if body.get("action") == "delete" and hasattr(self.server, "cloud"):
                             self.server.jobs.references.delete_chat(body["id"])
-                            for owner in (self.server.jobs, self.server.comfy, self.server.cloud):
-                                owner.clear_approvals(body["id"])
                             self.server.cloud.studio.delete_chat(body["id"])
                 except RevisionConflict:
                     return self.error("chat_changed", 409)
@@ -356,6 +374,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(jobs.action(body))
                 except ConnectionError as exc:
                     return self.error(exc.code, 409)
+                except (sqlite3.Error, OSError):
+                    return self.error("storage_failed", 503)
+            if self.path == "/missions":
+                try:
+                    return self.reply(self.server.missions.action(body, binding=self.server.jobs.binding or ""))
+                except ConnectionError as exc:
+                    return self.error(exc.code, 409)
+                except (ValueError, KeyError):
+                    return self.error("invalid_request", 400)
                 except (sqlite3.Error, OSError):
                     return self.error("storage_failed", 503)
             rid = body.get("request_id")
@@ -441,7 +468,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("script")
                 if "roleplay" in body:
                     from modules.standalone_roleplay import snapshot
-                    if (body.get("story_action", "") not in ("", "draft", "proxy", "outline")
+                    if (body.get("story_action", "") not in ("", "draft", "proxy", "outline", "polish", "player_draft")
                             or type(body.get("autoplay_turn", 0)) is not int
                             or not 0 <= body.get("autoplay_turn", 0) <= 100):
                         raise ValueError("story_action")
@@ -450,6 +477,14 @@ class Handler(BaseHTTPRequestHandler):
                                 row["role"] not in ("user", "assistant") or set(row) != {"role", "content"}
                                 or not isinstance(row["content"], str) for row in body["messages"])):
                         raise ValueError("story")
+                    if body.get("story_action") in ("polish", "player_draft"):
+                        from modules import vlm_input_polish, vlm_player_draft
+                        previous = body.get("previous_draft", "")
+                        if (not 1 <= len(body["messages"][-1]["content"].strip()) <= vlm_input_polish.MAX_INPUT_CHARS
+                                or len(body["messages"][-1]["content"]) > vlm_input_polish.MAX_INPUT_CHARS
+                                or not isinstance(previous, str) or len(previous) > vlm_player_draft.MAX_DRAFT_CHARS
+                                or body.get("sources") or body.get("image_history")):
+                            raise ValueError("story_action")
                     body["roleplay"] = snapshot(body["roleplay"], chat)
                 normalize_documents(body.get("documents"))
         except CompletionParameterError as exc:
@@ -692,6 +727,7 @@ def serve(options):
     from modules.standalone_tasks import Background
     from modules.standalone_jobs import Jobs
     from modules.standalone_stories import StudioStories
+    from modules.standalone_missions import MissionStore
     shared = options.get("source") != "api" and options.get("scheduling") != "independent"
     strata_shared.configure(options.pop("channel", "") if shared else "")
     agent = load_agent(options, notify)
@@ -707,11 +743,14 @@ def serve(options):
         server.lang = "en" if options.get("language") == "en" else "cn"
         server.background = Background(agent, server.conversations, server.lang)
         with opening_archive():
+            server.missions = MissionStore(directory)
             server.jobs = Jobs(agent, options, server.lang, directory)
             server.stories = StudioStories(server.jobs, directory, server.lang)
             server.comfy = Jobs(agent, options, server.lang, directory, backend="comfy")
             server.cloud = Jobs(agent, options, server.lang, directory, backend="cloud")
         server.jobs.peer, server.comfy.peer = server.comfy, server.jobs
+        for jobs in (server.jobs, server.comfy, server.cloud):
+            jobs.missions = server.missions
         server.jobs.cloud = server.cloud
         backends = (server.jobs, server.comfy, server.cloud)
         for jobs in backends:

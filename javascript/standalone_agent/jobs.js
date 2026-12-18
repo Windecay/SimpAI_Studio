@@ -781,8 +781,10 @@
             if (serial !== generation || current !== chat) return;
             const imageTask = !refs.length ? "text_to_image" : refs.length === 1 ? "image_edit" : "multi_image_edit";
             const roleplay_target = window.getRoleplayGenerationContext?.(chat);
+            const mission = window.missionPlanBinding?.(chat);
             await call({action:"plan", task:direct ? "workflow" : task === "cloud" ? imageTask : task, sources:refs, preset, chat:chat.id, after_turn, ...extra, ...vector,
                         instruction:draft.trim() || t("Run the selected workflow."), ...result, history, system_prompt, skill_names,
+                        ...(mission ? {mission_id:mission.id, mission_step_id:mission.step_id} : {}),
                         ...(roleplay_target ? {roleplay_target} : {})});
             if (serial === generation && current === chat && input.value === draft && $("#nextStep").value === followup && medium.value === task) {
                 input.value = chat.draft = roleplay_target?.composer_draft || "";
@@ -1415,6 +1417,8 @@
         }
     }
     window.refreshAgentJobs = () => refresh().catch(error);
+    window.hasLiveCreationTasks = chat => [...jobs.values()].some(job =>
+        job.chat === chat?.id && ["planning", "repairing", "confirmed", "submitting", "waiting", "review", "assessing"].includes(job.state));
     async function pollJobs() {
         try { await refresh(false); } catch { /* Retry on the next tick. */ }
         const sampling = !document.hidden && [...jobs.values()].some(job => job.chat === current?.id &&

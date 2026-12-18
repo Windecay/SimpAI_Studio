@@ -44,6 +44,31 @@ aside{width:242px;background:var(--rail);padding:22px 15px;display:flex;flex-dir
 #rpStrip :is(strong,span){white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #rpStrip :is(span,p){color:var(--muted);font-size:13px}
 #rpStrip p{flex-basis:100%;margin:3px 0}
+#missionDock{width:min(780px,94%);margin:0 auto;border-bottom:1px solid var(--line);padding:8px 8px 5px;background:var(--paper);position:relative;z-index:2}
+#missionDockHead{display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px}
+#missionDockHead strong{font-weight:650}
+#missionNew{margin-left:auto;padding:3px 8px;color:var(--accent);background:var(--tint);font-size:12px}
+#missionCards{display:grid;gap:6px;margin-top:6px}
+.mission-card{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:8px 10px}
+.mission-card.is-selected{border-color:var(--primary);box-shadow:inset 3px 0 var(--primary)}
+.mission-head{display:flex;align-items:center;gap:6px}
+.mission-select{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1;text-align:left;padding:0}
+.mission-select strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mission-select span{color:var(--muted);font-size:12px;white-space:nowrap}
+.mission-actions{display:flex;gap:2px}
+.mission-actions button{padding:2px 6px;color:var(--accent);font-size:12px}
+.mission-objective{margin:2px 0 5px;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mission-steps{display:grid;gap:3px}
+.mission-step{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px;padding:3px 0;font-size:13px}
+.mission-step.is-active{color:var(--accent)}
+.mission-step>span{min-width:0;overflow-wrap:anywhere}
+.mission-step small{color:var(--muted);font-size:11px}
+.mission-step-state,.mission-step-use{padding:2px 5px;color:var(--accent);font-size:11px;white-space:nowrap}
+.mission-step-note{grid-column:2/-1;white-space:pre-wrap;overflow-wrap:anywhere}
+#missionDialog label{display:block;margin:10px 0}
+#missionDialog label span{display:block;margin-bottom:4px;font-weight:600}
+#missionDialog :is(input,textarea){width:100%;font:inherit;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+#missionIssue{color:var(--error);font-size:13px;min-height:1.4em}
 #rpNotes{padding:5px 9px;color:var(--accent);background:var(--panel)}
 #rpSceneProposal{margin:8px 0 0;color:var(--accent);background:var(--tint);font-size:13px}
 #rpEmpty{margin:auto;padding:20px;color:var(--muted)}
