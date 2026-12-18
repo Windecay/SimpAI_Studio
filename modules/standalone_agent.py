@@ -30,6 +30,7 @@ from modules.standalone_chat_diagnostics import TurnTrace
 from modules.custom_llm_api import ChatToolCalls, extract_stream_reasoning_delta, extract_stream_text_delta
 from modules.vlm_harness import HarnessLimits, HarnessStopped, _bounded_result, _normalize_tool_call, plan_tool_batch
 from modules.vlm_tool_runtime import ToolRegistry, register_document_tools
+from modules import standalone_work_media as work_media
 
 
 def _language_contract(language):
@@ -236,8 +237,19 @@ def completion_request(body, agent):
     _completion_thinking(data)
     messages = data.get("messages")
     if isinstance(messages, list):
-        data["messages"] = [dict(m, role="system") if isinstance(m, dict) and m.get("role") == "developer" else m
-                            for m in messages]
+        translated = []
+        for message in messages:
+            if isinstance(message, dict) and message.get("role") == "developer":
+                message = dict(message, role="system")
+            # Some clients echo assistant thinking back as "reasoning"; the rest
+            # of the service reads only "reasoning_content".
+            if isinstance(message, dict) and "reasoning" in message and message.get("role") == "assistant":
+                message = dict(message)
+                echoed = message.pop("reasoning")
+                if echoed and not message.get("reasoning_content"):
+                    message["reasoning_content"] = echoed
+            translated.append(message)
+        data["messages"] = translated
     try:
         checked_messages(data.get("messages"), agent.vision)
     except (ValueError, TypeError, OSError) as exc:
@@ -818,7 +830,12 @@ class Agent:
             # A proposed creation must use the same skill text even after an edit on disk.
             body = dict(body, system_prompt=custom)
         prompt_for_selection = history[-1].get("content")
-        sources = media.validate(body.get("sources", []))
+        try:
+            sources = media.validate(body.get("sources", []))
+        except ValueError as exc:
+            # A malformed local reference is a request/media error. Letting the
+            # raw ValueError escape makes the turn look like a model failure.
+            raise HarnessStopped("invalid_media") from exc
         if (not sources and self.vision and jobs and body.get("chat")
                 and isinstance(prompt_for_selection, str) and body.get("image_history")):
             selected = self._select_history_images(
@@ -847,12 +864,13 @@ class Agent:
         if jobs and body.get("chat") and history[-1]["role"] == "user" and isinstance(prompt, str):
             recent = bool(body.get("recent_jobs") or ((creation._DIAGNOSIS.search(prompt) or creation.resource_question(prompt))
                           and creation._records(jobs, body["chat"])))
-            intent = creation.turn_intent(prompt, sources=bool(sources), recent=recent)
+            intent = creation.turn_intent(prompt, sources=bool(sources), recent=recent, documents=bool(attached))
         inference_log = intent == "inference_log"
         diagnosing = inference_log or intent == "diagnose"
         if task and not diagnosing and not body.get("ticket"):
             task.monitor_chat = task.chat
         media_only = intent == "media" or diagnosing
+        mixed_media = intent == "mixed"
         if inference_log:
             from modules import standalone_resource_diagnostics as resource_log
             evidence = resource_log.inference(self.monitor, body["chat"], jobs.lang)
@@ -924,7 +942,7 @@ class Agent:
                 yield {"done": True, "finish": "stop"}
                 return
             kind = "" if intent == "diagnose" else creation.command(prompt, has_sources=bool(sources))
-            if not diagnosing and (kind or not sources):
+            if not diagnosing and intent != "mixed" and (kind or not sources):
                 try:
                     reply = None if sources else creation.followup(jobs, body, prompt, permission, cancelled.is_set)
                     if reply:
@@ -987,6 +1005,8 @@ class Agent:
                 "and managed workflows; standalone ComfyD runs workflows without Studio; direct image API is "
                 "a separate chat setting, only on explicit request. If blocked, explain the missing prerequisite "
                 "and smallest next step. Do not switch providers or drop references.")
+        if mixed_media:
+            instruction += work_media.GUIDANCE
         if jobs and body.get("chat") and "studio" in prompt.casefold():
             instruction += (
                 "\nThe launcher can connect or disconnect Studio during this chat. Ignore earlier capability claims. "
@@ -1077,15 +1097,36 @@ class Agent:
                                "additionalProperties": False},
                               lambda args, context: resource_log.inference(self.monitor, body["chat"], jobs.lang, args.get("index", 1)))
         elif jobs and tools_available and body.get("chat"):
-            can_plan = (intent not in ("diagnose", "code") and permission != "read" and not attached
+            can_plan = (intent not in ("diagnose", "code") and permission != "read"
+                        and (not attached or mixed_media)
                         and history[-1]["role"] == "user" and isinstance(prompt, str)
                         and bool(prompt.strip()) and not re.fullmatch(r"[\s?？]+", prompt)
                         and (bool(sources) or isinstance(history[-1].get("content"), str))
                         and not _creative_recovery_is_text_only(prompt))
             if can_plan:
-                jobs.workflow_tool(registry, body, prompt, media_request=media_only)
+                jobs.workflow_tool(registry, body, prompt, media_request=media_only, mixed=mixed_media)
             is_workflow = isinstance(prompt, str) and re.search(r"工作流|Comfy(?:UI|D)?|\bworkflow\b", prompt, re.I)
             jobs.chat_tools(registry, body, can_plan=can_plan and not is_workflow, intent=intent)
+            pending_media = [None]
+            if mixed_media:
+                def media_result(args, context):
+                    pending = pending_media[0]
+                    if pending is None:
+                        return {"ok": False, "code": "no_pending_media"}
+                    def relay(_request):
+                        # Browser attachments are saved by project_outputs.js. A
+                        # native Project/ChatSpace is the only in-process writer.
+                        return {"ok": False, "code": "browser_save_required"}
+                    return pending.call(body, check, relay)
+                registry.register(
+                    work_media.RESULT,
+                    "Poll this turn's reviewed media card. If pending, continue independent work and call again "
+                    "before using its output. When done, use only returned refs and verified relative paths.",
+                    {"type": "object", "properties": {}, "additionalProperties": False},
+                    media_result, timeout_ms=30_000, side_effect="studio_task_or_asset",
+                )
+            else:
+                pending_media = [None]
             if registry.get("generation_services"):
                 instruction += (
                     "\nCheck generation_services when unclear. Use available help and model tools for requirements. "
@@ -1358,8 +1399,9 @@ class Agent:
             if any(not c.get("id") or c["name"] not in available for c in normalized):
                 raise HarnessStopped("invalid_tool_calls")
             planned, conflict = plan_tool_batch(normalized, completed, round_number)
-            if conflict or (len(batch) != 1 and any(c["name"] in ("studio_plan", "workflow_plan", "image_api_plan", "draft_cast", commands.NAME,
-                                                                   "run_workspace_tests", "ask_user") for c in normalized)):
+            if conflict or (len(batch) != 1 and any(c["name"] in ("studio_plan", "workflow_plan", "image_api_plan", "draft_cast",
+                                                                   work_media.RESULT, commands.NAME, "run_workspace_tests", "ask_user")
+                                                                for c in normalized)):
                 raise HarnessStopped("invalid_tool_calls")
             messages.append({"role": "assistant", "content": text, "tool_calls": batch,
                              **({"reasoning_content": reasoning} if reasoning else {})})
@@ -1409,9 +1451,17 @@ class Agent:
                             yield {"done": True, "finish": "stop", **({"goal_state": "paused"} if goal else {})}
                             return
                         raise HarnessStopped(result.get("code", "task_not_ready"))
-                    yield {"proposal": result["data"]["id"], "done": True, "finish": "stop",
-                           **({"goal_state": "review"} if goal else {})}
-                    return
+                    proposal_id = result["data"]["id"]
+                    if mixed_media:
+                        try:
+                            pending_media[0] = work_media.Pending(jobs, task, proposal_id)
+                        except Exception:
+                            raise HarnessStopped("job_changed") from None
+                        yield {"proposal": proposal_id}
+                    else:
+                        yield {"proposal": proposal_id, "done": True, "finish": "stop",
+                               **({"goal_state": "review"} if goal else {})}
+                        return
                 if call["name"] == "workspace.files.read" and result.get("ok"):
                     # Both readers bound pages before returning them. Generic truncation would
                     # discard the revision and continuation offset along with part of the text.

@@ -24,6 +24,7 @@ _HINTS = {
     "submission_uncertain": ("提交结果不确定。先核实原任务，不要重复提交。", "Submission uncertain. Verify the original run; do not resubmit."),
     "studio_connection_failed": ("Studio 连接中断，请检查原服务连接。", "Check the original Studio connection."),
     "comfy_connection_failed": ("独立 ComfyD 连接中断，请检查原服务连接。", "Check the original standalone ComfyD connection."),
+    "comfy_memory_release_failed": ("生成已完成，但独立 ComfyD 未能确认卸载显存；请检查后端状态。", "Generation finished, but standalone ComfyD could not confirm GPU memory release. Check the backend status."),
     "preview_changed": ("预览条件已变化，请重新核对方案。", "Preview changed. Review the plan again."),
     "image_api_auth": ("生图服务拒绝授权，请在原配置中核对凭据。", "Check authorization in the original image API settings."),
     "image_api_rejected": ("生图服务拒绝请求，请核对模型、尺寸和参考图。", "Check the image provider's model, size and reference requirements."),
@@ -61,6 +62,9 @@ _RESOURCE = {
     "submitting": ("显存交接完成，正在提交任务", "Submitting after GPU handoff"),
     "backend_running": ("显存任务执行中", "GPU task running"),
     "returning_vram": ("正在归还显存", "Returning GPU memory"),
+    "releasing_vram": ("正在请求 ComfyD 卸载显存", "Requesting ComfyD GPU unload"),
+    "release_failed": ("ComfyD 未能确认卸载显存", "ComfyD could not confirm GPU unload"),
+    "vram_released": ("ComfyD 已收到卸载显存请求", "ComfyD accepted the GPU unload request"),
 }
 
 
@@ -107,7 +111,8 @@ def record(job):
         entry["resource_phase"] = job["resource_phase"]
     if job.get("inference"):
         entry.update(job["inference"])
-    code = job.get("failure_kind") or job.get("error") or job.get("assessment_error")
+    code = (job.get("failure_kind") or job.get("error") or job.get("assessment_error")
+            or job.get("resource_release_error"))
     if state == "uncertain":
         code = "submission_uncertain"
     if code:

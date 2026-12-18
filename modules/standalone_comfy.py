@@ -147,6 +147,23 @@ class Comfy:
         if reply.get("prompt_id") != run_id or reply.get("node_errors"):
             raise ConnectionError("unexpected_run")
 
+    def free(self):
+        """Request ComfyD to unload models and clear its allocator."""
+        try:
+            response = httpx.post(
+                self.base + "/free",
+                json={"unload_models": True, "free_memory": True},
+                timeout=httpx.Timeout(10.0, connect=3.0),
+                trust_env=False,
+                follow_redirects=False,
+            )
+            if response.status_code != 200:
+                raise ConnectionError("comfy_memory_release_failed")
+        except ConnectionError:
+            raise
+        except (httpx.HTTPError, OSError) as exc:
+            raise ConnectionError("comfy_memory_release_failed") from exc
+
     def status(self, job):
         options = {"after_preview_serial": job["after_preview_serial"]} if (
             self.sampling_previews and "after_preview_serial" in job) else {}

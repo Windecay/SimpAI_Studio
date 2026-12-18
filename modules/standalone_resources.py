@@ -110,6 +110,11 @@ class ChatSpace:
             raise FileNotFoundError()
         return _directory(agent_home(), "workspace", name, create=create)
 
+    def save_output(self, name, data, check):
+        if not self.project:
+            self.project = Project(self.path(), "")
+        return self.project.save_output(name, data, check)
+
     def dispatch(self, name, args, context):
         try:
             if not self.project:

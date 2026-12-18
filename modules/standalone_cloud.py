@@ -28,9 +28,9 @@ SIZES = ("1024x1024", "1024x1536", "1536x1024", "2048x1024", "1024x2048", "2048x
 MAX_BYTES = 32 * 1024 * 1024
 
 
-def register_draft(jobs, registry, body, *, studio_connected):
+def register_draft(jobs, registry, body, *, studio_connected, mixed=False):
     """Only an explicit direct-image request can select a local key from conversation."""
-    from modules import standalone_media as media
+    from modules import standalone_media as media, standalone_work_media as work_media
     from modules.standalone_conversations import result_options, system_prompt
     history = body["messages"]
     instruction = history[-1]["content"]
@@ -52,23 +52,26 @@ def register_draft(jobs, registry, body, *, studio_connected):
         if context.get("cancel_check", lambda: False)():
             return {"ok": False, "code": "interrupted"}
         try:
-            sources = media.select(jobs, chat, instruction, body.get("sources", []))
+            brief, sources = work_media.media_step(jobs, body, instruction, args)
             task = "text_to_image" if not sources else "image_edit" if len(sources) == 1 else "multi_image_edit"
             previous = [dict(role=m["role"], content=m["content"]) for m in history[:-1]
                         if m["role"] in ("user", "assistant") and isinstance(m.get("content"), str)]
             return jobs.action(dict(action="plan", chat=chat, source_turn=body["request_id"],
                                     control_vector=body.get("control_vector", ""),
                                     system_prompt=system_prompt(body, jobs.agent.instruction),
-                                    instruction=instruction, history=previous[-24:], preset="", **result_options(body),
+                                    instruction=brief, history=previous[-24:], preset="", **result_options(body),
                                     task=task, sources=sources, size=args.get("size", SIZES[0]),
-                                    profile_revision=profile["revision"]),
+                                    profile_revision=profile["revision"], continue_work=mixed),
                                expected_studio=jobs.studio, expected_binding=jobs.binding)
         except ConnectionError as exc:
             return {"ok": False, "code": exc.code}
 
     registry.register("image_api_plan", "Draft an image generation or edit for the direct image API. "
                       "Only on explicit request. The user must confirm before any image request.",
-                      {"type": "object", "properties": {"size": {"type": "string", "enum": list(SIZES)}},
+                      {"type": "object", "properties": {
+                          **({"brief": work_media.BRIEF, "media_refs": {"type": "array", "maxItems": 4,
+                              "items": {"type": "string"}}} if mixed else {}),
+                          "size": {"type": "string", "enum": list(SIZES)}},
                        "additionalProperties": False}, propose, timeout_ms=30000, side_effect="draft")
     return True
 

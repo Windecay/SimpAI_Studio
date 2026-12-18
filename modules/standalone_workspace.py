@@ -36,6 +36,13 @@ class FileProgress:
     """Per-turn progress, independent of the model's tool call IDs."""
     def __init__(self):
         self.seen = set()
+        # Successful writes are progress too, but an identical write with a
+        # fresh model tool id is not. Keep this separate from read pagination:
+        # a real write should reset read-loop detection without authorizing the
+        # model to repeat the same write forever.
+        self.writes = set()
+        self.content_writes = set()
+        self.content_attempts = set()
         self.stalled = 0
         self.repeated = set()
 
@@ -45,7 +52,27 @@ class FileProgress:
 
     def observe(self, call, result):
         name, args = call["name"], call["arguments"]
-        if name in ("workspace.files.write", "run_command", "run_workspace_tests") and result.get("ok"):
+        if name == "workspace.files.write":
+            path = args.get("path")
+            # A full-content write without a revision is the creation form.
+            # Once that path succeeded, another full replacement in this turn
+            # is almost always the model retrying a write it already received.
+            # Real incremental work must use the returned revision + edits.
+            content_mode = args.get("edits") is None and not args.get("revision")
+            path_seen = path in self.content_attempts
+            fingerprint = hashlib.sha256(json.dumps(
+                [path, args.get("revision"), args.get("content"), args.get("edits")],
+                sort_keys=True, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")).digest()
+            repeated = fingerprint in self.writes or (content_mode and path_seen)
+            self.writes.add(fingerprint)
+            if content_mode:
+                self.content_attempts.add(path)
+            if result.get("ok") and content_mode:
+                self.content_writes.add(path)
+            self.seen.clear()
+            return repeated
+        if name in ("run_command", "run_workspace_tests") and result.get("ok"):
             self.seen.clear()
         if name not in ("workspace.files.read", "workspace.files.search", "workspace.files.list"):
             return False
@@ -172,6 +199,35 @@ class Project:
                 current.mkdir(exist_ok=True)
             _stat(current, True, entry=True)
         return current
+
+    def save_output(self, name, data, check):
+        """Publish one generated original, without opening binary paths to the text tools."""
+        if not re.fullmatch(r"simpai-[0-9a-f]{32}-[0-9]{2,4}\.[a-z0-9]+", name):
+            raise ProjectError("invalid_path")
+        check()
+        parent = self._directory(["outputs"], create=True)
+        identity = _identity(parent)
+        path = parent / name
+        with tempfile.NamedTemporaryFile(dir=parent, prefix=".simpai-output-", delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+                stream.close()
+                check()
+                if _identity(self._directory(["outputs"])) != identity:
+                    raise ProjectError("file_conflict")
+                if os.name == "nt":
+                    os.rename(temporary, path)
+                else:
+                    os.link(temporary, path)
+            finally:
+                stream.close()
+                temporary.unlink(missing_ok=True)
+        if _stat(path, False, entry=True).st_size != len(data):
+            raise ProjectError("file_conflict")
+        return "outputs/" + name
 
     def _browse(self, args, search, check, *, preview=False):
         prefix = args.get("directory", "")

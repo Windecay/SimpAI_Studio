@@ -158,10 +158,18 @@ def command(text, *, has_sources=False):
 _DEVELOPMENT = re.compile(
     r"源代码|源码|代码库|单元测试|回归测试|编程|开发(?:一个|工具|接口)|(?:写|改|修|检查|调试|实现|重构|运行|执行|编译)"
     r".{0,24}(?:程序|脚本|代码|函数|插件|组件|测试|命令|网页|接口|客户端|服务端|应用程序|小工具|软件|播放器|[Bb]ug)|"
-    r"\.(?:py|js|ts|ps1|sh|html|cpp|log)\b|(?:项目|仓库|目录|文件夹)里|网页项目|前端|后端代码|测试(?:失败|报错)|编译|"
+    r"\.(?:py|[cm]?[jt]sx?|vue|ps1|sh|html?|cpp|log)\b|(?:项目|仓库|目录|文件夹)里|网页项目|前端|后端代码|测试(?:失败|报错)|编译|"
     r"(?<![a-z])(?:python|pytest|powershell|javascript|typescript|html|css|ffmpeg|git|debug|refactor|implement|script|codebase|unit tests?)(?![a-z])|"
     r"\b(?:build|write|fix|create|develop)\b.{0,40}\b(?:app|application|website|webpage|code|component|plugin|player|client)\b",
     re.I)
+_FILE_WORK = re.compile(
+    r"网页|网站|落地页|展示页|小程序|事件绑定|按钮.{0,8}(?:修|绑定|点击)|文件名|文件夹|目录下|工程里|"
+    r"(?:读|写|处理|整理|遍历|统计|分析|打开|修复|导入|导出|修改|打包|创建|生成).{0,16}"
+    r"(?:文件|文档|表格|清单|报告|目录|项目|仓库|工程|幻灯片|演示文稿)|"
+    r"(?:读取|读|分析|整理|提取|解析|引用|使用).{0,12}附件|"
+    r"批量重命名|转成\s*webp|压缩成|转码|拼接|打包成|"
+    r"\b(?:website|webpage|landing page|spreadsheet|presentation|folder|directory|repo|code|scripts?|"
+    r"csv|xlsx?|docx?|pptx?|pdf|markdown|zip|webp|transcode|rename)\b|\.(?:md|txt|csv|xlsx?|docx?|pptx?|json)\b", re.I)
 _MEDIA = re.compile(
     r"生图|出图|绘图|画图|改图|修图|图生|生视频|图片|照片|视频|短片|海报|配乐|翻唱|生成任务|任务卡|"
     r"预置|蒙版|参数预设|工作流|Comfy(?:UI|D)?|LoRA|生成音乐|文生音频|图像|插画|重绘|扩图|抠图|"
@@ -186,10 +194,36 @@ def resource_question(text):
                                r"\b(?:why|check|analyze|diagnose|last|slow|latency|bottleneck|oom|logs?)\b", text, re.I)))
 
 
-def turn_intent(text, *, sources=False, recent=False):
-    """Select a tool family, not a preset. Explicit programming requests keep the normal workspace."""
+def turn_intent(text, *, sources=False, recent=False, documents=False):
+    """Keep focused creation shortcuts out of turns that also need a workspace."""
     request = re.sub(r"(?:不要|不用|别|禁止|无需)(?:自己|再)?(?:写|用|跑|运行|执行)?\s*(?:脚本|命令|代码|python|终端)", "", text, flags=re.I)
-    if _DEVELOPMENT.search(request):
+    media_request = bool(_MEDIA.search(text) or planner.CREATIVE_GENERATION_INTENT_RE.search(text)
+                         or (sources or recent) and planner.CREATIVE_EDIT_INTENT_RE.search(text))
+    if _DEVELOPMENT.search(request) or _FILE_WORK.search(request) or documents:
+        # Implementing a client does not itself request a generation. Other work
+        # may need both sets of tools in either order, including file attachments.
+        subject = re.sub(r"(?:生图|图片生成|视频生成|image generation)\s*(?:API|接口)", "", request, flags=re.I)
+        code_subject = bool(re.search(r"\b(?:python|pytest|powershell|javascript|typescript|html|css|ffmpeg|git|script|code)\b|脚本|代码|程序", subject, re.I))
+        media_action = bool(re.search(
+            r"(?:生成|画|绘制|制作|创作|做).{0,24}(?:图|图片|图像|照片|海报|插画|配图|产品图|封面|视频|短片)|"
+            r"\b(?:generate|draw|create|make|render).{0,36}\b(?:image|picture|photo|poster|illustration|artwork|video|clip)\b",
+            subject, re.I))
+        explicit_pair = bool(re.search(
+            r"(?:同时|然后|并且|以及|再|之后|before|then|and then|also).{0,80}"
+            r"(?:图片|图像|图|海报|插图|配图|产品图|照片|视频|短片|image|video|poster|illustration)|"
+            r"(?:图片|图像|图|海报|插图|配图|产品图|照片|视频|短片|image|video|poster|illustration).{0,80}"
+            r"(?:同时|然后|并且|以及|再|之后|before|then|and then|also|写|编写|脚本|代码|html|网页)",
+            subject, re.I))
+        if (media_action or sources and planner.CREATIVE_EDIT_INTENT_RE.search(subject)):
+            if code_subject and not explicit_pair and re.search(r"统计图|图表|流程图|架构图|示意图|设计图纸|chart|diagram", subject, re.I):
+                return "code"
+            if code_subject and not explicit_pair and not re.search(
+                    r"配图|插图|封面图|产品图|海报|照片|艺术|生图|出图|绘图|"
+                    r"\b(?:image|video|poster|illustration|artwork)\b", subject, re.I):
+                return "code"
+            return "mixed"
+        if _FILE_WORK.search(subject) or code_subject or documents:
+            return "code"
         return "code"
     if resource_question(text) and not command(text, has_sources=sources):
         if _MEDIA.search(text) or re.search(r"生成|渲染|任务卡", text):
@@ -199,8 +233,6 @@ def turn_intent(text, *, sources=False, recent=False):
         if _INFERENCE.search(text) or not recent:
             return "inference_log"
         return "diagnose"
-    media_request = bool(_MEDIA.search(text) or planner.CREATIVE_GENERATION_INTENT_RE.search(text)
-                         or (sources or recent) and planner.CREATIVE_EDIT_INTENT_RE.search(text))
     if _DIAGNOSIS.search(text) and (media_request or recent or log_request(text) or re.search(r"Studio|生成|任务", text, re.I)):
         return "diagnose"
     if media_request or (sources and re.search(r"做成|换成|动起来|生成|重绘|放大|去掉|抠图|animate|upscale", text, re.I)):

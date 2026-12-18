@@ -43,10 +43,23 @@ const projectOutputs = (() => {
         if (current?.id !== job.chat) return;
         const folder = attachment(current);
         const key = receipt(folder, job, index), value = state.get(key);
-        if (host.outputKey === key && host.outputStatus === value) return;
+        const agentPath = job.agent_outputs?.[index]?.path || "";
+        if (host.outputKey === key && host.outputStatus === value && host.outputAgentPath === agentPath) return;
         host.outputKey = key;
         host.outputStatus = value;
+        host.outputAgentPath = agentPath;
         host.replaceChildren();
+        const agentOutput = agentPath && job.agent_outputs[index];
+        if (agentOutput?.path) {
+            const path = agentOutput.path;
+            const open = node("button", path, "output-path");
+            open.title = t("Open in project") + " · " + path;
+            open.onclick = () => {
+                if (current.id === job.chat && attachment(current) === folder) workspace.browseOutput(path);
+            };
+            host.append(node("span", t("Saved to project")), open, transcript.copyButton(path, t("Copy relative path")));
+            return;
+        }
         if (value === "saving") {
             host.append(node("span", t("Saving to project…")));
         } else if (value === "saved") {
@@ -205,6 +218,10 @@ const projectOutputs = (() => {
                 const indices = [];
                 for (const index of job.assets.keys()) {
                     const key = receipt(folder,job,index);
+                    if (job.agent_outputs?.[index]?.path) {
+                        indices.push(index);
+                        continue;
+                    }
                     if (state.get(key) !== "saved") continue;
                     if (await matches(root,filepath(job,index),key)) indices.push(index);
                     else {

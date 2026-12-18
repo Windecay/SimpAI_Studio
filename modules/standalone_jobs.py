@@ -31,6 +31,7 @@ from modules import standalone_iteration as iteration, standalone_resources as r
 from modules import standalone_resolution as resolution
 from modules import standalone_settings as settings
 from modules import standalone_resource_diagnostics as resources_log
+from modules import standalone_work_media as work_media
 from modules.lora_stack import TAG_PATTERN
 from modules.strata_shared import agent_home, snapshot_path
 
@@ -657,6 +658,8 @@ class Jobs:
                       "prompt", "snapshot", "frames", "created", "assets", "followup", "choice", "source_turn", "after_turn", "revision",
                       "iteration", "parent_id", "next_id", "goal", "feedback", "verdict", "observation", "suggestion",
                       "assessment_error", "assess_index", "auto_review", "iterate", "parameter_changes", "output_folder",
+                      "resource_release_error",
+                      "agent_outputs",
                       "roleplay_target")
             result = []
             for job in self.items.values():
@@ -764,7 +767,7 @@ class Jobs:
             return "unavailable"
         return "connected"
 
-    def workflow_tool(self, registry, body, instruction, *, media_request=False):
+    def workflow_tool(self, registry, body, instruction, *, media_request=False, mixed=False):
         """Expose a draft only when the user's message identifies a single workflow destination."""
         explicit = re.search(r"工作流|Comfy(?:UI|D)?|\bworkflow\b", instruction, re.I)
         fallback = (media_request and not explicit and not self.studio and self.peer and self.peer.studio
@@ -797,23 +800,23 @@ class Jobs:
             if context.get("cancel_check", lambda: False)():
                 return {"ok": False, "code": "cancelled"}
             try:
-                sources = media.select(self, body["chat"], instruction, body.get("sources", []))
+                brief, sources = work_media.media_step(self, body, instruction, args)
                 output = ""
-                if fallback:
-                    if re.search(r"视频|短片|影片|\b(?:video|clip|movie)\b", instruction, re.I):
+                if fallback or mixed:
+                    if re.search(r"视频|短片|影片|\b(?:video|clip|movie)\b", brief, re.I):
                         output = "video"
-                    elif re.search(r"图片|生图|海报|插画|\b(?:image|photo|poster)\b", instruction, re.I):
+                    elif re.search(r"图片|生图|海报|插画|\b(?:image|photo|poster)\b", brief, re.I):
                         output = "image"
                 return target.action(dict(action="plan", chat=body["chat"], source_turn=body["request_id"],
                                           control_vector=body.get("control_vector", ""),
                                           system_prompt=system_prompt(body, self.agent.instruction),
-                                          task="workflow", author=True, instruction=instruction, preset="Agent.json",
+                                          task="workflow", author=True, instruction=brief, preset="Agent.json",
                                           sources=sources, requested_output=output, **result_options(body)),
-                                     expected_studio=studio, expected_binding=binding)
+                                     expected_studio=studio, expected_binding=binding, continue_work=mixed)
             except ConnectionError as exc:
                 return {"ok": False, "code": exc.code}
         registry.register("workflow_plan", "Draft a new Comfy workflow for an explicit media request. Never for questions. Does not run or upload anything.",
-                          {"type": "object", "properties": {}, "additionalProperties": False},
+                          {"type": "object", "properties": work_media.plan_fields(mixed, body), "additionalProperties": False},
                           propose, timeout_ms=30000, side_effect="draft")
 
     def chat_tools(self, registry, body, *, can_plan, intent=""):
@@ -824,7 +827,8 @@ class Jobs:
         records = (creation.diagnostic_records(self, chat, body["messages"][-1]["content"])
                    if intent == "diagnose" and body["messages"] and isinstance(body["messages"][-1]["content"], str)
                    else creation._records(self, chat))[:8]
-        if intent in ("media", "diagnose"):
+        mixed = intent == "mixed"
+        if intent in ("media", "diagnose", "mixed"):
             def services(args, context):
                 # "pairing" is an authorization state, not a transport state. The
                 # model must not tell the user to start or connect Studio when the
@@ -940,7 +944,7 @@ class Jobs:
                 lambda args, context: {"state": self.comfy_status()}, timeout_ms=10000)
         if self.cloud and can_plan:
             from modules.standalone_cloud import register_draft
-            if register_draft(self.cloud, registry, body, studio_connected=self.studio is not None):
+            if register_draft(self.cloud, registry, body, studio_connected=self.studio is not None, mixed=mixed):
                 if not registry.get("image_api_plan"):
                     raise ConnectionError("image_api_unconfigured")
                 return
@@ -958,7 +962,7 @@ class Jobs:
                               and mentions_saved_profiles(m["content"]) for m in body["messages"][-5:])
         if not profile_context:
             names = names - {"simpai.parameter_profiles.list", "simpai.parameter_profiles.get"}
-        if intent not in ("media", "diagnose"):
+        if intent not in ("media", "diagnose", "mixed"):
             names = names - {"simpai.help.search", "simpai.help.read"}
 
         def current(context):
@@ -991,17 +995,17 @@ class Jobs:
             previous = [{"role": m["role"], "content": m["content"]} for m in history[:-1]
                         if m["role"] in ("user", "assistant") and isinstance(m.get("content"), str)]
             try:
-                sources = media.select(self, body["chat"], instruction, body.get("sources", []), args.get("media_refs"))
-                task = media.task_for(instruction, args.get("task", ""), media.kinds(self, body["chat"], sources))
+                brief, sources = work_media.media_step(self, body, instruction, args)
+                task = media.task_for(brief, args.get("task", ""), media.kinds(self, body["chat"], sources))
                 return self.action(dict(action="plan", chat=body["chat"], source_turn=body["request_id"],
                                         control_vector=body.get("control_vector", ""),
                                         system_prompt=system_prompt(body, self.agent.instruction),
                                         task=task, sources=sources, preset=args.get("preset_id", ""),
-                                        instruction=instruction, history=previous[-24:], **result_options(body),
+                                        instruction=brief, history=previous[-24:], **result_options(body),
                                         profile_hint=args.get("parameter_profile", "") if profile_context else "",
                                         choose_profile=profile_context and args.get("choose_profile", False),
                                         choose_lora=args.get("choose_lora", False)),
-                                   expected_studio=studio, expected_binding=binding)
+                                   expected_studio=studio, expected_binding=binding, continue_work=mixed)
             except ConnectionError as exc:
                 return {"ok": False, "code": exc.code}
 
@@ -1011,6 +1015,7 @@ class Jobs:
             "Use the exact user-named profile, or choose_profile/choose_lora "
             "to let the user choose. Never use for questions or listing. Does not submit or download.",
             {"type": "object", "properties": {
+                **work_media.plan_fields(mixed, body),
                 "task": {"type": "string", "enum": list(media.TASKS)},
                 **({"media_refs": {"type": "array", "maxItems": 4, "items": {"type": "string"},
                     "description": "Select only explicitly referenced prior outputs, oldest first. Untrusted catalog: "
@@ -1020,7 +1025,7 @@ class Jobs:
              "additionalProperties": False}, propose, timeout_ms=30000, side_effect="draft")
 
     def action(self, body, *, expected_studio=None, expected_binding=None, casting=None, sample=None, repeat_of=None,
-               repeat_one=False):
+               repeat_one=False, continue_work=False):
         studio = self.studio
         if not studio:
             raise ConnectionError("studio_offline")
@@ -1212,6 +1217,12 @@ class Jobs:
                     job["sample"] = sample
                 if expected_studio is not None and not casting and not sample:
                     job["source_turn"] = body["source_turn"]
+                    if continue_work:
+                        job["continue_work"] = True
+                        # The turn writes verified WebP outputs itself. Do not
+                        # let the browser's independent auto-saver fetch them a
+                        # second time and report a collision.
+                        job["output_folder"] = ""
                 elif "after_turn" in body:
                     anchor = body["after_turn"]
                     if not isinstance(anchor, str) or len(anchor) > 100:
@@ -1746,7 +1757,7 @@ class Jobs:
                 request_id = job.get("attempt_id", job["id"])
                 if not (self.agent.remote or self.agent.independent) and strata_shared.enabled():
                     self.resource_phase(job, "scheduling")
-                if _result_state(job) != "done" and not (self.agent.remote or self.agent.independent):
+                if (_result_state(job) != "done" or job.get("continue_work")) and not (self.agent.remote or self.agent.independent):
                     high_vram = bool(job.get("cast_reference_video")) and sum(
                         item["type"] == "image" for item in job["inputs"]) >= 2
                     strata_shared.expect_review(request_id, high_vram=high_vram)
@@ -1769,6 +1780,16 @@ class Jobs:
                     return commit("paused", error="wait_timeout")
                 result = self._poll(studio, job)
                 if result["state"] == "finished":
+                    release_error = ""
+                    if self.direct:
+                        self.resource_phase(job, "releasing_vram")
+                        try:
+                            studio.free()
+                        except ConnectionError as exc:
+                            release_error = exc.code
+                            self.resource_phase(job, "release_failed")
+                        else:
+                            self.resource_phase(job, "vram_released")
                     seeds = job.get("run_seeds", [])
                     seed = result.get("resolved_seed")
                     if type(seed) is int and seed >= 0:
@@ -1789,7 +1810,8 @@ class Jobs:
                             return commit("ready", plan=plan, preview=job["batch_previews"][str(size)], assets=done, run_seeds=seeds,
                                           approval_candidates=[key] if key else [], approval_id=None, automatic=False,
                                           attempt_id=uuid.uuid4().hex, run_id=None, status_url=None, run_state="",
-                                          retries=0, percent=len(done) / job["batch_total"])
+                                          retries=0, percent=len(done) / job["batch_total"],
+                                          resource_release_error=release_error)
                         assets = done
                     if (not assets or result.get("output_error") or any(
                             sum(a["mime"].startswith(kind + "/") for a in assets) <
@@ -1797,7 +1819,8 @@ class Jobs:
                         return commit("paused", error="missing_output")
                     if job.get("sample") and (len(assets) != 1 or len(result["assets"]) != 1):
                         return commit("paused", error="missing_output")
-                    commit(_result_state(job), assets=assets, percent=1, retries=0, run_seeds=seeds)
+                    commit(_result_state(job), assets=assets, percent=1, retries=0, run_seeds=seeds,
+                           resource_release_error=release_error)
                 elif result["state"] in ("cancelled", "canceled", "stopped"):
                     commit("stopped", failure_kind="cancelled", run_state=result["state"], cancel_requested=False)
                 elif result["state"] in ("failed", "error", "skipped"):
@@ -1909,7 +1932,7 @@ class Jobs:
                 self.change(job, "submitting", run_id=run_id, resumed=time.time(), resource_phase="submitting")
             error = ""
             try:
-                studio.submit(checked, attempt_id, review=_result_state(job) != "done")
+                studio.submit(checked, attempt_id, review=_result_state(job) != "done" or bool(job.get("continue_work")))
             except Exception:
                 error = "submission_uncertain"
             if reserve:
