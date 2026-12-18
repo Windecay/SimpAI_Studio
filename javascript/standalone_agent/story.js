@@ -7,13 +7,20 @@ const storyDesk = (() => {
     const plain = chat => chat.turns.filter(row => !row.job && !row.jobInput);
     const live = chat => chat === current && !chat.deleted && !streams.has(chat);
     const auth = chat => ({id:chat.id, ...(chat.ticket ? {ticket:chat.ticket} : {})});
+    function imageSource(value) {
+        const text = String(value || "");
+        if (/^data:image\/webp;base64,/.test(text)) return text;
+        if (/^\[image omitted\][A-Za-z0-9+/=]+$/.test(text))
+            return `data:image/webp;base64,${text.slice("[image omitted]".length)}`;
+        return "";
+    }
     function avatarSource(card) {
-        const state = String(card?.current_state_image_data_url || "");
-        if (/^data:image\/webp;base64,/.test(state)) return state;
-        const value = String(card?.avatar_data_url || "");
-        if (/^data:image\/webp;base64,/.test(value)) return value;
+        const value = imageSource(card?.avatar_data_url);
+        if (value) return value;
+        const state = imageSource(card?.current_state_image_data_url);
+        if (state) return state;
         const fallback = Array.isArray(card?.reference_data_urls) ? String(card.reference_data_urls[0] || "") : "";
-        return /^data:image\/webp;base64,/.test(fallback) ? fallback : "";
+        return imageSource(fallback);
     }
     const speakerColors = ["#3b82f6", "#0f9f83", "#c46b1a", "#b84d72", "#4f8a3d", "#168aad"];
     function speakerColor(id) {
@@ -24,8 +31,11 @@ const storyDesk = (() => {
     function messageCard(chat, item) {
         const story = chat?.roleplay;
         if (!story) return null;
-        if (item.role === "user") return {...story.persona, id:story.persona.id || "player"};
-        return story.characters?.[item.speaker] || story.characters?.[story.active_character_id] || story.character;
+        if (item.role === "user") return item.control || item.intent === "story_control"
+            ? {id:"director", name:t("Director")} : playerCard(story);
+        if (!item.speaker) return story.character;
+        return story.characters?.[item.speaker] || chat.states?.[item.after]?.characters?.[item.speaker]
+            || {id:item.speaker, name:item.speakerName};
     }
     function playerCard(story) {
         const persona = story?.persona || {};
@@ -36,19 +46,58 @@ const storyDesk = (() => {
         if (!card) return;
         row.classList.add("roleplay-message");
         row.style.setProperty("--speaker-color", speakerColor(card.id || item.speakerName));
-        const head = node("div", "", "roleplay-message-head");
+        const head = node("button", "", "roleplay-message-head");
+        head.type = "button";
+        const participant = card.id === storyPlayerId(chat) || Object.hasOwn(chat.roleplay.characters, card.id);
+        if (participant) {
+            head.title = t("View current character status");
+            head.setAttribute("aria-haspopup", "dialog");
+            head.onclick = () => participantStatus(chat, card.id);
+        } else head.disabled = true;
         const source = avatarSource(card);
         const avatar = source ? Object.assign(new Image(), {src:source, alt:""}) :
             node("span", (card.name || item.speakerName || "?").trim().slice(0, 1) || "?", "rp-avatar-fallback");
         avatar.classList.add("roleplay-message-avatar");
         head.append(avatar, node("strong", card.name || item.speakerName || t("Character")));
-        row.append(head);
+        const previous = row.querySelector(".roleplay-message-head");
+        if (previous) previous.replaceWith(head);
+        else row.prepend(head);
+    }
+    function storyPlayerId(chat) {
+        return chat.roleplay.persona.id || "player";
+    }
+    function participantStatus(chat, id) {
+        const s = chat.roleplay, state = s.story_state, player = id === storyPlayerId(chat);
+        const card = player ? playerCard(s) : s.characters[id];
+        const runtime = player ? state.player_state : state.characters[id];
+        const present = player ? runtime.status !== "absent" : state.scene.present_character_ids.includes(id);
+        if (!card || !open(chat, card.name, "Correct current state", () => {
+            closeEditors();
+            settings(chat, "person", id);
+        })) return;
+        const portrait = avatarSource(card);
+        if (portrait) fields.append(Object.assign(new Image(), {src:portrait, alt:card.name, className:"rp-profile-image"}));
+        fields.append(node("strong", t(present ? "Present" : "Absent")));
+        for (const value of [card.identity, runtime?.state_text, runtime?.location, runtime?.emotion,
+            runtime?.current_action, ...(runtime?.condition || []),
+            ...(runtime?.state_fields || []).map(field => `${field.label} · ${field.value}`)]) {
+            if (value) fields.append(node("p", value));
+        }
+        if (!player && present && s.character.id !== id) fields.append(button("Speak next", () => {
+            closeEditors();
+            next.value = id;
+            next.onchange();
+        }));
     }
     const setup = $("#rpSetup"), branches = $("#rpBranches"), book = $("#rpWorld");
-    setup.onclick = () => settings(current);
-    branches.onclick = () => tree(current);
-    book.onclick = () => settings(current, "world");
-    let editing, autoplay, pendingTask, owner, changing = false, generationContext = null;
+    setup.onclick = () => { journal.close(); settings(current); };
+    branches.onclick = () => { journal.close(); tree(current); };
+    $("#rpMemory").onclick = () => { journal.close(); settings(current, "memory"); };
+    $("#rpAgenda").onclick = () => { journal.close(); settings(current, "agenda"); };
+    $("#rpOutline").onclick = () => { journal.close(); settings(current, "outline"); };
+    book.onclick = () => { journal.close(); settings(current, "world"); };
+    let editing, autoplay, paused, pendingTask, owner, changing = false, generationContext = null;
+    const cancelling = new WeakMap();
     errors.no_speaker = t("Choose a character present in this scene.");
     errors.player_choice = t("The scene needs a decision from you.");
     const notice = (chat, message) => {
@@ -171,6 +220,14 @@ const storyDesk = (() => {
         parent.append(label);
         return el;
     }
+    function choice(parent, title, values, initial) {
+        const label = node("label"), select = node("select");
+        for (const [value, text] of Object.entries(values)) select.add(new Option(t(text), value));
+        select.value = initial;
+        label.append(node("span", t(title)), select);
+        parent.append(label);
+        return select;
+    }
     function fold(parent, title, open = false) {
         const d = node("details");
         d.open = open;
@@ -206,6 +263,7 @@ const storyDesk = (() => {
     function presenceCard(chat, card, present, isPlayer = false) {
         const button = node("button", "", "rp-presence-card");
         button.type = "button";
+        button.disabled = !live(chat) || !!autoplay || !!pendingTask;
         button.draggable = true;
         button.dataset.presenceId = card.id;
         button.dataset.presenceRole = isPlayer ? "player" : "character";
@@ -255,7 +313,7 @@ const storyDesk = (() => {
         }
     }
     async function setPlayerPresence(chat, status) {
-        if (!live(chat) || !chat.roleplay) return;
+        if (!live(chat) || !chat.roleplay || autoplay || pendingTask) return;
         const source = structuredClone(chat.roleplay);
         source.story_state.player_state = {...source.story_state.player_state, status};
         try {
@@ -268,7 +326,7 @@ const storyDesk = (() => {
         } catch (error) { fail(chat, error); }
     }
     async function setPresence(chat, id, status) {
-        if (!live(chat) || !chat.roleplay || !id) return;
+        if (!live(chat) || !chat.roleplay || !Object.hasOwn(chat.roleplay.characters, id) || autoplay || pendingTask) return;
         const source = structuredClone(chat.roleplay);
         const ids = new Set(source.story_state.scene.present_character_ids || []);
         if (status === "present") ids.add(id);
@@ -288,9 +346,40 @@ const storyDesk = (() => {
             roleplay.show(chat);
         } catch (error) { fail(chat, error); }
     }
+    function portraitField(parent, card) {
+        const row = node("div", "", "rp-portrait-tools");
+        const preview = Object.assign(new Image(), {className:"rp-avatar-preview", alt:t("Character portrait")});
+        const upload = Object.assign(node("input"), {type:"file", hidden:true, accept:"image/png,image/jpeg,image/webp"});
+        const replace = button("Change portrait", () => upload.click());
+        const remove = button("Remove portrait", () => { delete card.avatar_data_url; refresh(); });
+        function refresh() {
+            const source = avatarSource(card);
+            if (source) preview.src = source;
+            else preview.removeAttribute("src");
+            preview.hidden = !source;
+            remove.hidden = !card.avatar_data_url;
+        }
+        upload.onchange = async () => {
+            const file = upload.files[0];
+            upload.value = "";
+            if (!file) return;
+            const save = parent.closest("#rpDialog") ? $("#rpStart") : apply;
+            replace.disabled = save.disabled = true;
+            try {
+                card.avatar_data_url = await roleplay.avatarDataUrl(file);
+                refresh();
+            } catch {
+                (save === apply ? warning : $("#rpFeedback")).textContent = t("Cannot read this portrait.");
+            } finally { if (row.isConnected) replace.disabled = save.disabled = false; }
+        };
+        row.append(preview, replace, remove, upload);
+        parent.append(row);
+        refresh();
+    }
     function characterFields(parent, card) {
         const name = field(parent, "Character name", card.name, 0, 200);
         const identity = field(parent, "Character description", card.identity, 2, 240000);
+        portraitField(parent, card);
         const extra = fold(parent, t("Character details"));
         const controls = Object.entries({appearance:"Appearance", personality:"Personality",
             background:"Background", speech_style:"Speech style", behavior_rules:"Rules, one per line",
@@ -330,9 +419,8 @@ const storyDesk = (() => {
         const {speaker, known, visibility, intent, control, observations} = row;
         return {speaker, known, visibility, intent, control, observations};
     }
-    function stateChanges(chat, row) {
-        if (!row?.before || !row?.after || !chat.states?.[row.before] || !chat.states?.[row.after]) return [];
-        const before = chat.states[row.before], after = chat.states[row.after], changes = [];
+    function stateChanges(row, before, after) {
+        const changes = [];
         const speaker = row.speaker || after.active_character_id;
         const beforeRuntime = before.story_state?.characters?.[speaker] || {};
         const afterRuntime = after.story_state?.characters?.[speaker] || {};
@@ -359,7 +447,16 @@ const storyDesk = (() => {
         const absent = s.story_state.player_state.status === "absent";
         if (!absent) known.push(s.persona.id);
         const before = remember(chat, s);
-        Object.assign(user, {before, known, intent:absent || s.autoplay_config?.mode === "story_control" ? "story_control" : "character"});
+        const selectedIntent = roleplay.storedTurnIntent?.(chat) ||
+            roleplay.normalizeTurnIntent?.($("#rpTurnIntent")?.value || "auto") || "auto";
+        const intent = roleplay.effectiveTurnIntent?.(s, selectedIntent)
+            || (absent || selectedIntent === "story_control" ? "story_control" : "character");
+        Object.assign(user, {
+            before, known, intent,
+            roleplay_turn_intent:selectedIntent,
+            control:intent === "story_control"
+        });
+        chat.roleplay_turn_intent = selectedIntent;
         Object.assign(answer, {before, known, speaker:s.character.id, speakerName:s.character.name, messageId:uid()});
     }
     function commit(chat, stream, part) {
@@ -403,20 +500,26 @@ const storyDesk = (() => {
         fields.replaceChildren();
         editing = null;
     }
-    function stop() {
-        autoplay = null;
+    function cancelTask() {
         if (pendingTask) {
+            cancelling.set(owner, pendingTask);
             request("/cancel", pendingTask).catch(() => {});
             pendingTask = null;
         }
+    }
+    function stop() {
+        autoplay = null;
+        cancelTask();
         play.textContent = t("Autoplay");
     }
     function display(chat) {
         if (owner !== chat) {
             stop();
+            paused = null;
             closeEditors();
             owner = chat;
         }
+        storyInput.sync(chat);
         const s = chat.roleplay, choices = $("#rpChoices");
         choices.replaceChildren();
         choices.hidden = true;
@@ -425,7 +528,14 @@ const storyDesk = (() => {
             return;
         }
         renderPresence(chat);
-        for (const button of [setup, branches, book]) button.disabled = streams.has(chat) || !!autoplay;
+        if (paused && (paused.session !== s || streams.has(chat))) paused = null;
+        play.textContent = t(autoplay ? "Pause" : paused ? "Resume autoplay" : "Autoplay");
+        $("#rpStop").hidden = !autoplay && !paused;
+        $("#rpStep").hidden = !!autoplay;
+        for (const button of [
+            setup, $("#rpLibraryOpen"), branches, book, $("#rpIllustrateQuick"), $("#rpPackQuick"),
+            $("#rpMemory"), $("#rpAgenda"), $("#rpOutline"), $("#rpStep"), $("#rpChatTools")
+        ]) button.disabled = streams.has(chat) || !!autoplay || !!pendingTask || cancelling.has(chat);
         branches.title = `${chat.routeName || t("Main route")} · ${1 + (chat.branches?.length || 0)}`;
         book.title = `${t("World book")} · ${s.world_book.entries.length}`;
         const present = cards(s).filter(c => s.story_state.scene.present_character_ids.includes(c.id));
@@ -434,8 +544,8 @@ const storyDesk = (() => {
         const mode = s.autoplay_config?.speaker_mode || "current";
         next.value = mode === "current" ? s.character.id : ":" + mode;
         next.hidden = present.length < 2;
-        next.disabled = streams.has(chat) || !!autoplay;
-        play.disabled = !autoplay && streams.has(chat);
+        next.disabled = streams.has(chat) || !!autoplay || !!pendingTask;
+        play.disabled = autoplay ? !!autoplay.pausing : streams.has(chat) || !!pendingTask || cancelling.has(chat);
         if (!chat.turns.some(r => r.role === "user") && chat.suggestions?.length) {
             choices.hidden = false;
             for (const line of chat.suggestions) choices.append(button(line, () => {
@@ -458,7 +568,7 @@ const storyDesk = (() => {
         await archive.save(chat);
     };
     async function change(chat, action) {
-        if (changing || !live(chat) || autoplay) return;
+        if (changing || !live(chat) || autoplay || pendingTask) return;
         changing = true;
         const start = chat.roleplay;
         try {
@@ -551,11 +661,27 @@ const storyDesk = (() => {
         });
     }
     function actions(chat, row, parent) {
-        const changes = stateChanges(chat, row);
-        if (changes.length) {
+        if (row.before && row.after) {
             const detail = node("details", "", "story-state-changes");
-            detail.append(node("summary", `${t("State changes")} · ${changes.length}`), ...changes.map(item => node("div", item)));
-            detail.append(button("Correct current state", () => settings(chat, "cast")));
+            const title = node("summary", t("State changes"));
+            detail.append(title);
+            detail.ontoggle = async () => {
+                if (!detail.open || detail.childElementCount > 1) return;
+                detail.append(node("small", t("Working")));
+                try {
+                    const [before, after] = await Promise.all([recall(chat, row.before), recall(chat, row.after)]);
+                    if (!detail.isConnected || current !== chat) return;
+                    const changes = stateChanges(row, before, after);
+                    title.textContent = `${t("State changes")} · ${changes.length}`;
+                    detail.replaceChildren(title, ...changes.map(item => node("div", item)),
+                        button("Correct current state", () => settings(chat, "person", row.speaker)));
+                } catch (error) {
+                    if (detail.isConnected && current === chat) {
+                        detail.replaceChildren(title);
+                        fail(chat, error);
+                    }
+                }
+            };
             parent.append(detail);
         }
         if (row.scene_prompt) {
@@ -588,7 +714,7 @@ const storyDesk = (() => {
         parent.append(menu);
     }
     function open(chat, name, label, action) {
-        if (!live(chat) || autoplay) return false;
+        if (!live(chat) || autoplay || pendingTask) return false;
         editing = chat;
         fields.replaceChildren();
         warning.textContent = "";
@@ -845,10 +971,10 @@ const storyDesk = (() => {
         };
         return box;
     }
-    function settings(chat, focus = "cast") {
+    function settings(chat, focus = "cast", personId) {
         const s = structuredClone(chat.roleplay), state = s.story_state, scene = state.scene;
         const people = [], commits = [];
-        if (!open(chat, "Story settings", "Apply to story", () => {
+        function commitSettings() {
             const list = people.filter(p => p.box.isConnected);
             const present = list.filter(p => p.present.checked);
             if (!present.length || list.length > 20) throw new Error("no_speaker");
@@ -869,14 +995,14 @@ const storyDesk = (() => {
             state.player_state = {...avatar, status:here.checked ? "present" : "absent"};
             s.director_config.allow_time_advance = advance.checked;
             s.director_config.summary_every_turns = Number(interval.value);
-            s.autoplay_config.mode = control.checked ? "story_control" : "manual";
             for (const p of list) {
                 for (const entry of p.imports) {
                     if (!s.world_book.entries.some(row => row.id === entry.id)) s.world_book.entries.push(entry);
                 }
             }
             return saveSettings(chat, s);
-        })) return;
+        }
+        if (!open(chat, "Story settings", "Apply to story", commitSettings)) return;
         const setting = fold(fields, t("Scene"), focus === "cast");
         setting.id = "rpSceneSettings";
         const compact = node("div", "", "rp-scene-grid");
@@ -891,28 +1017,25 @@ const storyDesk = (() => {
         const player = fold(fields, s.persona.name + " · " + t("Your role"));
         const name = field(player, "Your name", s.persona.name, 0, 200);
         const identity = field(player, "Your role", s.persona.identity, 2);
+        portraitField(player, s.persona);
         const persona = Object.entries({appearance:"Appearance", personality:"Personality", relationship_seed:"Initial relationship"})
             .map(([key,label]) => [key, field(player, label, s.persona[key], 2)]);
         const playerState = runtimeFields(player, state.player_state);
         const here = check(player, "Player present", state.player_state.status !== "absent");
-        const control = check(player, "Direct the scene instead of speaking as the player", s.autoplay_config.mode === "story_control");
         const actors = node("div"), actions = node("div", "", "prompt-tools");
         actors.id = "rpPeople";
+        actions.id = "rpLibrarySettings";
         function add(card, fresh = false) {
             const box = fold(actors, card.name || t("New character"), fresh || (focus === "cast" && s.active_character_id === card.id));
             const present = check(box, "In this scene", fresh || scene.present_character_ids.includes(card.id));
             const read = characterFields(box, card);
-            const runtime = runtimeFields(box, state.characters[card.id] || {});
-            box.append(button("Generate state image", async event => {
+            const runtime = runtimeFields(box, state.characters[card.id] || {state_fields:card.initial_state_fields});
+            if (!chat.ticket) box.append(button("Generate state image", async event => {
                 const trigger = event.currentTarget;
                 trigger.disabled = true;
                 try {
-                    const editedCard = read(), editedRuntime = runtime();
-                    s.characters[card.id] = editedCard;
-                    state.characters[card.id] = editedRuntime;
-                    if (s.active_character_id === card.id) s.character = editedCard;
-                    const prompt = stateImagePrompt(editedCard, editedRuntime, stage.__lang);
-                    if (await saveSettings(chat, s)) startRoleplayGeneration(chat, "state_image", card.id, prompt);
+                    const prompt = stateImagePrompt(read(), runtime(), stage.__lang);
+                    if (await commitSettings()) startRoleplayGeneration(chat, "state_image", card.id, prompt);
                 } catch (error) { fail(chat, error); }
                 finally { if (trigger.isConnected) trigger.disabled = false; }
             }));
@@ -931,6 +1054,7 @@ const storyDesk = (() => {
         if (!chat.ticket) archive.call({action:"characters"}).then(result => {
             if (editing !== chat || !actors.isConnected || !result.characters.length) return;
             const select = node("select");
+            select.id = "rpCastLibrary";
             select.ariaLabel = t("Local characters");
             select.append(new Option(t("Add from local characters"), ""),
                 ...result.characters.map(c => new Option(c.name, c.id)));
@@ -956,7 +1080,11 @@ const storyDesk = (() => {
         plan.ontoggle = () => {
             if (plan.open && plan.childElementCount === 1) outline(chat, s, commits, plan);
         };
-        const target = focus === "world" && world;
+        const target = focus === "person" ? (personId === s.persona.id ? player : people.find(p => p.id === personId)?.box)
+            : focus === "world" ? world
+            : focus === "memory" ? $("#rpMemories")
+            : focus === "agenda" ? $("#rpAgendaSettings")
+            : focus === "outline" ? plan : null;
         if (target) {
             target.open = true;
             requestAnimationFrame(() => {
@@ -964,15 +1092,137 @@ const storyDesk = (() => {
             });
         }
     }
+    function openLibrary(chat) {
+        if (!chat?.roleplay || editing || !live(chat)) return;
+        const original = chat.roleplay;
+        let selected, revision = 0;
+        async function add(card) {
+            if (!card || !live(chat) || chat.roleplay !== original || !preview.isConnected || !edit.open) return;
+            const s = structuredClone(original);
+            if (cards(s).length >= 20) {
+                warning.textContent = t("A story can have up to 20 characters.");
+                return;
+            }
+            const id = Object.hasOwn(s.characters, card.id) || s.persona.id === card.id ? uid() : card.id;
+            s.characters[id] = {...card, id};
+            s.story_state.scene.present_character_ids.push(id);
+            for (const entry of card.world_book?.entries || []) {
+                s.world_book.entries.push({...entry, id:uid(),
+                    visible_to:(entry.visible_to || []).map(key => key === card.id ? id : key)});
+            }
+            if (await saveSettings(chat, s)) notice(chat, `${card.name} · ${t("Added to this scene.")}`);
+        }
+        if (!open(chat, "Character library", "Add to current story", () => add(selected))) return;
+        apply.disabled = true;
+        const tools = node("div", "", "prompt-tools"), preview = node("div", "", "rp-library-preview");
+        fields.append(tools, preview);
+        const studio = button("Studio characters", () => studioStories.chooseForStory(chat, add), "rpCastStudio");
+        if (chat.ticket) {
+            tools.append(studio);
+            apply.hidden = true;
+            studio.click();
+            return;
+        }
+        const select = node("select"), file = Object.assign(node("input"), {
+            type:"file", accept:".json,.png,application/json,image/png", hidden:true, id:"rpCastFile"
+        });
+        select.id = "rpCastLibrary";
+        select.ariaLabel = t("Local characters");
+        select.disabled = true;
+        select.add(new Option(t("Loading characters…"), ""));
+        tools.append(select, button("Import card", () => file.click()), file, studio);
+        async function choose(load) {
+            const seq = ++revision;
+            selected = null;
+            apply.disabled = true;
+            preview.replaceChildren();
+            warning.textContent = "";
+            if (!load) return;
+            try {
+                const {character:card} = await load();
+                if (seq !== revision || !preview.isConnected || !edit.open) return;
+                selected = card;
+                const source = avatarSource(card);
+                if (source) preview.append(Object.assign(new Image(), {src:source, alt:t("Character portrait")}));
+                preview.append(node("h3", card.name), node("p", card.identity || card.personality || ""),
+                    node("small", `${t("World book")} · ${card.world_book?.entries?.length || 0}`));
+                apply.disabled = false;
+            } catch (err) {
+                if (seq === revision && preview.isConnected) fail(chat, err);
+            }
+        }
+        select.onchange = () => choose(select.value && (() => archive.call({action:"character", id:select.value})));
+        file.onchange = () => {
+            const card = file.files[0];
+            file.value = "";
+            if (card) { select.value = ""; choose(() => roleplay.readFile(card, false)); }
+        };
+        archive.call({action:"characters"}).then(({characters}) => {
+            if (!preview.isConnected) return;
+            for (const card of characters) select.add(new Option(card.name, card.id));
+            select.options[0].text = t(characters.length ? "Add from local characters" : "No roleplay cards in this library.");
+            select.disabled = !characters.length;
+            if (!revision && edit.open) select.focus();
+        }).catch(err => {
+            if (!preview.isConnected) return;
+            select.options[0].text = t("Could not load local characters. You can still create one.");
+            fail(chat, err);
+        });
+    }
+    function agendaFields(row, item, s, roster, fresh) {
+        const kind = choice(row, "Obligation type", {task:"Task", promise:"Promise", foreshadowing:"Foreshadowing"}, item.kind || "task");
+        const status = choice(row, "Status", {pending:"pending", active:"active", completed:"completed", cancelled:"Cancelled"}, item.status || "pending");
+        const condition = field(row, "Complete when", item.condition, 2, 500);
+        const note = field(row, "Progress note", item.note, 2, 700);
+        const present = [...s.story_state.scene.present_character_ids];
+        if (s.story_state.player_state.status !== "absent") present.push(s.persona.id);
+        function group(title, selected) {
+            const box = fold(row, t(title), fresh);
+            const choices = roster().map(person => [person.id, check(box, person.name, selected.includes(person.id))]);
+            return () => choices.filter(([, el]) => el.checked).map(([id]) => id);
+        }
+        const participants = group("Participants", item.participant_ids || [s.active_character_id]);
+        const known = group("Who knows this?", item.known_by || present);
+        if (item.source?.evidence) row.append(node("blockquote", item.source.evidence));
+        if (item.progress?.length) {
+            const log = fold(row, t("Progress"));
+            for (const event of item.progress) log.append(node("p", [t(event.status), event.note, event.evidence].filter(Boolean).join(" · ")));
+        }
+        return out => {
+            const known_by = known(), participant_ids = participants();
+            const changed = fresh || item.title !== out.title || kind.value !== item.kind || status.value !== item.status ||
+                condition.value !== item.condition || note.value !== item.note ||
+                JSON.stringify(known_by) !== JSON.stringify(item.known_by) ||
+                JSON.stringify(participant_ids) !== JSON.stringify(item.participant_ids);
+            if (!changed) return;
+            const source = {origin:"manual", branch_id:s.active_branch_id, turn_id:s.active_turn_id, chapter_id:s.chapters.active_id};
+            Object.assign(out, {kind:kind.value, status:status.value, condition:condition.value, note:note.value,
+                known_by, participant_ids, source:fresh ? source : item.source, revision:(item.revision || 0)+1,
+                updated_at:new Date().toISOString(), progress:[...(item.progress || []), {
+                    ...source, known_by, status:status.value, note:note.value
+                }]});
+        };
+    }
     function resources(s, commits, roster) {
         const agenda = s.story_state.agenda ??= {items:[]};
         for (const [title, store, key, prop] of [["Memories",s.memory_store,"items","text"],
             ["Chapters",s.chapters,"items","summary"], ["Open threads",agenda,"items","title"]]) {
             const box = fold(fields, `${t(title)} · ${store[key].length}`);
-            if (prop === "text") box.id = "rpMemories";
+            box.id = prop === "text" ? "rpMemories" : prop === "title" ? "rpAgendaSettings" : "rpChapters";
             box.ontoggle = () => {
                 if (!box.open || box.childElementCount > 1) return;
                 const entries = node("div"), editors = [];
+                const search = node("input");
+                search.type = "search";
+                search.placeholder = search.ariaLabel = t("Search story entries");
+                search.oninput = () => {
+                    const query = search.value.trim().toLowerCase();
+                    for (const editor of editors) {
+                        const text = [...editor.row.querySelectorAll("input,textarea")].map(el => el.value).join("\n");
+                        editor.row.hidden = !text.toLowerCase().includes(query);
+                    }
+                };
+                box.append(search);
                 let mergeDraft = null;
                 const add = (item, fresh = false) => {
                     const row = fold(entries, (item.title || item[prop] || t("New entry")).slice(0, 65), fresh);
@@ -991,7 +1241,9 @@ const storyDesk = (() => {
                     }
                     const heading = prop === "summary" && field(row, "Chapter title", item.title);
                     const currentChapter = prop === "summary" && check(row, "Active chapter", item.id === store.active_id);
-                    const done = prop === "title" && check(row, "Completed", item.status === "completed");
+                    const obligation = prop === "title" && agendaFields(row, item, s, roster, fresh);
+                    const keywords = enabled && field(row, "Keywords", (item.keywords || []).join(", "));
+                    const aliases = enabled && field(row, "Aliases", (item.aliases || []).join(", "));
                     if (currentChapter) currentChapter.onchange = () => {
                         for (const other of editors) if (other.currentChapter !== currentChapter) other.currentChapter.checked = false;
                     };
@@ -1008,14 +1260,23 @@ const storyDesk = (() => {
                     value.oninput = refresh;
                     if (enabled) enabled.onchange = refresh;
                     if (status) status.onchange = refresh;
-                    if (select) select.onchange = () => {};
                     editors.push({row, select, value, enabled, locked, pinned, status, currentChapter, access, read:() => {
                         const out = {...item, [prop]:value.value.trim()};
                         if (prop !== "summary" && !out[prop]) throw new Error("invalid_entry");
                         if (enabled) Object.assign(out, access(), {enabled:enabled.checked, locked:locked.checked,
                             pinned:pinned.checked, status:status.value});
+                        if (enabled) {
+                            for (const [key, el] of [["keywords", keywords], ["aliases", aliases]]) {
+                                if (el.value !== (item[key] || []).join(", "))
+                                    out[key] = el.value.split(/[,，]/).map(word => word.trim()).filter(Boolean);
+                            }
+                            if (status.value === "active" && item.status !== "active") {
+                                out.merged_into = "";
+                                out.invalid_reason = "";
+                            }
+                        }
                         if (heading) out.title = heading.value;
-                        if (done && done.checked !== (item.status === "completed")) out.status = done.checked ? "completed" : "pending";
+                        if (obligation) obligation(out);
                         if (currentChapter?.checked) store.active_id = item.id;
                         return out;
                     }});
@@ -1051,7 +1312,7 @@ const storyDesk = (() => {
                         store.items = store.items.map(item => before.get(item.id) || item);
                         delete store.maintenance_undo;
                         warning.textContent = t("Last memory change undone. Apply the story settings to save it.");
-                        box.replaceChildren();
+                        box.replaceChildren(box.firstChild);
                         box.open = true;
                         box.ontoggle();
                     };
@@ -1061,6 +1322,10 @@ const storyDesk = (() => {
                 box.append(entries, button("New entry", () => add({id:uid(), branch_id:s.active_branch_id, source:"manual"}, true)));
                 commits.push(() => {
                     const current = editors.filter(e => e.row.isConnected).map(e => e.read());
+                    if (prop === "title" && JSON.stringify(store[key]) !== JSON.stringify(current)) {
+                        store.revision = (store.revision || 0)+1;
+                        delete store.undo;
+                    }
                     if (prop !== "text" || !mergeDraft) { store[key] = current; return; }
                     const selectedIds = new Set(mergeDraft.rows.filter(e => e.row.isConnected).map(e => e.read().id));
                     const selectedRows = current.filter(item => selectedIds.has(item.id));
@@ -1080,13 +1345,17 @@ const storyDesk = (() => {
             };
         }
     }
-    async function infer(chat, action, prompt) {
+    async function infer(chat, action, prompt, previous = "") {
+        if (pendingTask || cancelling.has(chat) || !live(chat)) throw new Error("busy");
         const original = chat.roleplay, rows = plain(chat).filter(r => !r.incomplete && !r.failed).slice(-127);
         const task = {request_id:uid(), chat:chat.id};
         pendingTask = task;
         try {
+            const selectedIntent = roleplay.storedTurnIntent?.(chat) || "auto";
             const response = await request("/chat", {...task, roleplay:original, story_action:action, ...effortFor(chat),
-                turn_intent:original.autoplay_config?.mode, story_history:rows.map(metadata),
+                ...(previous ? {previous_draft:previous} : {}),
+                turn_intent:roleplay.effectiveTurnIntent?.(original, selectedIntent) || selectedIntent,
+                story_history:rows.map(metadata),
                 messages:[...rows.map(r => ({role:r.role, content:r.text})), {role:"user", content:prompt}],
                 ...(chat.ticket ? {ticket:chat.ticket} : {})});
             for await (const part of events(response)) {
@@ -1094,7 +1363,13 @@ const storyDesk = (() => {
                 if (part.done && pendingTask === task && live(chat) && chat.roleplay === original) return part;
             }
             throw new Error("cancelled");
-        } finally { if (pendingTask === task) pendingTask = null; }
+        } finally {
+            if (pendingTask === task) pendingTask = null;
+            if (cancelling.get(chat) === task) {
+                cancelling.delete(chat);
+                if (chat === current) { display(chat); update(); }
+            }
+        }
     }
     function outline(chat, s, commits, container) {
         let plan = structuredClone(s.story_outline), changed = false;
@@ -1166,15 +1441,17 @@ const storyDesk = (() => {
         pause_keyword:"Pause word found. Review the draft before sending.",
         review_required:"Continuity check did not pass. Review the draft before sending.",
         target_turns:"Autoplay complete.", director_failure:"The story update needs review."};
-    async function run(chat, preview) {
-        const token = autoplay = {chat};
+    async function run(chat, preview, single = false) {
+        if (!live(chat) || autoplay || pendingTask || reading) return;
+        if (input.value.trim() || pending.length) return notice(chat, t("Send or clear your draft before autoplay."));
+        const token = autoplay = {chat, turn:paused?.turn || 1};
+        paused = null;
         const config = chat.roleplay.autoplay_config;
-        play.textContent = t("Pause");
-        next.disabled = true;
-        for (const button of [setup, branches, book]) button.disabled = true;
-        const valid = () => autoplay === token && live(chat) && !input.value.trim() && !chat.error;
+        display(chat);
+        const valid = () => autoplay === token && live(chat) && !input.value.trim() && !pending.length && !chat.error;
         try {
-            for (let i = 1; valid() && i <= config.target_turns; i++) {
+            for (let i = token.turn; valid() && i <= config.target_turns; i++) {
+                token.turn = i;
                 notice(chat, `${t("Autoplay")} · ${i} / ${config.target_turns}`);
                 const result = await infer(chat, preview ? "draft" : "proxy", "Continue");
                 if (!valid()) return;
@@ -1186,6 +1463,11 @@ const storyDesk = (() => {
                 }
                 const outcome = await sendMessage(i);
                 if (autoplay !== token || !live(chat)) return;
+                if (outcome?.should_continue && (single || token.pausing)) {
+                    if (token.pausing) paused = {turn:i+1, session:chat.roleplay};
+                    notice(chat, t(single ? "One turn complete." : "Autoplay paused."));
+                    return;
+                }
                 if (!outcome?.should_continue) {
                     if (outcome) notice(chat, t(reasons[outcome.reason] || "Autoplay paused."));
                     else if (!chat.notice) notice(chat, t(reasons.director_failure));
@@ -1193,34 +1475,54 @@ const storyDesk = (() => {
                 }
             }
         } catch (e) { if (autoplay === token) fail(chat, e); }
-        finally { if (autoplay === token) { stop(); display(chat); } }
+        finally { if (autoplay === token) { stop(); display(chat); update(); } }
     }
+    $("#rpStep").onclick = () => run(current, false, true);
+    $("#rpStop").onclick = () => {
+        const running = !!autoplay;
+        paused = null;
+        stop();
+        if (running && active && !stopping) $("form").requestSubmit();
+        notice(current, t("Autoplay stopped."));
+        display(current);
+        update();
+    };
     play.onclick = () => {
         const chat = current;
         if (autoplay) {
+            if (active) {
+                autoplay.pausing = true;
+                play.disabled = true;
+                notice(chat, t("Pausing after this reply."));
+                return;
+            }
+            paused = {turn:autoplay.turn, session:chat.roleplay};
             stop();
-            if (active && !stopping) $("form").requestSubmit();
             notice(chat, t("Autoplay paused."));
             display(chat);
             return;
         }
-        if (input.value.trim()) return notice(chat, t("Send or clear your draft before autoplay."));
+        if (paused) return run(chat, false);
+        if (input.value.trim() || pending.length) return notice(chat, t("Send or clear your draft before autoplay."));
         const s = structuredClone(chat.roleplay), cfg = s.autoplay_config;
         async function start(preview) {
             if (!rounds.checkValidity() || !live(chat)) return rounds.reportValidity();
             cfg.target_turns = Number(rounds.value);
+            cfg.initiative = initiative.value;
+            cfg.reply_length = length.value;
             cfg.continuous = false;
             cfg.chapter_goal = goal.value;
             cfg.guidance = {...cfg.guidance, goal:direction.value, enabled:!!direction.value.trim(),
                 pause_keywords:pause.value.split("\n").filter(Boolean), revision:cfg.guidance.revision+1};
-            await saveSettings(chat, s);
-            if (live(chat) && !edit.open && !chat.error) await run(chat, preview);
+            if (await saveSettings(chat, s)) await run(chat, preview);
         }
         if (!open(chat, "Autoplay", "Start autoplay", () => start(false))) return;
         fields.append(node("p", t("Each turn drafts your input, plays the scene and updates story notes. Switch chats to pause.")));
         if (remote) fields.append(node("p", t("Autoplay sends multiple requests per turn to your API.")));
         const rounds = field(fields, "Turns (1–100)", cfg.target_turns || 5);
         Object.assign(rounds, {type:"number", required:true, min:1, max:100});
+        const initiative = choice(fields, "Initiative", {cautious:"Cautious", balanced:"Balanced", proactive:"Proactive"}, cfg.initiative);
+        const length = choice(fields, "Reply length", {short:"Short", standard:"Standard", detailed:"Detailed"}, cfg.reply_length);
         const direction = field(fields, "Direction for the player", cfg.guidance.goal, 3, 1000);
         const pause = field(fields, "Pause words, one per line", cfg.guidance.pause_keywords.join("\n"), 2);
         const goal = field(fields, "Chapter goal", cfg.chapter_goal, 2, 1000);
@@ -1249,6 +1551,41 @@ const storyDesk = (() => {
         const prompt = field(fields, "Visible scene", result.prompt, 9, 24000);
         fields.append(node("p", t("Review the proposed scene image before creating it.")));
     }
+    async function exportPack(chat) {
+        if (chat.ticket || !confirm(t("Export reusable settings without dialogue history, memories or pictures?"))) return;
+        try {
+            const pack = await archive.call({action:"export_pack", id:chat.id, name:chat.name || chat.roleplay.character.name,
+                opening:chat.roleplay.character.first_message, suggestions:chat.suggestions,
+                system_prompt:chat.system_prompt, roleplay:chat.roleplay});
+            if (live(chat)) roleplay.download(pack, `${pack.name} · ${t("Story pack")}`);
+        } catch (err) { fail(chat, err); }
+    }
+    function importStory() {
+        closeEditors();
+        $("#rpNew").click();
+        $("#rpResume").click();
+    }
+    $("#rpIllustrateQuick").onclick = () => {
+        const chat = current;
+        picture(chat).catch(error => fail(chat, error));
+    };
+    $("#rpPackQuick").onclick = () => {
+        const chat = current;
+        if (chat.ticket || !open(chat, "Story pack", "Export story pack", () => exportPack(chat))) return;
+        fields.append(button("Import story or story pack", importStory));
+    };
+    $("#rpChatTools").textContent = t("Chat tools");
+    $("#rpChatTools").onclick = () => {
+        const chat = current;
+        if (!open(chat, "Chat tools", "", null)) return;
+        const actions = node("div", "", "story-tools");
+        if (!chat.ticket) actions.append(button("Export story", roleplay.downloadStory), button("Import story or story pack", importStory));
+        actions.append(button("Full conversation history", () => {
+            tree(chat);
+            fields.querySelector(".story-log")?.scrollIntoView({block:"start"});
+        }), button("Chat options", () => { closeEditors(); archive.manage(chat, chat.name || chat.roleplay.character.name); }));
+        fields.append(actions);
+    };
     function tools(chat) {
         const el = $("#rpTools");
         el.replaceChildren();
@@ -1256,17 +1593,12 @@ const storyDesk = (() => {
         el.append(button("Story settings", () => { journal.close(); settings(chat); }));
         if (!chat.ticket) {
             el.append(button("Illustrate scene", () => picture(chat).catch(err => fail(chat,err)), "rpIllustrate"),
-                button("Export story pack", async () => {
-                    if (!confirm(t("Export reusable settings without dialogue history, memories or pictures?"))) return;
-                    try {
-                        const pack = await archive.call({action:"export_pack", id:chat.id, name:chat.name || chat.roleplay.character.name,
-                            opening:chat.roleplay.character.first_message, suggestions:chat.suggestions,
-                            system_prompt:chat.system_prompt, roleplay:chat.roleplay});
-                        if (live(chat) && journal.open) roleplay.download(pack, `${pack.name} · ${t("Story pack")}`);
-                    } catch (err) { fail(chat, err); }
-                }, "rpPack"));
+                button("Export story pack", () => exportPack(chat), "rpPack"));
         }
     }
-    return {show:display, tools, library, reset, companions:() => Array.from(group.children, row => row.read()),
+    return {show:display, tools, library, reset, openLibrary, infer, cancelTask, imageSource,
+        busy:() => !!autoplay || !!pendingTask || cancelling.has(current),
+        cancelling:() => cancelling.has(current),
+        companions:() => Array.from(group.children, row => row.read()),
         actions, codec, metadata, begin, commit, avatarSource, decorateMessage};
 })();

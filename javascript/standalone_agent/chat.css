@@ -38,7 +38,7 @@ aside{width:242px;background:var(--rail);padding:22px 15px;display:flex;flex-dir
 #rpNew svg{width:18px;stroke:var(--primary);fill:none;stroke-width:1.7;stroke-linejoin:round}
 #castOpen,.cast-review{display:block;margin:6px 0;padding:7px 12px;background:var(--tint);color:var(--accent);font-size:14px}
 #rpQuick{margin-top:12px;color:var(--accent);font-size:14px}
-.roleplaying :is(#create,#attach,#folder,[data-file-workspace-indicator],#files){display:none!important}
+.roleplaying :is(#create,#folder,[data-file-workspace-indicator]){display:none!important}
 #rpStrip{display:flex;align-items:center;flex-wrap:wrap;gap:0 12px;padding:10px max(4%,calc(50% - 380px));background:var(--rail);font-size:14px}
 #rpStrip div{display:flex;min-width:0;align-items:baseline;gap:12px;flex:1}
 #rpStrip :is(strong,span){white-space:nowrap;text-overflow:ellipsis;overflow:hidden}

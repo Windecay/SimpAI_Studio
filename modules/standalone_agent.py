@@ -205,6 +205,45 @@ _COMPLETION_FIELDS = {
 }
 
 
+_REJECTION_LOG_LOCK = threading.Lock()
+
+
+def _message_shape(message):
+    """Structural summary for the local rejection log; never includes message text."""
+    if not isinstance(message, dict):
+        return {"type": type(message).__name__}
+    role = message.get("role")
+    role = role if isinstance(role, str) and re.fullmatch(r"[a-z_]{1,20}", role) else "other"
+    content = message.get("content")
+    shape = {"role": role, "content": type(content).__name__}
+    if isinstance(content, list):
+        parts = []
+        for part in content[:8]:
+            kind = part.get("type") if isinstance(part, dict) else None
+            parts.append(kind if isinstance(kind, str) and re.fullmatch(r"[A-Za-z0-9_]{1,32}", kind) else "other")
+        shape["parts"] = parts
+    shape["keys"] = [key for key in message
+                     if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_]{1,40}", key)][:12]
+    return shape
+
+
+def _log_rejected_messages(directory, messages):
+    """Keep one bounded structural log so unknown client message shapes stay diagnosable."""
+    if not directory:
+        return
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = directory / "api_rejections.jsonl"
+        rows = [_message_shape(message) for message in (messages[:30] if isinstance(messages, list) else [])]
+        with _REJECTION_LOG_LOCK:
+            if path.exists() and path.stat().st_size >= 256 * 1024:
+                path.replace(directory / "api_rejections.jsonl.1")
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"at": int(time.time()), "messages": rows}, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
 def completion_request(body, agent):
     """Translate public Chat Completions options before loading or reserving a model."""
     for name in body:
@@ -248,11 +287,17 @@ def completion_request(body, agent):
                 echoed = message.pop("reasoning")
                 if echoed and not message.get("reasoning_content"):
                     message["reasoning_content"] = echoed
+            # Some clients keep assistant text as content parts; history replies are plain text.
+            if isinstance(message, dict) and message.get("role") == "assistant" and isinstance(message.get("content"), list):
+                parts = message["content"]
+                if parts and all(isinstance(part, dict) and isinstance(part.get("text"), str) for part in parts):
+                    message = dict(message, content="".join(part["text"] for part in parts))
             translated.append(message)
         data["messages"] = translated
     try:
         checked_messages(data.get("messages"), agent.vision)
     except (ValueError, TypeError, OSError) as exc:
+        _log_rejected_messages(agent.diagnostic_dir, data.get("messages"))
         problem = {
             "messages": "Expected 1 to 128 messages.",
             "role": "Unsupported message role.",
@@ -852,7 +897,26 @@ class Agent:
             if sources and self.vision and jobs and body.get("chat"):
                 types = media.kinds(jobs, body["chat"], sources)
                 body = {**body, "roleplay_media_parts": list(media.vision_parts(jobs, body["chat"], sources, types))}
-            yield from turn(self, body, task, _with_language_contract(custom, body.get("language", "en")))
+            events = turn(self, body, task, _with_language_contract(custom, body.get("language", "en")))
+            final = None
+            for part in events:
+                if part.get("done"):
+                    # Keep the terminal frame until the roleplay generator has
+                    # fully unwound. This releases every inference lease before
+                    # the optional model unload starts.
+                    final = part
+                    continue
+                yield part
+            if final is not None:
+                if (not self.remote and not body.get("story_action")
+                        and body.get("unload_after_chat") is True):
+                    # A failed cleanup must not discard a finished story.
+                    try:
+                        if not self.control("unload"):
+                            final["unload_skipped"] = True
+                    except Exception:
+                        final["unload_skipped"] = True
+                yield final
             return
         prompt = history[-1].get("content")
         if isinstance(prompt, list):

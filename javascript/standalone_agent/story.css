@@ -1,4 +1,33 @@
 #rpNext,#rpPlay{font:inherit;color:var(--accent);background:var(--panel);padding:5px 9px;border-radius:8px;border:0;max-width:160px}
+#rpTurnIntentWrap{display:inline-flex;align-items:center;gap:5px;min-width:0;color:var(--muted)}
+#rpTurnIntentWrap[hidden]{display:none}
+#rpTurnIntentWrap span{font-size:12px;white-space:nowrap}
+#rpTurnIntent{font:inherit;max-width:170px;padding:5px 7px;color:var(--accent);background:var(--panel);border:1px solid var(--line);border-radius:7px}
+#rpInputTools,.rp-autoplay-tools,.rp-portrait-tools,#rpPreviousWrap,#rpDraftReview{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+#rpInputTools{font-size:13px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.rp-autoplay-tools{margin-left:auto}
+#rpInputTools button,#rpDraftReview button{font-size:13px;line-height:1.5;padding:5px 7px;color:var(--accent);white-space:nowrap}
+#rpInputTools #rpStop,#rpDraftReview #rpDraftCancel{color:var(--error)}
+#rpPreviousWrap,#rpUnloadWrap{display:flex;align-items:center;font-size:13px;gap:4px;flex:none;white-space:nowrap;color:var(--muted);cursor:pointer}
+#rpPreviousWrap input,#rpUnloadWrap input{margin:0;width:15px;height:15px}
+.roleplaying .actions{flex-wrap:wrap}
+.roleplaying .actions button:not(#send){padding:5px 7px;font-size:13px}
+.roleplaying #usage{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rpDraftReview,#rpMentions{margin:5px 0;padding:6px 8px;font-size:13px;background:var(--rail);border-radius:6px}
+#rpDraftStatus{margin-right:auto;color:var(--muted)}
+#rpDraftPreview{order:2;flex-basis:100%;max-height:16dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+#rpDraftPreview:empty{display:none}
+#rpMentions{max-height:22dvh;overflow:auto;overscroll-behavior:contain}
+#rpMentions button{display:block;text-align:left;width:100%;padding:5px 8px;overflow-wrap:anywhere}
+#rpMentions button[aria-selected=true]{background:var(--tint);color:var(--accent)}
+#rpMentions small{display:block;color:var(--muted)}
+#rpCastLibrary{flex:1 1 200px;max-width:100%}
+.rp-library-preview{overflow-wrap:anywhere;white-space:pre-wrap}
+.rp-library-preview img{max-width:100%;max-height:230px;margin-top:14px;object-fit:contain;border-radius:6px}
+.rp-library-preview h3{margin:8px 0 0}
+.rp-portrait-tools img{width:56px;height:56px;border-radius:50%;margin:0}
+#rpLibrarySettings{align-items:center;flex-wrap:wrap}
+#rpLibrarySettings select{min-width:180px;max-width:100%}
 #rpNext:focus-visible,.story-actions summary:focus-visible{outline:2px solid var(--primary)}
 #rpStrip{display:grid;grid-template-columns:minmax(130px,24%) minmax(260px,1fr) auto;grid-template-areas:
   "identity presence next"
@@ -35,13 +64,16 @@
 .rp-card-preview>div{min-width:0;display:grid;gap:2px}
 .rp-card-preview strong,.rp-card-preview span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rp-card-preview span{font-size:12px;color:var(--muted)}
+.rp-studio-card-avatar{display:block;width:96px;height:96px;object-fit:cover;border-radius:12px;border:1px solid var(--line);margin:8px 0}
 .rp-reference-preview{display:flex;flex-wrap:wrap;gap:8px;margin:5px 0 10px}
 .rp-reference-item{position:relative;width:76px;height:76px}
 .rp-reference-item img{width:76px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
 .rp-reference-item button{position:absolute;right:2px;bottom:2px;padding:2px 5px;border:0;border-radius:5px;background:#000a;color:#fff;font-size:11px}
 .rp-reference-item button:hover,.rp-reference-item button:focus-visible{background:var(--accent)}
 .roleplay-message{border-left:3px solid var(--speaker-color,var(--accent));padding-left:14px}
-.roleplay-message-head{display:flex;align-items:center;gap:8px;margin-bottom:6px;color:var(--speaker-color,var(--accent));font-size:13px}
+.roleplay-message-head{display:flex;align-items:center;gap:8px;max-width:100%;margin-bottom:6px;padding:0;color:var(--speaker-color,var(--accent));font-size:13px}
+.roleplay-message-head:disabled{opacity:1}
+.rp-profile-image{display:block;max-width:100%;max-height:32dvh;object-fit:contain;margin-bottom:10px;border-radius:6px}
 .roleplay-message-head strong{font-weight:700}
 .roleplay-message-avatar{width:30px;height:30px;flex:none;border-radius:50%;object-fit:cover}
 .roleplay-message .reply-markdown{color:var(--ink)}
@@ -93,6 +125,15 @@
     "shortcuts shortcuts"
     "privacy privacy";gap:3px 6px;padding:5px 4%}
   #rpStrip :is(button,select){font-size:13px;padding:4px 6px}
+  #rpTurnIntentWrap{flex:1 1 auto}
+  #rpTurnIntentWrap span:first-child{display:none}
+  #rpTurnIntent{min-width:0;max-width:155px}
+  #rpInputTools,#rpInputTools .rp-autoplay-tools{gap:2px}
+  #rpInputTools button,.roleplaying .actions button:not(#send){padding:5px}
+  .roleplaying form{padding:9px}
+  .roleplaying .actions{gap:3px}
+  .roleplaying :is(#rpPreviousWrap,#rpUnloadWrap){order:1}
+  .roleplaying #send{order:2;margin-left:auto}
   #rpNext{max-width:36vw;min-width:0}
   #rpWorldSettings .prompt-tools input[type=search]{flex-basis:100%}
   #rpStrip #rpPresence{overflow-x:auto}

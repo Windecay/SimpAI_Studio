@@ -259,6 +259,13 @@ def _conversation(body, default):
         from modules.standalone_roleplay import snapshot
         from modules.standalone_history import routes
         record["roleplay"] = snapshot(body["roleplay"], body["id"])
+        legacy = record["roleplay"]["autoplay_config"].get("mode") == "story_control"
+        intent = body.get("roleplay_turn_intent", "story_control" if legacy else "auto")
+        if intent not in ("auto", "character", "story_control"):
+            raise ValueError("roleplay_turn_intent")
+        record["roleplay_turn_intent"] = intent
+        record["autoAttachPreviousImage"] = body.get("autoAttachPreviousImage") is True
+        record["unloadAfterChat"] = body.get("unloadAfterChat") is True
         record.update(routes(body, record["roleplay"], _turn))
     return record
 
@@ -482,6 +489,9 @@ class Conversations:
                 if "roleplay" in record and "characters" not in record["roleplay"]:
                     from modules.standalone_roleplay import snapshot
                     record["roleplay"] = snapshot(record["roleplay"], key)
+                if "roleplay" in record and "roleplay_turn_intent" not in record:
+                    from modules.standalone_history import restore_legacy_portraits
+                    restore_legacy_portraits(db, key, record)
                 return dict(id=key, revision=row[0], **record)
             rev = body["revision"]
             if type(rev) is not int or not 0 <= rev < 2**53:

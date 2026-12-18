@@ -4,7 +4,7 @@ const studioStories = (() => {
     const dialog = $("#rpStudioDialog"), status = $("#rpStudioStatus"), cards = $("#rpCards");
     const stories = $("#rpStories"), use = $("#rpUse"), pairing = $("#rpStudioPair");
     const preview = $("#rpPreview");
-    let serial = 0, ticket = "", mode = "", catalog = [], offset, timer, checking = false;
+    let serial = 0, ticket = "", mode = "", catalog = [], offset, timer, checking = false, casting = null;
     const call = async body => (await request("/roleplay", body)).json();
     const auth = ["pairing_required", "roleplay_scope_required", "invalid_agent_credential", "authorization_expired",
         "insufficient_scope", "credential_expired", "account_not_allowed", "identity_context_changed"];
@@ -23,7 +23,11 @@ const studioStories = (() => {
         $("#rpPast").hidden = $("#rpPicker").hidden = use.hidden = true;
         $("#rpReload").disabled = false;
     }
-    dialog.onclose = clear;
+    dialog.onclose = () => {
+        if (dialog.open) return;
+        casting = null;
+        clear();
+    };
     function lock(expired) {
         if (!expired) return;
         if (ticket === expired) {
@@ -44,6 +48,7 @@ const studioStories = (() => {
             }
         }
         if (lost.includes(current)) {
+            if (casting) dialog.close();
             $("#rpRecord").replaceChildren();
             $("#rpJournal").close();
             $("#promptDialog").close();
@@ -119,12 +124,17 @@ const studioStories = (() => {
             ticket = data.ticket;
             mode = data.mode;
             const privateMode = mode === "multi-user";
-            status.textContent = t(privateMode
+            if (casting && (casting.chat !== current || (casting.chat.ticket || "") !== (privateMode ? ticket : ""))) {
+                clear();
+                status.textContent = t("Choose a card from the same Studio identity as this story.");
+                return;
+            }
+            status.textContent = t(casting ? "Add to current story" : privateMode
                 ? "Private stories are saved separately. This Studio identity must stay authorized to read or continue them."
                 : "Select a card to copy its settings into your local draft. Studio keeps the original.");
             if (!more) {
                 cards.append(new Option(t("Choose a Studio character"), ""));
-                $("#rpPast").hidden = !data.stories?.length;
+                $("#rpPast").hidden = !!casting || !data.stories?.length;
                 for (const story of data.stories || []) stories.append(new Option(story.title, story.id));
                 $("#rpStudioPlayer").value = $("#rpPlayer").value;
                 $("#rpDisclosure").hidden = !privateMode || !remote;
@@ -138,7 +148,7 @@ const studioStories = (() => {
             $("#rpMoreCards").hidden = offset == null;
             $("#rpPicker").hidden = !catalog.length;
             if (!catalog.length) status.textContent += " " + t("No roleplay cards in this library.");
-            $("#rpAlias").hidden = !privateMode;
+            $("#rpAlias").hidden = !!casting || !privateMode;
             cards.disabled = $("#rpReload").disabled = $("#rpMoreCards").disabled = false;
             if (more && cards.value) await select();
         } catch (error) { fail(error, seq); }
@@ -154,10 +164,16 @@ const studioStories = (() => {
             if (seq !== serial || !dialog.open) return;
             const card = data.character;
             preview.append(node("h3", card.name));
+            const portrait = storyDesk.avatarSource(card);
+            if (portrait) {
+                const image = Object.assign(new Image(), {src:portrait, alt:t("Character portrait")});
+                image.className = "rp-studio-card-avatar";
+                preview.append(image);
+            }
             for (const value of [card.identity, card.personality]) if (value) preview.append(node("p", value));
             if (card.first_message) preview.append(node("blockquote", card.first_message));
             preview.append(node("small", `${t("World book")} · ${data.entries}`));
-            use.textContent = t(mode === "local" ? "Use this card" : "Start private story");
+            use.textContent = t(casting ? "Add to current story" : mode === "local" ? "Use this card" : "Start private story");
             use.hidden = false;
         } catch (error) { fail(error, seq); }
     }
@@ -165,6 +181,14 @@ const studioStories = (() => {
         const seq = ++serial;
         dialog.inert = true;
         try {
+            if (casting) {
+                const {chat, add} = casting;
+                const data = await call({action:"cast_card", story_id:chat.id, ticket, ...choice()});
+                if (!dialog.open || seq !== serial || current !== chat || chat.deleted) return;
+                dialog.close();
+                await add(data.character);
+                return;
+            }
             const data = existing ? {id:stories.value} : await call({action:"start", ticket, ...choice(),
                 persona:{name:$("#rpStudioPlayer").value, identity:$("#rpPersona").value},
                 location:$("#rpLocation").value, event:$("#rpEvent").value});
@@ -189,11 +213,16 @@ const studioStories = (() => {
         finally { dialog.inert = false; }
     }
     dialog.oncancel = event => { if (dialog.inert) event.preventDefault(); };
-    $("#rpStudio").onclick = () => { dialog.showModal(); load(); };
+    function chooseForStory(chat, add) {
+        casting = {chat, add};
+        dialog.showModal();
+        load();
+    }
+    $("#rpStudio").onclick = () => { casting = null; dialog.showModal(); load(); };
     $("#rpReload").onclick = () => load();
     $("#rpMoreCards").onclick = () => load(true);
     $("#rpContinue").onclick = () => open(true);
     cards.onchange = select;
     use.onclick = () => open(false);
-    return {lock, verify, denied};
+    return {lock, verify, denied, chooseForStory};
 })();

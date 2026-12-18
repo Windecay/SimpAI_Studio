@@ -25,6 +25,7 @@
   <script defer src="/workspace.js"></script>
   <script defer src="/roleplay.js"></script>
   <script defer src="/story.js"></script>
+  <script defer src="/story_input.js"></script>
   <script defer src="/studio_stories.js"></script>
   <script defer src="/cast_samples.js"></script>
   <script defer src="/cast.js"></script>
@@ -116,9 +117,13 @@
       </div>
       <section class="rp-shortcuts" aria-label="Story controls">
         <button id="rpSetup" type="button" aria-haspopup="dialog">Story settings</button>
-        <button id="rpBranches" type="button" aria-haspopup="dialog">Story branches</button>
+        <button id="rpLibraryOpen" type="button" aria-haspopup="dialog">Character library</button>
+        <button id="rpBranches" type="button" aria-haspopup="dialog">Story tree</button>
+        <button id="rpMemory" type="button" aria-haspopup="dialog">Memory</button>
+        <button id="rpAgenda" type="button" aria-haspopup="dialog">Story obligations</button>
+        <button id="rpOutline" type="button" aria-haspopup="dialog">Story outline</button>
         <button id="rpWorld" type="button" aria-haspopup="dialog">World book</button>
-        <button id="rpPlay" type="button">Autoplay</button>
+        <button id="rpPackQuick" type="button" aria-haspopup="dialog">Story pack</button>
         <button id="rpNotes" type="button" aria-haspopup="dialog">Story notes</button>
       </section>
       <p id="rpPrivacy" hidden></p>
@@ -209,12 +214,45 @@
           <button type="button" id="nativeOpen" hidden aria-haspopup="dialog">Background access</button>
           <button type="button" data-file-workspace-manage>⚙</button>
         </div>
+        <div id="rpInputTools" hidden>
+          <label id="rpTurnIntentWrap" class="rp-turn-intent" hidden title="Choose how roleplay input is interpreted.">
+            <span>Input mode</span>
+            <select id="rpTurnIntent" aria-label="Roleplay input mode">
+              <option value="auto">Auto · player state</option>
+              <option value="character">Player voice/action</option>
+              <option value="story_control">Story control</option>
+            </select>
+            <span id="rpTurnStatus" hidden>Player absent · directing</span>
+          </label>
+          <button id="rpMention" type="button">@ Memory</button>
+          <button id="rpPolish" type="button">Polish input</button>
+          <button id="rpDraft" type="button">Draft player input</button>
+          <button id="rpIllustrateQuick" type="button">Illustrate scene</button>
+          <div class="rp-autoplay-tools">
+            <button id="rpPlay" type="button">Autoplay</button>
+            <button id="rpStep" type="button">One turn</button>
+            <button id="rpStop" type="button" hidden>Stop autoplay</button>
+          </div>
+        </div>
+        <div id="rpDraftReview" hidden>
+          <div id="rpDraftStatus" role="status"></div>
+          <div id="rpDraftPreview" dir="auto"></div>
+          <button id="rpDraftApply" type="button">Use draft</button>
+          <button id="rpDraftAgain" type="button">Try another</button>
+          <button id="rpDraftUndo" type="button">Undo</button>
+          <button id="rpDraftCancel" type="button">Stop</button>
+          <button id="rpDraftDismiss" type="button">Dismiss</button>
+        </div>
         <div id="files"></div>
+        <div id="rpMentions" role="listbox" aria-label="Memory" hidden></div>
         <textarea id="compose" rows="2" maxlength="24000" placeholder="Type a message. Shift + Enter for a new line." aria-label="Message" disabled></textarea>
         <div class="actions">
           <input id="upload" type="file" multiple hidden accept=".txt,.md,.json,image/png,image/jpeg,image/webp,.mp4,.webm,.mov,.mkv,.wav,.mp3,.flac,.ogg,.m4a,.weba">
           <button id="attach" type="button">＋ Attach</button>
           <button id="folder" type="button" hidden>Local files</button>
+          <button id="rpChatTools" type="button" aria-haspopup="dialog" hidden>Chat tools</button>
+          <label id="rpPreviousWrap" hidden><input type="checkbox" id="rpPrevious"><span>Use last image</span></label>
+          <label id="rpUnloadWrap" hidden><input type="checkbox" id="rpUnload"><span>Unload after reply</span></label>
           <button id="think" type="button" aria-pressed="false">Thinking</button>
           <select id="effort" aria-label="Thinking effort" hidden></select>
           <button type="button" id="permissionOpen" aria-haspopup="menu" aria-expanded="false" hidden>
@@ -436,6 +474,7 @@
       <label><span>Character description</span><textarea id="rpIdentity" rows="3" maxlength="240000" placeholder="Who are they? What do they want?"></textarea></label>
       <label><span>Character portrait</span><input id="rpAvatarFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
       <img id="rpAvatarPreview" class="rp-avatar-preview" hidden alt="Character portrait">
+      <button id="rpAvatarRemove" type="button" hidden>Remove portrait</button>
       <label><span>Reference images</span><input id="rpReferenceFiles" type="file" multiple accept="image/png,image/jpeg,image/webp"></label>
       <div id="rpReferencePreview" class="rp-reference-preview"></div>
       <label><span>State image history</span><input id="rpStateFiles" type="file" multiple accept="image/png,image/jpeg,image/webp"></label>

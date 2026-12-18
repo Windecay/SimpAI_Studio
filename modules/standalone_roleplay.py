@@ -8,7 +8,7 @@ import uuid
 
 from modules import vlm_context_budget, vlm_roleplay as rp, vlm_roleplay_targets as targets, vlm_tavern
 from modules import vlm_roleplay_requests as requests, vlm_roleplay_resources as resources
-from modules import vlm_autoplay_guidance as guidance, vlm_roleplay_cognition as cognition, vlm_player_draft
+from modules import vlm_autoplay_guidance as guidance, vlm_roleplay_cognition as cognition, vlm_player_draft, vlm_input_polish
 from modules import vlm_roleplay_numeric as numeric, vlm_roleplay_outline as outline, vlm_story_packs as packs
 from modules import standalone_chat_diagnostics as diagnostics
 from modules.custom_llm_api import extract_stream_reasoning_delta, extract_stream_text_delta
@@ -57,7 +57,7 @@ def _image_data_urls(value, limit=3):
     return result
 
 
-def _restore_local_images(session, cards):
+def _restore_local_images(session, cards, persona=None):
     """Reattach standalone-only inline images after shared RP normalization.
 
     The shared VLM roleplay schema intentionally keeps arbitrary browser data
@@ -67,6 +67,8 @@ def _restore_local_images(session, cards):
     normalized = session.get("characters", {}) if isinstance(session, dict) else {}
     if not isinstance(normalized, dict):
         return session
+    if isinstance(persona, dict) and (portrait := _avatar_data_url(persona.get("avatar_data_url"))):
+        session["persona"]["avatar_data_url"] = portrait
     for key, source in (cards or {}).items():
         target = normalized.get(key)
         if not isinstance(target, dict):
@@ -181,7 +183,7 @@ def start(body, chat, lang):
         "story_state": {"scene": {"location": body.get("location"), "current_event": body.get("event"),
                                   "present_character_ids":list(cards)}},
     })
-    _restore_local_images(session, cards)
+    _restore_local_images(session, cards, body.get("persona"))
     return opening_story(session, card["first_message"])
 
 
@@ -218,7 +220,7 @@ def snapshot(value, chat):
         raise ValueError("speaker")
     data.update(id=chat, conversation_id=chat, character=cards[active], characters=cards)
     result = rp.normalize_roleplay_session(data)
-    _restore_local_images(result, cards)
+    _restore_local_images(result, cards, data.get("persona"))
     if set(result["characters"]) != set(cards):
         raise ValueError("characters")
     result["persona"]["reference_asset_ids"] = []
@@ -391,11 +393,15 @@ def _actor(session, history, prompt, custom, lang, ctx, limit, intent, media_par
     if not budget["fits"]:
         raise HarnessStopped("roleplay_context_budget")
     if tavern.get("messages"):
-        return [{"role": row["role"], "content": row["content"]} for row in tavern["messages"]]
-    user_content = params["prompt"]
+        messages = [{"role": row["role"], "content": row["content"]} for row in tavern["messages"]]
+    else:
+        messages = [{"role": "system", "content": system}, *selected, {"role": "user", "content": params["prompt"]}]
     if media_parts:
-        user_content = [{"type": "text", "text": params["prompt"]}, *media_parts]
-    return [{"role": "system", "content": system}, *selected, {"role": "user", "content": user_content}]
+        message = next((row for row in reversed(messages) if row["role"] == "user"), None)
+        if message is None:
+            raise HarnessStopped("invalid_media")
+        message["content"] = [{"type": "text", "text": message["content"]}, *media_parts]
+    return messages
 
 
 def _check(task, deadline):
@@ -645,6 +651,30 @@ def turn(agent, body, task, custom):
     limit = min(6144, agent.ctx // 3)
     state = session["story_state"]
     intent = rp.normalize_roleplay_turn_intent(body.get("turn_intent"), state["player_state"])
+    action = body.get("story_action")
+    if action in ("polish", "player_draft"):
+        if action == "polish":
+            editor = vlm_input_polish
+            data = editor.request_data({"message":prompt, "polish_mode":"roleplay", "polish_context":{
+                "turn_intent":intent, "player_present":state["player_state"]["status"] != "absent",
+                "names":[session["persona"]["name"], *(card["name"] for card in session["characters"].values())],
+                "recent_messages":history,
+            }})
+        else:
+            editor = vlm_player_draft
+            _, data = editor.request_data({
+                "message":prompt, "previous_draft":body.get("previous_draft", ""),
+                "roleplay_session":session, "roleplay_turn_intent":intent, "history":history,
+            }, lang, agent.ctx)
+        text = yield from _generate(agent, task, deadline, [
+            {"role":"system", "content":editor.SYSTEM_PROMPT}, {"role":"user", "content":editor.prompt_text(data)}
+        ], min(4096, limit), phase=action)
+        try:
+            result = editor.result_text({"ok":True, "text":text}, data)
+        except ValueError as exc:
+            raise HarnessStopped("invalid_input_draft") from exc
+        yield {"done":True, "proposal_text":result}
+        return
     if body.get("story_action") == "outline":
         data = outline.draft_request(session, prompt, lang)
         text = yield from _generate(agent, task, deadline, [{"role":"system", "content":outline.SYSTEM_PROMPT},
@@ -715,6 +745,9 @@ def turn(agent, body, task, custom):
                           known=known, turnId=turn_id)]
             yield pending
             return
+        # Director normalization strips local-only images. Restore them on every
+        # speaker snapshot so switching branches or rolling back retains portraits.
+        _restore_local_images(updated, body["roleplay"]["characters"], body["roleplay"].get("persona"))
         fact = (updated["story_state"]["recent_turn_facts"] or [{}])[-1]
         observations = fact.get("observations", []) if fact.get("turn_id") == turn_id else []
         performances.append(dict(speaker=speaker, speakerName=session["character"]["name"], known=known,

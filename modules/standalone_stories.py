@@ -79,7 +79,9 @@ class StudioStories:
         if op in ("catalog", "page"):
             offset = body.get("offset", 0) if op == "page" else 0
             url = library["characters_url"] + "?" + urlencode({"offset": offset, "limit": 100})
-        elif op in ("preview", "start"):
+        elif op in ("preview", "start", "cast_card"):
+            if op == "cast_card" and bool(self.storage) != str(body.get("story_id", "")).startswith(PRIVATE_PREFIX):
+                raise ConnectionError("roleplay_scope_required")
             url = library["character_url"] + "?" + urlencode({"id": body["id"], "fingerprint": body["fingerprint"]})
         else:
             raise ValueError("action")
@@ -98,9 +100,10 @@ class StudioStories:
             raise ConnectionError("character_changed")
         card = character(data["character"])
         if op == "preview":
-            return {"character": {k: card[k] for k in ("name", "identity", "first_message", "personality")},
+            return {"character": {k: card[k] for k in ("name", "identity", "first_message", "personality",
+                                                        "avatar_data_url") if card.get(k)},
                     "entries": len(card["world_book"]["entries"])}
-        if not self.storage:
+        if op == "cast_card" or not self.storage:
             return {"character": card}
         key = PRIVATE_PREFIX + uuid.uuid4().hex
         story = start({**body, "character": card}, key, self.lang)

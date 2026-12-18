@@ -8,7 +8,54 @@ const roleplay = (() => {
         image_prompt:"#rpImagePrompt", negative_prompt:"#rpNegativePrompt", initial_state_fields:"#rpInitialState"};
     const privacy = t("The API receives the selected character, relevant lore, dialogue and memories when you send a message.");
     const placeholder = input.placeholder;
+    const uploadTypes = $("#upload").accept, uploadTitle = $("#attach").title;
     let draft = {}, busy = false, listSerial = 0, tavernPreset;
+    const turnIntentOptions = [
+        ["auto", "Auto · player state"],
+        ["character", "Player voice/action"],
+        ["story_control", "Story control"],
+    ];
+    function normalizeTurnIntent(value) {
+        const intent = String(value || "").trim().toLowerCase().replace(/-/g, "_").replace(/\s+/g, "_");
+        if (intent === "story_control" || intent === "storycontrol" || intent === "control" || intent === "director")
+            return "story_control";
+        if (intent === "character" || intent === "player" || intent === "player_action" || intent === "dialogue")
+            return "character";
+        return "auto";
+    }
+    function legacyTurnIntent(story) {
+        return story?.autoplay_config?.mode === "story_control" ? "story_control" : "";
+    }
+    function storedTurnIntent(chat) {
+        if (chat?.roleplay_turn_intent != null && String(chat.roleplay_turn_intent).trim())
+            return normalizeTurnIntent(chat.roleplay_turn_intent);
+        const legacy = legacyTurnIntent(chat?.roleplay);
+        if (legacy) return legacy;
+        return "auto";
+    }
+    function effectiveTurnIntent(story, setting) {
+        if (story?.story_state?.player_state?.status === "absent") return "story_control";
+        return normalizeTurnIntent(setting) === "story_control" ? "story_control" : "character";
+    }
+    function syncTurnIntent(chat) {
+        const wrap = $("#rpTurnIntentWrap"), select = $("#rpTurnIntent");
+        if (!wrap || !select) return;
+        const story = chat?.roleplay;
+        wrap.hidden = !story;
+        if (!story) return;
+        const selected = storedTurnIntent(chat);
+        if (!chat.roleplay_turn_intent) chat.roleplay_turn_intent = selected;
+        for (const [i, [, label]] of turnIntentOptions.entries()) select.options[i].text = t(label);
+        select.value = selected;
+        const effective = effectiveTurnIntent(story, selected);
+        const absent = story.story_state.player_state.status === "absent";
+        $("#rpTurnStatus").hidden = !absent;
+        select.title = t(absent ? "Player absent · directing" : selected === "auto"
+            ? "Input interpretation follows the current player state until you choose another mode."
+            : effective === "story_control"
+                ? "Story control remains active until you choose another input mode."
+                : "Player voice/action remains active until you choose another input mode.");
+    }
     function stateText(value) {
         return Array.isArray(value) ? value.filter(item => item && typeof item === "object").map(item => `${item.label || ""}=${item.value || ""}`).filter(Boolean).join("\n") : "";
     }
@@ -60,7 +107,7 @@ const roleplay = (() => {
         }));
     }
     for (const el of document.querySelectorAll(
-        "#rpNew span,#rpQuick,.rp-shortcuts button,.rp-dialog button,.rp-dialog label span,#rpScope,#rpMore summary,#rpBook summary span,#rpGroup summary span"
+        "#rpNew span,#rpQuick,.rp-shortcuts button,.rp-dialog button,.rp-dialog label span,#rpScope,#rpMore summary,#rpBook summary span,#rpGroup summary span,#rpTurnIntentWrap span,#rpInputTools button,#rpDraftReview button"
     )) el.textContent = t(el.textContent);
     for (const button of document.querySelectorAll(".rp-dialog [data-close]")) {
         button.onclick = () => button.closest("dialog").close();
@@ -75,8 +122,16 @@ const roleplay = (() => {
         $("#rpCast").hidden = !!chat.ticket;
         $("#rpWrite").hidden = !!chat.ticket;
         $("#rpStrip").hidden = !story;
+        $("#rpInputTools").hidden = !story;
+        $("#rpChatTools").hidden = !story;
+        $("#rpIllustrateQuick").hidden = $("#rpPackQuick").hidden = !!chat.ticket;
+        $("#upload").accept = story ? "image/png,image/jpeg,image/webp,image/gif" : uploadTypes;
+        $("#attach").title = story ? t("Attach images") : uploadTitle;
+        $("#attach").hidden = !!chat.ticket;
+        syncTurnIntent(chat);
         $("#rpEmpty").hidden = !story || !!chat.turns.length;
-        input.placeholder = story ? t("Speak or describe what you do next…") : placeholder;
+        input.placeholder = story ? t(effectiveTurnIntent(story, storedTurnIntent(chat)) === "story_control"
+            ? "Direct the scene…" : "Speak or describe what you do next…") : placeholder;
         if (!story) {
             $("#rpSpeaker").textContent = $("#rpScene").textContent = "";
             return;
@@ -92,6 +147,17 @@ const roleplay = (() => {
         $("#rpPrivacy").textContent = privacy;
         if (journal.open) notes();
     }
+    $("#rpTurnIntent").onchange = () => {
+        if (!current?.roleplay || active || storyDesk.busy()) return;
+        current.roleplay_turn_intent = normalizeTurnIntent($("#rpTurnIntent").value);
+        current.roleplay.autoplay_config = {
+            ...current.roleplay.autoplay_config,
+            mode: current.roleplay_turn_intent === "story_control" ? "story_control" : "manual"
+        };
+        void archive.save(current);
+        show(current);
+    };
+    $("#rpLibraryOpen").onclick = () => storyDesk.openLibrary?.(current);
     function progress(stream) {
         if (stream?.retryLimit) $("#status").textContent = t("Retrying with more output space");
         else if (stream?.stage) $("#status").textContent = t(({director:"Updating story", actor:"Generating",
@@ -144,7 +210,7 @@ const roleplay = (() => {
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     }
-    $("#rpDownload").onclick = async () => {
+    async function downloadStory() {
         if (active || current.ticket || !confirm(t("Export a readable JSON file with the character, completed dialogue, story notes and system prompt?"))) return;
         const chat = current;
         $("#rpDownload").disabled = true;
@@ -153,11 +219,12 @@ const roleplay = (() => {
             if (chat.error || chat.dirty) throw new Error();
             const data = await archive.call({action:"export_story", id:chat.id, revision:chat.revision});
             const result = await storyDesk.codec({export:data});
-            if (journal.open && current === chat) download(result.file, chat.name || chat.roleplay.character.name);
+            if (current === chat && !chat.deleted) download(result.file, chat.name || chat.roleplay.character.name);
         } catch {
-            $("#rpExportStatus").textContent = t("Save the latest changes before exporting.");
+            $(journal.open ? "#rpExportStatus" : "#rpWarning").textContent = t("Save the latest changes before exporting.");
         } finally { $("#rpDownload").disabled = !!active; }
-    };
+    }
+    $("#rpDownload").onclick = downloadStory;
 
     // Disable editing while loading a different card or committing a new chat.
     async function run(action) {
@@ -214,17 +281,22 @@ const roleplay = (() => {
         count();
         return keys;
     }
+    function showPortrait(card) {
+        const portrait = $("#rpAvatarPreview"), source = storyDesk.avatarSource(card);
+        if (source) portrait.src = source;
+        else portrait.removeAttribute("src");
+        portrait.hidden = !source;
+        $("#rpAvatarRemove").hidden = !card.avatar_data_url;
+        renderCardPreview({...card, name:$("#rpName").value, identity:$("#rpIdentity").value});
+    }
     function fill(card = {}) {
         draft = card;
         for (const [name, selector] of Object.entries(fields)) $(selector).value = name === "initial_state_fields" ? stateText(card[name])
             : ["behavior_rules", "example_dialogues"].includes(name) ? (Array.isArray(card[name]) ? card[name].join("\n") : card[name] || "")
             : card[name] || "";
-        const portrait = $("#rpAvatarPreview");
-        portrait.src = storyDesk.avatarSource(card);
-        portrait.hidden = !portrait.src;
+        showPortrait(card);
         renderReferences(card.reference_data_urls || []);
         renderStateImages(card.state_image_data_urls || []);
-        renderCardPreview(card);
         const greetings = [card.first_message || "", ...(card.import_metadata?.tavern?.alternate_greetings || [])];
         const choice = $("#rpGreeting");
         choice.replaceChildren(...greetings.map((line, i) => new Option(`${i+1}. ${line.slice(0, 55)}`, i)));
@@ -240,11 +312,7 @@ const roleplay = (() => {
             : ["behavior_rules", "example_dialogues"].includes(name) ? $(selector).value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
             : $(selector).value.trim();
         if (!card.name) throw new Error("character_name");
-        // Keep the fixed portrait separate from the generated current-state image.
-        // avatarSource() prefers the current state only for display; writing it back
-        // as avatar_data_url would silently replace the character card portrait.
-        card.avatar_data_url = /^data:image\/webp;base64,/.test(String(draft.avatar_data_url || ""))
-            ? draft.avatar_data_url : "";
+        card.avatar_data_url = storyDesk.imageSource(draft.avatar_data_url);
         card.current_state_image_data_url = /^data:image\/webp;base64,/.test(String(draft.current_state_image_data_url || ""))
             ? draft.current_state_image_data_url : "";
         card.reference_data_urls = Array.from($("#rpReferencePreview").querySelectorAll("img"), image => image.src).slice(0, 3);
@@ -313,6 +381,8 @@ const roleplay = (() => {
     $("#rpImportBook").onclick = () => $("#rpBookFile").click();
     $("#rpPresetImport").onclick = () => $("#rpPresetFile").click();
     async function avatarDataUrl(file) {
+        if (!/^image\/(?:png|jpeg|webp)$/.test(file.type) || file.size > 16 * 1024 * 1024)
+            throw new Error("invalid_size");
         const source = URL.createObjectURL(file);
         try {
             const image = new Image();
@@ -330,12 +400,14 @@ const roleplay = (() => {
         const file = event.target.files[0];
         event.target.value = "";
         if (!file) return;
-        if (!/^image\/(?:png|jpeg|webp)$/.test(file.type) || file.size > 16 * 1024 * 1024)
-            throw new Error("invalid_size");
         draft.avatar_data_url = await avatarDataUrl(file);
-        fill(draft);
+        showPortrait(draft);
         feedback.textContent = t("Portrait added to this character.");
     });
+    $("#rpAvatarRemove").onclick = () => {
+        delete draft.avatar_data_url;
+        showPortrait(draft);
+    };
     $("#rpReferenceFiles").onchange = event => run(async () => {
         const existing = Array.from($("#rpReferencePreview").querySelectorAll("img"), image => image.src);
         const files = Array.from(event.target.files || []).slice(0, Math.max(0, 3 - existing.length));
@@ -489,5 +561,8 @@ const roleplay = (() => {
         feedback.textContent = t(generated ? "Draft ready. Edit the character before starting." :
             "Studio card copied into this draft. The original stays in Studio.");
     }
-    return {show, progress, useStudioCard, brief, download, readFile, loreTitle};
+    return {
+        show, progress, useStudioCard, brief, download, downloadStory, readFile, loreTitle,
+        normalizeTurnIntent, storedTurnIntent, effectiveTurnIntent, avatarDataUrl
+    };
 })();

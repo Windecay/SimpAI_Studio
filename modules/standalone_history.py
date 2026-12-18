@@ -57,6 +57,33 @@ def read_state(db, chat, ref):
     return _open(row[0])
 
 
+def restore_legacy_portraits(db, chat, record):
+    """Old turns lost inline portraits on the first director commit."""
+    from modules.standalone_roleplay import _avatar_data_url
+    story = record["roleplay"]
+    missing = {key for key, card in story["characters"].items() if not card.get("avatar_data_url")}
+    for row in record["turns"]:
+        if not missing:
+            break
+        if not row.get("before"):
+            continue
+        actors = missing.intersection(row.get("known", []))
+        if not actors:
+            continue
+        missing.difference_update(actors)
+        try:
+            saved = read_state(db, chat, row["before"])
+        except ValueError:
+            continue
+        for key in actors:
+            card = saved.get("characters", {}).get(key, {})
+            portrait = _avatar_data_url(card.get("avatar_data_url"))
+            if portrait and card.get("name") == story["characters"][key].get("name"):
+                story["characters"][key]["avatar_data_url"] = portrait
+                if key == story["active_character_id"]:
+                    story["character"]["avatar_data_url"] = portrait
+
+
 def _references(record):
     for route in [record, *record["branches"]]:
         if "ref" in route:
@@ -118,6 +145,8 @@ def export_story(chat, record, read):
         branches.append(dict(branch_id=route["id"], title=route["name"], parent_branch_id=route["parent"],
                              session=saved, messages=messages(route["turns"], saved)))
     return dict(schema=CONVERSATION_SCHEMA, version=9, conversation_id=chat, chatMode="roleplay",
+                roleplayTurnIntent=record.get("roleplay_turn_intent", "auto"),
+                autoAttachPreviousImage=record.get("autoAttachPreviousImage", False),
                 title=record["name"], messages=messages(record["turns"], story), roleplay_branches=branches,
                 roleplay_session=story, systemPromptManualOverride=True, customSystemPrompt=record["system_prompt"],
                 roleplay_route_title=record.get("routeName",""), roleplay_parent_branch_id=record.get("parentRoute",""))
@@ -200,6 +229,9 @@ def import_story(data, chat):
         rows = messages(branch["messages"])
         branches.append(dict(id=key, name=branch.get("title") or branch.get("name") or key,
                              parent=branch.get("parent_branch_id") or "", ref=remember(raw), turns=rows))
+    legacy = "story_control" if session["autoplay_config"].get("mode") == "story_control" else "auto"
     return dict(id=chat, roleplay=session, turns=messages(data["messages"]), branches=branches, states=states,
+                roleplay_turn_intent=data.get("roleplayTurnIntent") or data.get("roleplay_turn_intent") or legacy,
+                autoAttachPreviousImage=data.get("autoAttachPreviousImage") is True,
                 routeName=data.get("roleplay_route_title",""), parentRoute=data.get("roleplay_parent_branch_id",""),
                 name=data.get("title","")[:80], system_prompt=data.get("customSystemPrompt",""))

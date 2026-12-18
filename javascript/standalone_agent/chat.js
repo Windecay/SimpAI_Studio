@@ -230,12 +230,13 @@ function update() {
     $("#send").classList.toggle("is-stop", !!active);
     $("#send").ariaLabel = active ? t("Stop") : t("Send");
     for (const el of document.querySelectorAll("#attach,#think,#effort,#create,#files button,#ideas button")) {
-        el.disabled = !current || !!active || reading;
+        el.disabled = !current || !!active || reading || (el.id === "attach" && !!current.ticket);
     }
     for (const el of document.querySelectorAll("#plan,#pickWorkflow")) el.inert = !!active || reading;
     for (const el of document.querySelectorAll("#new,#promptOpen,body>aside .chat-row button")) el.disabled = reading || !current;
     $("#rpQuick").disabled = $("#rpNew").disabled = !connected || reading || !current;
     skillDesk.sync();
+    storyInput.controls();
     controls.sync();
     projectList.sync();
     const stream = streams.get(current);
@@ -281,8 +282,8 @@ function files() {
     });
     update();
 }
-function sources() {
-    return pending.filter(x => x.url || x.job || x.local).map(x =>
+function sources(attachments = pending) {
+    return attachments.filter(x => x.url || x.job || x.local).map(x =>
         x.job ? {job:x.job,index:x.index} : x.local ? {local:x.local} : {url:x.url});
 }
 function attachmentsChanged() {
@@ -722,14 +723,16 @@ input.addEventListener("paste", event => {
     event.preventDefault();
     void addAttachments([...event.clipboardData.files]);
 });
-input.oninput = () => {
+input.oninput = event => {
     current.draft = input.value;
     archive.edit(current);
     input.style.height = "auto";
     input.style.height = input.scrollHeight + "px";
     update();
+    if (current.roleplay) storyInput.changed(event);
 };
 input.onkeydown = event => {
+    if (storyInput.keydown(event)) return;
     if (skillDesk.keydown(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         if (active) {
@@ -847,16 +850,23 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
             .map(({name,state,path,operation,exitCode}) => ({name,state,path,operation,exitCode}));
         interrupted = JSON.stringify({goal:plain.at(-2).text.slice(0,900), receipts}).slice(0,2400);
     }
-    const references = sources();
+    const previousImage = current.roleplay && !current.ticket && !pending.length && vision &&
+        current.autoAttachPreviousImage && storyInput.lastImage(current);
+    const attachments = previousImage ? [previousImage] : pending;
+    if (current.roleplay && attachments.length && !vision) {
+        $("#message").textContent = t("This model cannot view images.");
+        return;
+    }
+    const references = sources(attachments);
     const docs = pending.filter(t => !t.url && !t.job && !t.local).map(t => ({...t}));
     const imageHistory = rows.filter(row => Array.isArray(row.media) && row.media.length).slice(-48)
         .map(row => ({turn_id:row.turnId || "", message:row.text || "", media:row.media}));
     history.push({role:"user", content:prompt});
-    const media = pending.filter(t => t.url || t.job || t.local).map(t => {
+    const media = attachments.filter(t => t.url || t.job || t.local).map(t => {
         const source = t.job ? {job:t.job,index:t.index} : t.local ? {local:t.local} : {url:t.url};
         return {name:t.name, type:t.type || "image", ...source};
     });
-    const user = {role:"user", text:prompt, names:pending.map(t => t.name), ...(media.length ? {media} : {})};
+    const user = {role:"user", text:prompt, names:attachments.map(t => t.name), ...(media.length ? {media} : {})};
     const answer = {role:"assistant", text:"", reasoning:"", activity:[], incomplete:true};
     const chat = current, stream = {id:crypto.randomUUID(), answer, prompt:chat.system_prompt, previous,
         start:performance.now(), status:t("Understanding request")};
@@ -875,7 +885,14 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
     stream.native = !!grant;
     user.turnId = stream.id;
     if (goal) chat.goal = {text:goal.text, turn:stream.id};
-    if (story) storyDesk.begin(chat, user, answer);
+    if (story) {
+        storyDesk.begin(chat, user, answer);
+        if (pending.length) {
+            stream.attachments = pending;
+            chat.attachments = [];
+            archive.attachments(chat);
+        }
+    }
     chat.turns.push(user, answer);
     chat.draft = goal?.resume && !/^\/(?:goal|目标)\s+(resume|继续)$/i.test(input.value.trim()) ? input.value : "";
     chat.notice = chat.usage = "";
@@ -896,7 +913,7 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
             ...(results.length ? {recent_jobs:results} : {}),
             ...(interrupted ? {interrupted} : {}),
             ...(memory ? {memory} : {}), ...(plan ? {plan} : {})} : {}),
-        ...(story ? {roleplay:story, sources:references, image_history:imageHistory,
+        ...(story ? {roleplay:story, unload_after_chat:!remote && !!chat.unloadAfterChat,
                      story_history:rows.map(storyDesk.metadata), turn_intent:user.intent,
                      autoplay_turn:autoplayTurn} : {}), ...(chat.ticket ? {ticket:chat.ticket} : {})};
     return followTurn(chat, stream, user, binding, body, saved);
@@ -1020,7 +1037,10 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             if (part.question || part.user_reply || part.command_request || part.command_started || part.tool_result?.name === "run_command") navigation();
             if (story && part.speaker) {
                 if (answer.text) answer.text += `\n\n${part.speakerName}：`;
-                else Object.assign(answer, {speaker:part.speaker, speakerName:part.speakerName});
+                else {
+                    Object.assign(answer, {speaker:part.speaker, speakerName:part.speakerName});
+                    if (chat === current) storyDesk.decorateMessage(chat, answer, stream.row);
+                }
             }
             if (story && part.stage === "actor") {
                 if (part.retry_limit) {
@@ -1070,6 +1090,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             if (part.done) {
                 if (answer.existing_job) stream.status = t("Task card created. Progress and results will appear below.");
                 if (story) {
+                    if (part.unload_skipped) chat.notice = t("Reply saved. The model could not be unloaded.");
                     if (stream.stopping || streams.get(chat) !== stream || chat.roleplay !== story) throw new Error("cancelled");
                     if (part.story_pending) {
                         answer.story_pending = true;
@@ -1120,6 +1141,11 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             chat.notice += " " + t("Failed, retry available.");
         }
         if (!chat.draft && chat.goal?.turn !== stream.id) chat.draft = prompt;
+        if (stream.attachments && !chat.attachments?.length) {
+            chat.attachments = stream.attachments;
+            archive.attachments(chat);
+            if (current === chat) { pending = chat.attachments; files(); }
+        }
         if (current === chat && !input.value) input.value = chat.draft;
     } finally {
         clearInterval(clock);

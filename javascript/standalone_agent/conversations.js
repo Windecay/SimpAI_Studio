@@ -19,7 +19,10 @@ const archive = (() => {
         ...(!chat.roleplay && chat.goal ? {goal:chat.goal} : {}),
         ...(!chat.roleplay && ["read","auto"].includes(chat.permission) ? {permission:chat.permission} : {}),
         ...(!chat.roleplay && chat.memory ? {memory:chat.memory} : {}),
-        ...(chat.roleplay ? {roleplay:chat.roleplay, states:chat.states, branches:chat.branches, routeName:chat.routeName,
+        ...(chat.roleplay ? {roleplay:chat.roleplay, roleplay_turn_intent:chat.roleplay_turn_intent,
+            autoAttachPreviousImage:!!chat.autoAttachPreviousImage,
+            unloadAfterChat:!!chat.unloadAfterChat,
+            states:chat.states, branches:chat.branches, routeName:chat.routeName,
             parentRoute:chat.parentRoute, suggestions:chat.suggestions, copyFrom:chat.copyFrom} : {}),
         ...(chat.ticket ? {ticket:chat.ticket} : {})
     });

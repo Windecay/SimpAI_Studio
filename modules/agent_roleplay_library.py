@@ -1,4 +1,6 @@
-"""Identity-bound text cards for an explicit user selection, outside the model tool catalog."""
+"""Identity-bound cards for an explicit user selection, outside the model tool catalog."""
+import base64
+from io import BytesIO
 import hashlib
 import json
 import re
@@ -104,9 +106,41 @@ def _read(path, visual=False):
     return value, hashlib.sha256(raw).hexdigest()
 
 
-def _material(value):
+def _inline_avatar(asset_id, user_did):
+    from PIL import Image, ImageOps
+    from modules import canvas_workbench_assets as assets
+    try:
+        root, owner = assets._asset_root("describe_vlm_chat", {"user_did":user_did})
+        if owner != user_did:
+            return ""
+        path = assets._resolve_asset_id_file_path(asset_id, root)
+        if not path:
+            return ""
+        with open(path, "rb") as handle:
+            raw = handle.read(16 * 1024 * 1024 + 1)
+        if len(raw) > 16 * 1024 * 1024:
+            return ""
+        with Image.open(BytesIO(raw)) as source:
+            image = ImageOps.exif_transpose(source)
+            image.thumbnail((256, 256), Image.Resampling.LANCZOS)
+            image = image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
+            output = BytesIO()
+            image.save(output, format="WEBP", quality=82, method=6)
+            if output.getbuffer().nbytes > 300_000:
+                return ""
+        return "data:image/webp;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+    except (OSError, ValueError, TypeError, Image.DecompressionBombError):
+        return ""
+
+
+def _material(value, user_did=""):
     from modules import vlm_roleplay as rp
     card = rp.default_character_card(value)
+    # Only the selected card's owner-scoped thumbnail crosses the API boundary.
+    for asset_id in dict.fromkeys([card["avatar_asset_id"], *card["reference_asset_ids"]]):
+        if asset_id and (avatar := _inline_avatar(asset_id, user_did)):
+            card["avatar_data_url"] = avatar
+            break
     for key in ("avatar_asset_id", "reference_asset_ids", "state_image_history"):
         card.pop(key, None)
     metadata = card.pop("import_metadata")
@@ -147,7 +181,7 @@ def read_library(did, query, visual=False):
                 raise AgentAPIError("character_not_found", "This character is no longer available.", 404)
             if query.fingerprint != row[1]:
                 raise AgentAPIError("character_changed", "Refresh the character list and select again.", 409)
-            card = _visual(row[0], True) if visual else _material(row[0])
+            card = _visual(row[0], True) if visual else _material(row[0], did)
             return {"character": card, "fingerprint": row[1]}
         rows = []
         for path in sorted(root.glob("*.json"), key=lambda p: p.name):
