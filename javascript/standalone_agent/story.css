@@ -29,12 +29,13 @@
 #rpLibrarySettings{align-items:center;flex-wrap:wrap}
 #rpLibrarySettings select{min-width:180px;max-width:100%}
 #rpNext:focus-visible,.story-actions summary:focus-visible{outline:2px solid var(--primary)}
-#rpStrip{display:grid;grid-template-columns:minmax(130px,24%) minmax(260px,1fr) auto;grid-template-areas:
-  "identity presence next"
-  "shortcuts shortcuts shortcuts"
-  "privacy privacy privacy";align-items:center;gap:4px 8px;padding:5px max(4%,calc(50% - 380px))}
+#rpStrip{display:grid;grid-template-columns:minmax(130px,26%) minmax(0,1fr) auto minmax(0,max-content);grid-template-areas:
+  "identity presence next location"
+  "shortcuts shortcuts shortcuts shortcuts"
+  "privacy privacy privacy privacy";align-items:center;gap:4px 8px;padding:5px max(4%,calc(50% - 380px))}
+#rpStrip #rpCurrentLocation{grid-area:location;justify-self:end;max-width:min(100%,180px)}
 #rpStrip>div:first-child{grid-area:identity;display:flex;align-items:baseline;min-width:0;gap:8px}
-#rpStrip>div:first-child strong{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#rpStrip>div:first-child strong{flex:none;max-width:55%;overflow:hidden;text-overflow:ellipsis}
 #rpStrip>div:first-child span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 #rpStrip #rpNext{grid-area:next}
 #rpStrip #rpPresence{grid-area:presence;display:flex;align-items:center;min-width:0;max-width:100%;overflow:hidden;flex:0 1 auto;flex-wrap:nowrap}
@@ -100,6 +101,21 @@
 #rpTools{padding:9px 0;border-bottom:1px solid var(--line)}
 #rpTools button,#rpChoices button,#rpFields button{background:var(--rail)}
 #rpEdit,#rpJournal{width:min(680px,94vw)}
+#rpEdit:has(.rp-location-library){width:min(920px,94vw)}
+.rp-location-library{display:grid;grid-template-columns:minmax(160px,1fr) minmax(0,2fr);gap:16px;align-items:start;margin:10px 0}
+.rp-location-tree,.rp-location-editor{min-width:0;border:1px solid var(--line);border-radius:10px;padding:12px;overflow-wrap:anywhere}
+.rp-body .rp-location-tree details{margin:6px 0;padding:4px 0 0 8px}
+.rp-location-tree details>button{margin-inline-start:4px}
+.rp-location-tree .rp-location-item{display:flex;align-items:center;text-align:start;gap:8px;width:100%;margin:3px 0}
+.rp-location-item img,.rp-location-placeholder{width:42px;height:32px;flex:none;object-fit:cover;border-radius:5px;background:var(--tint)}
+.rp-location-item small{display:block;color:var(--muted)}
+.rp-location-item[aria-pressed=true],.rp-scene-thumbnails button[aria-pressed=true]{background:var(--tint);outline:1px solid var(--accent);outline-offset:-1px}
+.rp-location-editor details{margin-top:10px}
+.rp-scene-thumbnails{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+#rpFields .rp-scene-thumbnails button{padding:3px}
+.rp-scene-thumbnails img{display:block;width:66px;height:48px;object-fit:cover;border-radius:5px}
+.rp-scene-feedback:empty{display:none}
+@media(max-width:600px){.rp-location-library{grid-template-columns:minmax(0,1fr)}}
 .rp-body .story-check{display:flex;align-items:center;gap:8px}
 .rp-body .story-check span{margin:0;font-weight:400}
 .rp-body .story-check input{width:16px;height:16px}
@@ -119,11 +135,12 @@
 .story-actions[open] summary{color:var(--accent)}
 .roleplaying .turn.user{padding-bottom:5px}
 @media(max-width:640px){
-  #rpStrip{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:
-    "identity next"
-    "presence presence"
+  #rpStrip{grid-template-columns:minmax(0,1fr) minmax(0,42%);grid-template-areas:
+    "identity location"
+    "presence next"
     "shortcuts shortcuts"
     "privacy privacy";gap:3px 6px;padding:5px 4%}
+  #rpStrip #rpNext{justify-self:end;max-width:100%}
   #rpStrip :is(button,select){font-size:13px;padding:4px 6px}
   #rpTurnIntentWrap{flex:1 1 auto}
   #rpTurnIntentWrap span:first-child{display:none}

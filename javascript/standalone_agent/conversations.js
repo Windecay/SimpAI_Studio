@@ -21,7 +21,7 @@ const archive = (() => {
         ...(!chat.roleplay && chat.goal ? {goal:chat.goal} : {}),
         ...(!chat.roleplay && ["read","auto"].includes(chat.permission) ? {permission:chat.permission} : {}),
         ...(!chat.roleplay && chat.memory ? {memory:chat.memory} : {}),
-        ...(chat.roleplay ? {roleplay:chat.roleplay, roleplay_turn_intent:chat.roleplay_turn_intent,
+        ...(chat.roleplay ? {roleplay:chat.roleplay, scene_library:chat.scene_library, roleplay_turn_intent:chat.roleplay_turn_intent,
             autoAttachPreviousImage:!!chat.autoAttachPreviousImage,
             unloadAfterChat:!!chat.unloadAfterChat,
             states:chat.states, branches:chat.branches, routeName:chat.routeName,
@@ -64,7 +64,9 @@ const archive = (() => {
     function rememberAttachments(chat) {
         try {
             sessionStorage.removeItem(attachmentKey(chat));
-            if (chat.attachments.length) sessionStorage.setItem(attachmentKey(chat), JSON.stringify(chat.attachments));
+            const sceneReference = window.getRoleplayGenerationContext?.(chat)?.scene_reference;
+            const attachments = sceneReference ? chat.attachments.filter(item => item.local !== sceneReference) : chat.attachments;
+            if (attachments.length) sessionStorage.setItem(attachmentKey(chat), JSON.stringify(attachments));
         } catch {
             chat.notice = t("Tab storage full. Reattach files after refreshing.");
             if (current === chat) $("#message").textContent = chat.notice;

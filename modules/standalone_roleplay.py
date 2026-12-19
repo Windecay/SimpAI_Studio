@@ -37,6 +37,45 @@ def _avatar_data_url(value):
     return value
 
 
+def scene_library(value):
+    if not isinstance(value, dict) or not isinstance(value.get("slots"), dict) or len(value["slots"]) > 32:
+        raise ValueError("scene_library")
+    slots = {}
+    total = 0
+    for location, slot in value["slots"].items():
+        if not isinstance(location, str) or not location.strip() or len(location) > 500 or "\x00" in location:
+            raise ValueError("scene_library")
+        if not isinstance(slot, dict) or not isinstance(slot.get("images"), dict) or len(slot["images"]) > 8:
+            raise ValueError("scene_library")
+        description = slot.get("description", "")
+        if not isinstance(description, str) or len(description) > 2000 or "\x00" in description:
+            raise ValueError("scene_library")
+        images = {}
+        for key, item in slot["images"].items():
+            if not isinstance(key, str) or not key or len(key) > 80 or not isinstance(item, dict):
+                raise ValueError("scene_library")
+            name, image = item.get("name"), _avatar_data_url(item.get("image"))
+            if not image or not isinstance(name, str) or not name or len(name) > 160 or "\x00" in name:
+                raise ValueError("scene_library")
+            total += len(image)
+            if total > 4_000_000:
+                raise ValueError("scene_library")
+            images[key] = {"name": name, "image": image}
+        default = slot.get("default", "")
+        if not isinstance(default, str) or (default and default not in images):
+            raise ValueError("scene_library")
+        background = slot.get("background", "")
+        if not isinstance(background, str) or (background and background not in images):
+            raise ValueError("scene_library")
+        group = slot.get("group", "")
+        if not isinstance(group, str) or len(group) > 120 or any(not char.isprintable() for char in group):
+            raise ValueError("scene_library")
+        slots[location] = {"description": description, "images": images, "default": default, "background": background}
+        if group.strip():
+            slots[location]["group"] = group.strip()
+    return {"slots": slots}
+
+
 def _image_data_urls(value, limit=3):
     """Keep small local reference images portable in standalone character cards."""
     if not isinstance(value, list):
@@ -480,7 +519,14 @@ def _generate(agent, task, deadline, messages, limit, *, actor=False, phase="", 
             raise HarnessStopped(issue if phase else "incomplete")
 
 
+def _scene_location_patch(patch):
+    return (isinstance(patch, dict) and patch.get("field") == "location"
+            and (patch.get("target_ref") == "S0" or patch.get("target_entity_type") == "scene"
+                 or patch.get("target_entity_id") in ("S0", "scene")))
+
+
 def _direct(agent, task, deadline, session, prompt, reply, lang, history, intent, turn_id):
+    scene_location = session["story_state"]["scene"]["location"]
     speaker = session["active_character_id"]
     table = targets.entity_table(session, speaker)
     catalog = numeric.settlement_catalog(session, prompt, speaker, target_table=table)
@@ -494,14 +540,31 @@ def _direct(agent, task, deadline, session, prompt, reply, lang, history, intent
     # event-heavy stories; use the same bounded budget family as the retry.
     limit = _director_output_limit(agent.ctx)
     retry = ""
+    location_rule = ("\nThe current scene location is set by the user. Preserve its exact name in story facts. "
+                     "Only when the exchange clearly establishes a move to another place, you may propose one "
+                     "S0.location set patch with the existing place name or a short place label. "
+                     "It is a suggestion only and does not change the location until the user accepts it. "
+                     "Do not propose a move for a mention, recollection or future plan. "
+                     "If updating S0.current_event, write one short, observable story fact, "
+                     "not dialogue, directions, analysis, or a location label.")
+    location_context = "\nUser-set scene location (JSON): " + json.dumps(scene_location, ensure_ascii=False)
     for _ in range(2):
         text = yield from _generate(agent, task, deadline, [
-            {"role": "system", "content": request["user_system_prompt"]},
-            {"role": "user", "content": request["prompt"] + retry},
+            {"role": "system", "content": request["user_system_prompt"] + location_rule},
+            {"role": "user", "content": request["prompt"] + location_context + retry},
         ], limit, phase="director")
         proposal = rp._extract_json_object(text)
         if isinstance(proposal, dict) and isinstance(proposal.get("patches"), list):
-            parsed = targets.decode_response(text, session, table, prompt, reply)
+            suggestion = ""
+            for patch in proposal["patches"]:
+                if not _scene_location_patch(patch) or patch.get("op", "set") not in ("set", "replace"):
+                    continue
+                value = patch.get("value")
+                if isinstance(value, str) and 0 < len(value.strip()) <= 80 and value.strip() != scene_location and value.isprintable():
+                    suggestion = value.strip()
+                    break
+            proposal["patches"] = [patch for patch in proposal["patches"] if not _scene_location_patch(patch)]
+            parsed = targets.decode_response(json.dumps(proposal, ensure_ascii=False), session, table, prompt, reply)
             if parsed["ok"] and not parsed.get("reference_issues"):
                 break
         retry = ("\nCorrect the prior invalid output. Include patches and turn_facts. Use only the numbered "
@@ -554,6 +617,7 @@ def _direct(agent, task, deadline, session, prompt, reply, lang, history, intent
     result = requests.commit_director(session, parsed, turn_id, speaker, prompt, reply, [turn_id])
     if not result["ok"] or result.get("idempotent"):
         raise ValueError("unverified_story_update")
+    result["session"]["story_state"]["scene"]["location"] = scene_location
     if catalog:
         numeric.verify_settlement_commit(settlement, result["session"])
         if not settlement["ok"]:
@@ -571,7 +635,7 @@ def _direct(agent, task, deadline, session, prompt, reply, lang, history, intent
                    for row in verified["outcomes"])):
         raise ValueError("unverified_story_update")
     visual = plan.get("visual") and not plan["read_only"]
-    return result["session"], result.get("visual_candidate") or {}, visual
+    return result["session"], result.get("visual_candidate") or {}, visual, suggestion if not plan["read_only"] else ""
 
 
 def _scene_offer(agent, task, deadline, session, candidate, question, reply, lang, turn_id):
@@ -591,7 +655,7 @@ def _scene_offer(agent, task, deadline, session, candidate, question, reply, lan
     if candidate.get("should_generate") is not True:
         return None
     # The model cannot opt into manual mode, supply asset IDs, or issue generation commands.
-    visible = {k: candidate[k] for k in ("visible_characters", "visible_character_ids", "location", "time",
+    visible = {k: candidate[k] for k in ("visible_characters", "visible_character_ids", "time",
                "weather", "action", "camera", "lighting", "important_props", "appearance_changes") if k in candidate}
     action = rp.build_visual_generation_action(session, dict(visible, should_generate=True), turn_id=turn_id, lang=lang)
     if action and 0 < len(action["prompt"]) <= 24000 and "\x00" not in action["prompt"]:
@@ -735,7 +799,7 @@ def turn(agent, body, task, custom):
         yield {"stage": "director"}
         _phase(task, "director")
         try:
-            updated, candidate, visual = yield from _direct(
+            updated, candidate, visual, suggestion = yield from _direct(
                 agent, task, deadline, session, question, reply, lang, history, perspective, turn_id)
         except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
             if isinstance(exc, HarnessStopped) and exc.code in ("cancelled", "identity_context_changed", "browser_disconnected"):
@@ -763,6 +827,8 @@ def turn(agent, body, task, custom):
         observations = fact.get("observations", []) if fact.get("turn_id") == turn_id else []
         performances.append(dict(speaker=speaker, speakerName=session["character"]["name"], known=known,
                                  text=reply, turnId=turn_id, observations=observations, after=_compact(updated)))
+        if suggestion:
+            performances[-1]["location_suggestion"] = suggestion
         if visual:
             scene_request = (performances[-1], updated, candidate, question, reply, lang, turn_id)
         if not index:
@@ -789,7 +855,7 @@ def turn(agent, body, task, custom):
         result["performances"] = performances
     else:
         result["observations"] = performances[0]["observations"]
-        for key in ("scene_prompt", "scene_unavailable"):
+        for key in ("scene_prompt", "scene_unavailable", "location_suggestion"):
             if key in performances[0]:
                 result[key] = performances[0][key]
     if body.get("autoplay_turn"):

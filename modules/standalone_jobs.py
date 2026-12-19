@@ -49,7 +49,7 @@ def _roleplay_target(value, chat, task):
     if not isinstance(value, dict) or value.get("chat_id") != chat:
         raise ValueError("roleplay_target")
     kind = value.get("kind")
-    if kind not in ("state_image", "scene") or task not in {
+    if kind not in ("state_image", "scene", "scene_reference") or task not in {
         "text_to_image", "image_edit", "multi_image_edit"
     }:
         raise ValueError("roleplay_target")
@@ -65,7 +65,11 @@ def _roleplay_target(value, chat, task):
     updated_at = value.get("updated_at", "")
     if not isinstance(updated_at, str) or len(updated_at) > 80 or "\x00" in updated_at:
         raise ValueError("roleplay_target")
+    location = value.get("location", "")
+    if kind == "scene_reference" and (not isinstance(location, str) or not location.strip() or len(location) > 500 or "\x00" in location):
+        raise ValueError("roleplay_target")
     return {
+        **({"location": location} if kind == "scene_reference" else {}),
         "chat_id": chat,
         "kind": kind,
         "character_id": character_id,

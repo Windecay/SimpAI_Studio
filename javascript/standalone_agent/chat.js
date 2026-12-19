@@ -486,7 +486,7 @@ function show(chat) {
     stopping = !!stream?.stopping;
     $("aside").classList.remove("open");
     navigation();
-    if (!chat.roleplay) window.orderJobCards?.(chat);
+    window.orderJobCards?.(chat);
     const visible = chat.roleplay ? chat.turns.slice(-80) : chat.turns;
     messages.replaceChildren(...visible.map(render));
     window.layoutIllustrations?.(chat);
@@ -740,12 +740,15 @@ input.addEventListener("paste", event => {
     void addAttachments([...event.clipboardData.files]);
 });
 input.oninput = event => {
-    current.draft = input.value;
-    archive.edit(current);
+    const creating = window.getRoleplayGenerationContext?.(current);
+    if (!creating) {
+        current.draft = input.value;
+        archive.edit(current);
+    }
     input.style.height = "auto";
     input.style.height = input.scrollHeight + "px";
     update();
-    if (current.roleplay) storyInput.changed(event);
+    if (current.roleplay && !creating) storyInput.changed(event);
 };
 input.onkeydown = event => {
     if (storyInput.keydown(event)) return;
@@ -775,6 +778,7 @@ async function* events(response) {
 $("form").onsubmit = event => {
     event.preventDefault();
     if (controls.liveCommand()) return;
+    if (window.getRoleplayGenerationContext?.(current)) return $("#plan").click();
     return sendMessage();
 };
 async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {

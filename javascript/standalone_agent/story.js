@@ -105,7 +105,8 @@ const storyDesk = (() => {
     };
     function fail(chat, error) {
         if (chat.ticket && studioStories.denied(error)) return studioStories.lock(chat.ticket);
-        const message = errors[error.message] || t("Could not save or load the story. Check the file and try again.");
+        const message = error.message === "scene_library_full" ? t("Scene library is full. Remove an old reference first.") :
+            errors[error.message] || t("Could not save or load the story. Check the file and try again.");
         if (edit.open && editing === chat) warning.textContent = message;
         else if (current === chat && journal.open) $("#rpExportStatus").textContent = message;
         else notice(chat, message);
@@ -133,26 +134,28 @@ const storyDesk = (() => {
             card?.negative_prompt ? `Negative prompt:\n${card.negative_prompt}` : "",
         ].filter(Boolean).join("\n\n").slice(0, 16000);
     }
-    function startRoleplayGeneration(chat, kind, characterId, prompt) {
-        if (!live(chat) || chat.ticket || !prompt.trim()) return false;
+    function startRoleplayGeneration(chat, kind, characterId, prompt, turnId = chat.roleplay?.active_turn_id || "", location = "") {
+        if (!live(chat) || chat.ticket || reading || !prompt.trim()) return false;
+        const previous = window.getRoleplayGenerationContext(chat);
+        const draft = input.value;
         generationContext = {
             chat_id: chat.id,
             kind,
             character_id: characterId || "",
             state_version: chat.roleplay?.state_version ?? 0,
-            turn_id: chat.roleplay?.active_turn_id || "",
+            turn_id: turnId,
+            location,
             updated_at: chat.roleplay?.updated_at || "",
-            composer_draft: input.value,
+            composer_draft: previous?.composer_draft ?? draft,
         };
         input.value = "";
-        closeEditors();
-        if (typeof window.openCreation !== "function" || !window.openCreation(prompt, false)) {
-            input.value = generationContext.composer_draft || "";
-            input.oninput?.();
-            generationContext = null;
-            notice(chat, t("Connect Studio or ComfyD before creating a state image."));
+        if (!window.openCreation?.(prompt, false)) {
+            input.value = draft;
+            generationContext = previous;
             return false;
         }
+        closeEditors();
+        input.focus();
         return true;
     }
     async function imageDataUrl(response) {
@@ -168,8 +171,46 @@ const storyDesk = (() => {
             canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
             canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
             canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-            return canvas.toDataURL("image/webp", 0.82);
+            let data = canvas.toDataURL("image/webp", 0.82);
+            if (data.length > 400000) data = canvas.toDataURL("image/webp", 0.6);
+            if (!imageSource(data) || data.length > 400000) throw new Error("asset_too_large");
+            return data;
         } finally { URL.revokeObjectURL(source); }
+    }
+    function sceneSlot(chat, location) {
+        const slots = chat.scene_library?.slots || {};
+        return Object.hasOwn(slots, location) ? slots[location] : {description:"", images:{}, default:"", background:""};
+    }
+    function sceneLocation(chat) {
+        return chat.roleplay?.story_state.scene.location.trim() || "";
+    }
+    function sceneBackground(chat) {
+        const slot = chat.ticket ? null : sceneSlot(chat, sceneLocation(chat));
+        const image = imageSource(slot?.images?.[slot.background]?.image);
+        const pane = $("main");
+        pane.classList.toggle("rp-scene-background", !!image);
+        if (image) pane.style.setProperty("--scene-background", `url("${image}")`);
+        else pane.style.removeProperty("--scene-background");
+    }
+    async function saveSceneSlot(chat, location, slot) {
+        const slots = slot ? {...chat.scene_library?.slots, [location]:slot} : {...chat.scene_library?.slots};
+        if (!slot) delete slots[location];
+        const size = Object.values(slots).reduce((sum, item) =>
+            sum + Object.values(item.images).reduce((size, item) => size + item.image.length, 0), 0);
+        if (Object.keys(slots).length > 32 || (slot && Object.keys(slot.images).length > 8) || size > 4000000)
+            throw new Error("scene_library_full");
+        chat.scene_library = {slots};
+        if (current === chat) sceneBackground(chat);
+        await archive.save(chat);
+        if (chat.error) throw new Error(chat.error);
+    }
+    async function addSceneImage(chat, location, data, name) {
+        const slot = sceneSlot(chat, location);
+        const existing = Object.keys(slot.images).find(key => slot.images[key].image === data);
+        if (existing) return existing;
+        const id = uid();
+        await saveSceneSlot(chat, location, {...slot, images:{...slot.images, [id]:{name:name.slice(0,160), image:data}}});
+        return id;
     }
     async function adoptStateImage(job, index, mode) {
         const target = job?.roleplay_target;
@@ -195,7 +236,15 @@ const storyDesk = (() => {
         await archive.save(chat);
         roleplay.show(chat);
     }
-    window.adoptRoleplayJob = adoptStateImage;
+    window.adoptRoleplayJob = async (job, index, mode) => {
+        if (job.roleplay_target?.kind !== "scene_reference") return adoptStateImage(job, index, mode);
+        const chat = current, location = job.roleplay_target.location;
+        if (!live(chat) || chat.ticket || chat.id !== job.chat) throw new Error("job_changed");
+        const data = await imageDataUrl(await request(`/result/${encodeURIComponent(job.id)}/${index}`));
+        if (!live(chat)) throw new Error("chat_changed");
+        await addSceneImage(chat, location, data, `${t("Scene reference")} ${index + 1}`);
+        notice(chat, `${t("Scene reference saved")} · ${location}`);
+    };
     function button(label, action, id = "") {
         const b = node("button", t(label));
         b.type = "button";
@@ -461,7 +510,9 @@ const storyDesk = (() => {
     }
     function commit(chat, stream, part) {
         const s = chat.roleplay, answer = stream.answer;
-        const rows = part.performances || [{after:part.roleplay, turnId:stream.id, observations:part.observations}];
+        const rows = part.performances || [{after:part.roleplay, turnId:stream.id, observations:part.observations,
+            scene_prompt:part.scene_prompt, scene_unavailable:part.scene_unavailable,
+            location_suggestion:part.location_suggestion}];
         for (const [i, item] of rows.entries()) {
             const state = item.after;
             if (state?.conversation_id !== chat.id || state.active_branch_id !== s.active_branch_id ||
@@ -520,6 +571,7 @@ const storyDesk = (() => {
             owner = chat;
         }
         storyInput.sync(chat);
+        sceneBackground(chat);
         const s = chat.roleplay, choices = $("#rpChoices");
         choices.replaceChildren();
         choices.hidden = true;
@@ -534,7 +586,7 @@ const storyDesk = (() => {
         $("#rpStep").hidden = !!autoplay;
         for (const button of [
             setup, $("#rpLibraryOpen"), branches, book, $("#rpIllustrateQuick"), $("#rpPackQuick"),
-            $("#rpMemory"), $("#rpAgenda"), $("#rpOutline"), $("#rpStep"), $("#rpChatTools")
+            $("#rpMemory"), $("#rpAgenda"), $("#rpOutline"), $("#rpStep"), $("#rpChatTools"), $("#rpCurrentLocation")
         ]) button.disabled = streams.has(chat) || !!autoplay || !!pendingTask || cancelling.has(chat);
         branches.title = `${chat.routeName || t("Main route")} · ${1 + (chat.branches?.length || 0)}`;
         book.title = `${t("World book")} · ${s.world_book.entries.length}`;
@@ -684,11 +736,23 @@ const storyDesk = (() => {
             };
             parent.append(detail);
         }
-        if (row.scene_prompt) {
-            const proposal = button("Illustrate scene", () => picture(chat, row.scene_prompt).catch(err => fail(chat, err)),
+        if (!chat.ticket && row.scene_prompt) {
+            const proposal = button("Illustrate scene", () => picture(chat, row.scene_prompt, row.turnId, row.after).catch(err => fail(chat, err)),
                 "rpSceneProposal");
             proposal.className = "story-scene-proposal";
             proposal.title = t("Review the proposed scene image before creating it.");
+            parent.append(proposal);
+        }
+        if (row.location_suggestion && row.location_suggestion !== sceneLocation(chat)) {
+            const proposal = node("div", "", "story-tools");
+            proposal.append(node("span", `${t("Suggested location")}: ${row.location_suggestion}`),
+                button("Review location suggestion", () => editLocation(chat, row)),
+                button("Ignore location suggestion", async () => {
+                    if (!live(chat) || autoplay || changing || !plain(chat).includes(row)) return;
+                    clearLocationSuggestion(row);
+                    proposal.remove();
+                    await archive.save(chat);
+                }));
             parent.append(proposal);
         }
         const menu = node("details", "", "story-actions"), summary = node("summary","•••");
@@ -792,10 +856,139 @@ const storyDesk = (() => {
         page(all.length);
         fields.append(history);
     }
-    function saveSettings(chat, s) {
+    $("#rpCurrentLocation").onclick = () => editLocation(current);
+    function editLocation(chat, suggestionRow) {
+        const suggestion = suggestionRow?.location_suggestion;
+        if (!open(chat, suggestion ? "Review location suggestion" : "Change location", "Save location", async () => {
+            const name = location.value.trim();
+            if (!location.reportValidity()) return;
+            const state = structuredClone(chat.roleplay);
+            state.story_state.scene.location = name;
+            await saveSettings(chat, state, suggestionRow);
+        })) return;
+        const location = field(fields, "Location to use", suggestion || sceneLocation(chat), 0, 500);
+        location.id = "rpLocationName";
+        location.onkeydown = event => {
+            if (event.key === "Enter" && !event.isComposing) {
+                event.preventDefault();
+                apply.click();
+            }
+        };
+        if (!chat.ticket) locationLibrary(chat, location);
+        location.focus();
+        location.select();
+    }
+    function locationLibrary(chat, location) {
+        const layout = node("div", "", "rp-location-library");
+        const tree = node("div", "", "rp-location-tree");
+        const editor = node("div", "", "rp-location-editor");
+        layout.append(tree, editor);
+        fields.append(layout);
+        const collapsed = new Map();
+        let selected = "";
+        function drawTree() {
+            for (const branch of tree.querySelectorAll("details")) collapsed.set(branch.dataset.group, !branch.open);
+            tree.replaceChildren(node("strong", t("Scene library")));
+            const groups = new Map();
+            const slots = chat.scene_library?.slots || {};
+            for (const name of new Set([...Object.keys(slots), sceneLocation(chat)].filter(Boolean))) {
+                const slot = sceneSlot(chat, name), group = slot.group || "";
+                if (!groups.has(group)) groups.set(group, []);
+                groups.get(group).push([name, slot]);
+            }
+            if (!groups.size) tree.append(node("p", t("No saved scenes yet.")));
+            for (const [group, entries] of groups) {
+                const branch = fold(tree, group || t("Ungrouped scenes"),
+                    !collapsed.get(group) || entries.some(([name]) => name === selected));
+                branch.dataset.group = group;
+                for (const [name, slot] of entries) {
+                    const item = button("", () => {
+                        location.value = name;
+                        inspect(name);
+                        tree.querySelector('[aria-pressed="true"]')?.focus();
+                    });
+                    item.className = "rp-location-item";
+                    item.setAttribute("aria-pressed", String(name === selected));
+                    const source = imageSource(slot.images[slot.background || slot.default]?.image || Object.values(slot.images)[0]?.image);
+                    const thumb = source ? Object.assign(new Image(), {src:source, alt:"", loading:"lazy"})
+                        : node("span", "", "rp-location-placeholder");
+                    const title = node("span", name);
+                    if (name === sceneLocation(chat)) title.append(node("small", t("Current location")));
+                    item.append(thumb, title);
+                    branch.append(item);
+                }
+            }
+        }
+        function inspect(name) {
+            selected = name;
+            drawTree();
+            editor.replaceChildren();
+            if (!name) {
+                editor.append(node("p", t("Enter a location name to manage its scene.")));
+                return;
+            }
+            const slot = sceneSlot(chat, name);
+            editor.append(node("strong", name));
+            const group = field(editor, "Scene group", slot.group, 0, 120);
+            const groups = node("datalist");
+            groups.id = "rpSceneGroups";
+            groups.append(...[...new Set(Object.values(chat.scene_library?.slots || {}).map(slot => slot.group).filter(Boolean))]
+                .map(group => new Option(group, group)));
+            group.setAttribute("list", groups.id);
+            group.placeholder = t("For example: Home or Outdoors");
+            const actions = node("div", "", "story-tools");
+            const saveGroup = button("Save scene group", async event => {
+                const button = event.currentTarget;
+                button.disabled = true;
+                try {
+                    await saveSceneSlot(chat, name, {...sceneSlot(chat, name), group:group.value.trim()});
+                    if (button.isConnected) inspect(name);
+                } catch (error) { fail(chat, error); }
+                finally { button.disabled = false; }
+            });
+            const removeScene = button("Remove saved scene", async event => {
+                if (!confirm(t("Remove this saved scene and its reference images? The current story location will not change."))) return;
+                const button = event.currentTarget;
+                button.disabled = true;
+                try {
+                    await saveSceneSlot(chat, name, null);
+                    if (button.isConnected) inspect(name);
+                } catch (error) { fail(chat, error); }
+                finally { button.disabled = false; }
+            });
+            const syncActions = () => {
+                const exists = Object.hasOwn(chat.scene_library?.slots || {}, name);
+                saveGroup.textContent = t(exists ? "Save scene group" : "Add scene to library");
+                removeScene.hidden = !exists;
+            };
+            syncActions();
+            actions.append(saveGroup, removeScene);
+            editor.append(groups, actions);
+            const media = node("div");
+            editor.append(media);
+            sceneEditor(chat, name, chat.roleplay.active_turn_id, media, () => {
+                if (!media.isConnected) return;
+                drawTree();
+                syncActions();
+            });
+        }
+        location.oninput = () => {
+            editor.replaceChildren(button("Manage this scene", () => inspect(location.value.trim())));
+            selected = "";
+            drawTree();
+        };
+        inspect(location.value.trim());
+    }
+    function clearLocationSuggestion(row) {
+        delete row.location_suggestion;
+        const variant = row.variants?.[row.variant];
+        if (variant) delete variant.location_suggestion;
+    }
+    function saveSettings(chat, s, suggestionRow) {
         return change(chat, async () => {
             const result = await archive.call({action:"edit_story", ...auth(chat), roleplay:s});
             if (!edit.open || editing !== chat) return;
+            if (suggestionRow) clearLocationSuggestion(suggestionRow);
             return {roleplay:result.roleplay, notice:""};
         });
     }
@@ -1035,7 +1228,9 @@ const storyDesk = (() => {
                 trigger.disabled = true;
                 try {
                     const prompt = stateImagePrompt(read(), runtime(), stage.__lang);
-                    if (await commitSettings()) startRoleplayGeneration(chat, "state_image", card.id, prompt);
+                    if (await commitSettings() && !startRoleplayGeneration(chat, "state_image", card.id, prompt)) {
+                        notice(chat, t("Connect Studio or ComfyD before creating a state image."));
+                    }
                 } catch (error) { fail(chat, error); }
                 finally { if (trigger.isConnected) trigger.disabled = false; }
             }));
@@ -1528,27 +1723,139 @@ const storyDesk = (() => {
         const goal = field(fields, "Chapter goal", cfg.chapter_goal, 2, 1000);
         fields.append(button("Draft one input", () => start(true).catch(e => fail(chat,e)), "rpProxy"));
     };
-    async function picture(chat, suggestedPrompt = "") {
-        const result = suggestedPrompt ? {prompt:suggestedPrompt} :
-            await archive.call({action:"visual_story", id:chat.id, roleplay:chat.roleplay});
+    function sceneEditor(chat, location, turnId, parent = fields, onChange) {
+        const box = fold(parent, t("Scene references and background"), true);
+        const initial = sceneSlot(chat, location);
+        const description = field(box, "Environment description", initial.description, 3, 2000);
+        const select = node("select");
+        select.setAttribute("aria-label", t("Reference for this scene image"));
+        const preview = Object.assign(new Image(), {className:"rp-scene-thumb", alt:t("Scene reference")});
+        const actions = node("div", "", "story-tools");
+        const upload = node("input");
+        upload.type = "file";
+        upload.accept = "image/png,image/jpeg,image/webp";
+        upload.hidden = true;
+        const thumbnails = node("div", "", "rp-scene-thumbnails");
+        const feedback = node("p", "", "rp-scene-feedback");
+        feedback.setAttribute("role", "status");
+        box.append(select, thumbnails, preview, actions, upload, feedback);
+        let busy = false;
+        const busyAction = action => async () => {
+            if (busy) return;
+            busy = true;
+            const controls = [...box.querySelectorAll("button,input,select,textarea")].filter(el => !el.disabled);
+            controls.forEach(el => el.disabled = true);
+            let selection;
+            try {
+                selection = await action();
+                if (box.isConnected) onChange?.();
+            } catch (error) {
+                feedback.textContent = "";
+                fail(chat, error);
+            } finally {
+                busy = false;
+                controls.forEach(el => el.disabled = false);
+                if (box.isConnected) sync(selection ?? select.value);
+            }
+        };
+        const setDefault = button("Save as default reference", busyAction(async () => {
+            await saveSceneSlot(chat, location, {...sceneSlot(chat, location), default:select.value});
+        }));
+        const setBackground = button("Fill chat with this background", busyAction(async () => {
+            await saveSceneSlot(chat, location, {...sceneSlot(chat, location), background:select.value});
+        }));
+        const clearBackground = button("Restore chat background", busyAction(async () => {
+            await saveSceneSlot(chat, location, {...sceneSlot(chat, location), background:""});
+        }));
+        const remove = button("Remove selected reference", busyAction(async () => {
+            const slot = structuredClone(sceneSlot(chat, location));
+            const id = select.value;
+            if (!id || !confirm(t("Remove this image from the scene library?"))) return;
+            delete slot.images[id];
+            if (slot.default === id) slot.default = "";
+            if (slot.background === id) slot.background = "";
+            await saveSceneSlot(chat, location, slot);
+        }));
+        function sync(id) {
+            const slot = sceneSlot(chat, location);
+            select.replaceChildren(new Option(t("No environment reference"), ""), ...Object.entries(slot.images)
+                .map(([key, item]) => new Option(item.name + (key === slot.default ? ` · ${t("Default")}` : ""), key)));
+            select.value = Object.hasOwn(slot.images, id) ? id : "";
+            const image = imageSource(slot.images[select.value]?.image);
+            preview.hidden = !image;
+            if (image) preview.src = image;
+            else preview.removeAttribute("src");
+            thumbnails.replaceChildren(...Object.entries(slot.images).map(([key, item]) => {
+                const thumb = button("", () => sync(key));
+                thumb.title = item.name;
+                thumb.setAttribute("aria-pressed", String(key === select.value));
+                thumb.append(Object.assign(new Image(), {src:imageSource(item.image), alt:item.name, loading:"lazy"}));
+                return thumb;
+            }));
+            setDefault.disabled = select.value === slot.default;
+            setBackground.disabled = !image || select.value === slot.background;
+            clearBackground.hidden = !slot.background;
+            remove.disabled = !image;
+        }
+        select.onchange = () => sync(select.value);
+        upload.onchange = busyAction(async () => {
+            const file = upload.files[0];
+            upload.value = "";
+            if (!file) return;
+            if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 16 * 1024 * 1024) throw new Error("invalid_size");
+            feedback.textContent = t("Saving scene reference…");
+            const data = await imageDataUrl(new Response(file, {headers:{"content-type":file.type}}));
+            if (!live(chat) || !box.isConnected) return;
+            const id = await addSceneImage(chat, location, data, file.name);
+            feedback.textContent = t("Scene reference saved and selected.");
+            return id;
+        });
+        actions.append(button("Save environment description", busyAction(async () => {
+            await saveSceneSlot(chat, location, {...sceneSlot(chat, location), description:description.value.trim()});
+        })), button("Upload scene reference", () => upload.click()), button("Generate scene reference", () => {
+            const text = `${t("Generate an empty environment reference image with readable architecture, layout and landmarks. No people or captions.")}\n${location}\n${description.value.trim()}`;
+            if (!startRoleplayGeneration(chat, "scene_reference", "", text, turnId, location))
+                warning.textContent = t("Connect Studio first, or copy the scene prompt to use later.");
+        }), setDefault, setBackground, clearBackground, remove);
+        sync(initial.default);
+        return select;
+    }
+    async function picture(chat, suggestedPrompt = "", turnId = chat.roleplay?.active_turn_id || "", after = "") {
         if (!live(chat) || chat.ticket) return;
-        if (!open(chat, "Illustrate scene", "Open in Studio creation", () => {
-            if (!live(chat) || chat.ticket || !prompt.value.trim()) return;
-            if ($("#create").hidden || $("#medium option[value=text_to_image]").disabled) {
+        if (window.getRoleplayGenerationContext(chat)) $("#dismiss").click();
+        const snapshot = after ? await recall(chat, after) : chat.roleplay;
+        const location = snapshot.story_state.scene.location.trim();
+        const result = suggestedPrompt ? {prompt:suggestedPrompt} :
+            await archive.call({action:"visual_story", id:chat.id, roleplay:snapshot});
+        if (!open(chat, "Illustrate scene", "Open in Studio creation", async () => {
+            if (!prompt.value.trim()) return;
+            const slot = sceneSlot(chat, location), image = slot.images[select?.value];
+            let reference;
+            if (image) {
+                if (pending.length >= 4 || pending.filter(item => item.type === "image").length >= 3) {
+                    warning.textContent = t("Remove an attachment before adding a scene reference.");
+                    return;
+                }
+                const bytes = Uint8Array.from(atob(imageSource(image.image).split(",")[1]), ch => ch.charCodeAt(0));
+                reference = await stageReference(new File([bytes], `${image.name}.webp`, {type:"image/webp"}), "image", chat);
+                if (!live(chat) || editing !== chat) return;
+                pending.unshift(reference);
+            }
+            const environment = slot.description ? `\n\n${t("Environment description")}: ${slot.description}` : "";
+            const guide = reference ? `\n\n${t("Use image 1 for the environment layout and landmarks only. Follow this turn for characters, action, time, weather and lighting.")}` : "";
+            if (!startRoleplayGeneration(chat, "scene", "", prompt.value + environment + guide, turnId)) {
+                if (reference) pending.splice(pending.indexOf(reference), 1);
                 warning.textContent = t("Connect Studio first, or copy the scene prompt to use later.");
                 return;
             }
-            const text = prompt.value;
-            closeEditors();
-            const scene = {id:uid(), name:`${t("Illustrate scene")} · ${chat.name}`.slice(0,80),
-                turns:[], draft:text, system_prompt:archive.defaultPrompt, ...vectorFor(chat)};
-            chats.unshift(scene);
-            show(scene);
-            archive.save(scene);
-            $("#medium").value = "text_to_image";
-            $("#create").click();
+            if (reference) {
+                generationContext.scene_reference = reference.local;
+                files();
+            }
         })) return;
         const prompt = field(fields, "Visible scene", result.prompt, 9, 24000);
+        const select = location ? sceneEditor(chat, location, turnId) : null;
+        if (!location) fields.append(node("p", t("Set a story location to use the scene library.")));
         fields.append(node("p", t("Review the proposed scene image before creating it.")));
     }
     async function exportPack(chat) {

@@ -199,6 +199,9 @@ def _turn(row, *, story=False, variant=False):
                 result["scene_prompt"] = text(row["scene_prompt"], 24000)
             elif row.get("scene_unavailable") is True:
                 result["scene_unavailable"] = True
+            suggestion = row.get("location_suggestion")
+            if isinstance(suggestion, str) and 0 < len(suggestion) <= 80 and suggestion.isprintable():
+                result["location_suggestion"] = suggestion
         if row.get("variants"):
             variants = row["variants"]
             index = row.get("variant", 0)
@@ -264,9 +267,11 @@ def _conversation(body, default):
         if record["memory"]["through"] > len(turns):
             raise ValueError("through")
     if "roleplay" in body:
-        from modules.standalone_roleplay import snapshot
+        from modules.standalone_roleplay import scene_library, snapshot
         from modules.standalone_history import routes
         record["roleplay"] = snapshot(body["roleplay"], body["id"])
+        if "scene_library" in body and not body.get("ticket"):
+            record["scene_library"] = scene_library(body["scene_library"])
         legacy = record["roleplay"]["autoplay_config"].get("mode") == "story_control"
         intent = body.get("roleplay_turn_intent", "story_control" if legacy else "auto")
         if intent not in ("auto", "character", "story_control"):

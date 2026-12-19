@@ -284,10 +284,55 @@ const transcript = (() => {
         const time = stream.row?.querySelector(".run-step.is-live time,.run-status:not([hidden]) time");
         if (time) time.textContent = duration(performance.now() - (stream.live ? stream.since : stream.start));
     }
+    const ignoredOptions = new WeakMap();
     function paint(row, item, stream) {
         const log = row.querySelector(".run-log");
         const prose = row.querySelector(".reply-text");
+        const choices = row.querySelector(".reply-options");
         const status = row.querySelector(".run-status");
+        if (choices.source !== item.text || choices.live !== !!stream) {
+            choices.source = item.text;
+            choices.live = !!stream;
+            choices.parsed = item.text.includes("<") && window.SimpAIChatRichText?.replyOptions(item.text, [], !!stream);
+            choices.replaceChildren();
+            const options = !stream && ignoredOptions.get(item) !== item.text && choices.parsed?.options;
+            choices.hidden = !options?.length;
+            if (!choices.hidden) {
+                for (const option of options) {
+                    const button = node("button", option);
+                    button.type = "button";
+                    button.title = t("Add to draft");
+                    button.onclick = () => {
+                        const input = $("#compose");
+                        if (input.disabled || input.readOnly) return;
+                        const end = input.value.length;
+                        const separator = end && !input.value.endsWith("\n") ? "\n" : "";
+                        input.setRangeText(separator + option, end, end, "end");
+                        input.dispatchEvent(new Event("input", {bubbles:true}));
+                        input.focus();
+                    };
+                    choices.append(button);
+                }
+                const ignore = node("button", t("Ignore reply options"), "reply-options-ignore");
+                ignore.type = "button";
+                ignore.onclick = () => {
+                    ignoredOptions.set(item, item.text);
+                    choices.hidden = true;
+                };
+                choices.append(ignore);
+            }
+        }
+        // Project hidden protocol ranges onto the original tool offsets.
+        function visible(start, end) {
+            let text = "";
+            for (const [left, right] of choices.parsed?.hiddenRanges || []) {
+                if (left >= end) break;
+                if (right <= start) continue;
+                text += item.text.slice(start, Math.max(start, left));
+                start = Math.min(right, end);
+            }
+            return text + item.text.slice(start, end);
+        }
         let offset = 0, reason = 0;
         const steps = item.activity || [];
         for (const [i, entry] of steps.entries()) {
@@ -298,11 +343,15 @@ const transcript = (() => {
             if (!group) {
                 group = node("div", "", "run-group");
                 log.append(group);
-                if (at > offset) {
-                    const note = node("div", "", "reply-markdown run-note");
-                    markdown(note, item.text.slice(offset, at), false, false);
-                    group.append(note);
+            }
+            if (at > offset) {
+                let note = group.querySelector(".run-note");
+                if (!note) {
+                    note = node("div", "", "reply-markdown run-note");
+                    group.prepend(note);
                 }
+                const text = visible(offset, at);
+                markdown(note, text.trim() ? text : "", false, false);
             }
             const stamp = `${entry.state}:${entry.path || ""}:${live}:${entry.program || ""}:${!!entry.started}:${JSON.stringify(entry.steps || entry.workers)}`;
             if (group.stamp !== stamp) {
@@ -323,7 +372,8 @@ const transcript = (() => {
             offset = at;
             reason = end;
         }
-        markdown(prose, item.text.slice(offset), !!row.dataset.speaker, !!stream);
+        const text = visible(offset, item.text.length);
+        markdown(prose, text.trim() ? text : "", !!row.dataset.speaker, !!stream);
         status.hidden = !stream || (!!stream.live && !stream.stopping);
         if (stream) {
             status.querySelector("span").textContent = stream.stopping ? t("Stopping") :
@@ -339,7 +389,8 @@ const transcript = (() => {
         const status = node("div", "", "run-status");
         status.setAttribute("role", "status");
         status.append(icon("wait"), node("span"), node("time"));
-        row.append(node("div", "", "run-log"), node("div", "", "reply-markdown reply-text"), status);
+        row.append(node("div", "", "run-log"), node("div", "", "reply-markdown reply-text"),
+            node("div", "", "reply-options"), status);
         paint(row, item, stream);
         if (!stream && item.activity?.length >= 6) condense(row, item.activity);
     }

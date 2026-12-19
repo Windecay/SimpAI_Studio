@@ -41,7 +41,8 @@ aside{width:242px;background:var(--rail);padding:22px 15px;display:flex;flex-dir
 .roleplaying :is(#create,#folder,[data-file-workspace-indicator]){display:none!important}
 #rpStrip{display:flex;align-items:center;flex-wrap:wrap;gap:0 12px;padding:10px max(4%,calc(50% - 380px));background:var(--rail);font-size:14px}
 #rpStrip div{display:flex;min-width:0;align-items:baseline;gap:12px;flex:1}
-#rpStrip :is(strong,span){white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#rpStrip :is(strong,span,#rpCurrentLocation){white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#rpCurrentLocation{min-width:0;max-width:100%;padding:2px 7px;background:var(--panel);border:1px solid var(--line);text-align:start}
 #rpStrip :is(span,p){color:var(--muted);font-size:13px}
 #rpStrip p{flex-basis:100%;margin:3px 0}
 #missionDock{display:flex;flex-direction:column;min-height:0;max-height:min(360px,33dvh);width:min(780px,94%);margin:0 auto;border-bottom:1px solid var(--line);padding:5px 8px;background:var(--paper)}
@@ -210,6 +211,9 @@ header{display:flex;align-items:center;gap:12px;padding:17px 26px;border-bottom:
 #status{margin-left:auto;color:var(--muted);font-size:13px;white-space:nowrap}
 #status:before{content:"";display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%;margin-right:7px}
 #scroll{flex:1;overflow:auto;display:flex;flex-direction:column}
+main.rp-scene-background{background:linear-gradient(color-mix(in srgb,var(--paper) 45%,transparent),color-mix(in srgb,var(--paper) 72%,transparent)),var(--scene-background) center/cover no-repeat}
+main.rp-scene-background .turn.assistant:not(.job){background:color-mix(in srgb,var(--paper) 90%,transparent);border-radius:14px;padding:12px 16px}
+.rp-scene-thumb{display:block;max-width:min(100%,420px);max-height:220px;object-fit:contain;margin:8px 0;border-radius:9px}
 #empty{text-align:center;margin:auto;padding:30px 15px}
 #empty svg{width:76px;color:var(--primary)}
 h1{font-size:clamp(23px,3vw,32px);margin:14px 0 6px;letter-spacing:.02em}
@@ -448,6 +452,9 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 .job-sampling img+figcaption{display:block}
 .job-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:10px;margin:10px 0}
 .job-gallery figure{margin:0;min-width:0}
+.reply-options:not([hidden]){display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.reply-options button{max-width:100%;text-align:start;overflow-wrap:anywhere;white-space:pre-wrap;background:var(--tint);color:var(--accent);font-size:13px}
+.reply-options .reply-options-ignore{background:transparent;color:var(--muted)}
 .reply-markdown .reply-image{margin:10px 0 20px;max-width:100%}
 .reply-image img{display:block;width:100%;height:auto;max-height:65vh;object-fit:contain;object-position:left;border-radius:8px;cursor:zoom-in}
 .reply-image button{width:100%;min-height:92px;background:var(--rail)}

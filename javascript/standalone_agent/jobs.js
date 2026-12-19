@@ -213,9 +213,11 @@
         let earlierRows = 0;
         for (const card of cards) {
             const job = jobs.get(card.job), source = turns.get(job.source_turn);
+            const scene = ["scene", "scene_reference"].includes(job.roleplay_target?.kind);
             const anchor = turns.get(job.after_turn) ?? source;
             let at = replies.get(job.id) ?? positions.get(job.parent_id);
-            if (at == null && anchor != null) at = anchor + Number(plain[anchor]?.role === "assistant");
+            if (at == null && anchor != null) at = anchor + Number(!scene && plain[anchor]?.role === "assistant");
+            if (at == null && scene) at = plain.length;
             if (at == null && job.after_turn === "") at = 0;
             if (at == null && job.history_count < 24) {
                 // Older panel jobs kept a bounded history that included earlier cards.
@@ -236,12 +238,19 @@
             if (i < plain.length) ordered.push(plain[i]);
         }
         if (mounted) {
-            const nodes = new Map(chat.turns.map((item, i) => [item, messages.children[i]]));
-            for (let i = ordered.length - 1; i >= 0; i--) {
-                const item = ordered[i];
-                if (!item.job && !item.jobInput) continue;
-                const el = nodes.get(item), next = nodes.get(ordered[i + 1]) || null;
-                if (el && el.nextElementSibling !== next) messages.insertBefore(el, next);
+            const shown = chat.roleplay ? chat.turns.slice(-messages.children.length) : chat.turns;
+            const nodes = new Map(shown.map((item, i) => [item, messages.children[i]]));
+            const visible = chat.roleplay ? ordered.slice(-80) : ordered;
+            if (chat.roleplay) {
+                const keep = new Set(visible);
+                for (const item of shown) if (!keep.has(item)) nodes.get(item)?.remove();
+            }
+            for (let i = visible.length - 1; i >= 0; i--) {
+                const item = visible[i], existing = nodes.get(item);
+                if (existing && !item.job && !item.jobInput) continue;
+                const el = existing || render(item), next = nodes.get(visible[i + 1]) || null;
+                if (!el.isConnected || el.nextElementSibling !== next) messages.insertBefore(el, next);
+                nodes.set(item, el);
             }
         }
         chat.turns = ordered;
@@ -460,7 +469,8 @@
                 reuse.onclick = () => window.useJobReference(job, index);
                 tools.append(reuse);
             }
-            if (job.state === "done" && job.roleplay_target?.kind === "state_image" && window.adoptRoleplayJob) {
+            if (job.state === "done" && asset.mime.startsWith("image/") &&
+                ["state_image", "scene_reference"].includes(job.roleplay_target?.kind) && window.adoptRoleplayJob) {
                 const adopt = (label, mode) => {
                     const button = node("button", `${t(label)} ${index + 1}`);
                     button.onclick = async () => {
@@ -472,8 +482,11 @@
                     };
                     tools.append(button);
                 };
-                adopt("Adopt as current state", "current");
-                adopt("Add to state history", "history");
+                if (job.roleplay_target.kind === "scene_reference") adopt("Add to scene library", "scene_reference");
+                else {
+                    adopt("Adopt as current state", "current");
+                    adopt("Add to state history", "history");
+                }
             }
             projectOutputs.mount(job, index, tools);
             if (tools !== controls) figure.append(tools);
@@ -772,9 +785,14 @@
     $("#dismiss").onclick = () => {
         const roleplayTarget = window.getRoleplayGenerationContext?.(current);
         if (roleplayTarget) {
-            input.value = roleplayTarget.composer_draft || "";
-            input.oninput?.();
             window.clearRoleplayGenerationContext?.(current);
+            input.value = roleplayTarget.composer_draft || "";
+            const index = pending.findIndex(item => roleplayTarget.scene_reference && item.local === roleplayTarget.scene_reference);
+            if (index >= 0) {
+                pending.splice(index, 1);
+                files();
+            }
+            input.oninput?.();
         }
         generation++;
         imageAPI.reset();
@@ -800,13 +818,12 @@
         input.focus();
     };
     window.openCreation = (prompt, video, issue) => {
-        // RP state-image requests use the same task-card flow in the current
-        // story. Ordinary creation requests still stay out of RP chats.
-        if (!current || (current.roleplay && !window.getRoleplayGenerationContext?.(current)) || active || reading) return false;
+        const roleplayTarget = window.getRoleplayGenerationContext?.(current);
+        if (!current || (current.roleplay && !roleplayTarget) || active || reading) return false;
         const base = video ? "text_to_video" : "text_to_image";
         const preferred = withReferences(base);
         const enabled = value => [...medium.options].some(o => o.value === value && !o.disabled);
-        const roleplayTarget = window.getRoleplayGenerationContext?.(current);
+        if (["scene", "scene_reference"].includes(roleplayTarget?.kind) && !enabled(preferred)) return false;
         const cloud = !video && issue !== "creation_studio_offline" && enabled("cloud");
         if (!enabled(preferred) && !cloud) return false;
         if (cloud && !roleplayTarget && (current.direct_image === true || issue === "image_api_not_configured")) {
@@ -856,7 +873,9 @@
             return;
         }
         const chat = current, draft = input.value, file = workflow.files[0], followup = $("#nextStep").value;
-        const after_turn = chat.turns.findLast(row => row.turnId)?.turnId || "";
+        const roleplay_target = window.getRoleplayGenerationContext?.(chat);
+        const sceneTask = ["scene", "scene_reference"].includes(roleplay_target?.kind);
+        const after_turn = sceneTask ? roleplay_target.turn_id : chat.turns.findLast(row => row.turnId)?.turnId || "";
         const system_prompt = chat.system_prompt, skill_names = [...(chat.skill_names || [])], vector = vectorFor(chat);
         const serial = generation, selectedTask = medium.value;
         const task = refs.length && !direct && selectedTask !== "cloud" ? withReferences(selectedTask) : selectedTask;
@@ -870,14 +889,14 @@
         plan.disabled = true;
         updatePlanLabel();
         try {
-            const history = chat.turns.filter(x => !x.incomplete && !x.failed && !x.awaiting && x.text)
-                .slice(-24).map(x => ({role:x.role, content:x.text}));
+            const history = sceneTask ? [] :
+                chat.turns.filter(x => !x.incomplete && !x.failed && !x.awaiting && x.text)
+                    .slice(-24).map(x => ({role:x.role, content:x.text}));
             const extra = task === "cloud" ? imageAPI.values() : direct ? {backend:task === "workflow" ? "comfy" : "studio", author,
                 json_text:fresh ? "" : editing?.text || await file.text()} :
                 {choose_profile:$("#combination").value === "profile", choose_lora:$("#combination").value === "lora"};
             if (serial !== generation || current !== chat) return;
             const imageTask = !refs.length ? "text_to_image" : refs.length === 1 ? "image_edit" : "multi_image_edit";
-            const roleplay_target = window.getRoleplayGenerationContext?.(chat);
             const mission = window.missionPlanBinding?.(chat);
             const {id} = await call({action:"plan", task:direct ? "workflow" : task === "cloud" ? imageTask : task, sources:refs, preset, chat:chat.id, after_turn, ...extra, ...vector,
                         instruction:draft.trim() || t("Run the selected workflow."), ...result, history, system_prompt, skill_names,
@@ -889,9 +908,12 @@
                 archive.save(chat);
                 $("#dismiss").click();
                 update();
-            } else window.clearRoleplayGenerationContext?.(chat);
+            }
             if (task === "cloud") await refreshDraft(id, chat);
             else await refresh();
+            if (sceneTask && current === chat) {
+                messages.querySelector(`.job[data-job="${CSS.escape(id)}"]`)?.scrollIntoView({block:"nearest"});
+            }
         } catch (e) {
             if (generation !== serial || current !== chat) return;
             if (e.message === "insufficient_scope" || e.message === "pairing_required") return list();
@@ -1180,7 +1202,10 @@
         const cloud = job.backend === "cloud";
         const route = job.backend === "comfy" ? "ComfyD · Standalone" : "ComfyD · Studio";
         const version = job.iteration || job.next_id ? `${t("Version")} ${(job.iteration || 0)+1} · ` : "";
-        row.append(node("strong", version + (cloud ? t("Image API · Direct") + " · " : direct ? t(route) + " · " : "") +
+        const kind = job.roleplay_target?.kind;
+        const scene = kind === "scene_reference" ? `${t("Scene reference")} · ${job.roleplay_target.location} · ` :
+            kind === "scene" ? `${t("Illustrate scene")} · ` : "";
+        row.append(node("strong", scene + version + (cloud ? t("Image API · Direct") + " · " : direct ? t(route) + " · " : "") +
             (job.preset === "GeneralAPIImage" && !cloud ? t("Image API · Studio account") : job.preset || t("Auto-select preset"))));
         if (cloud) row.append(node("div", job.provider + " · " + t("References") + ": " + job.references.length, "job-state"));
         if (job.cast) for (const actor of job.cast) {
@@ -1538,7 +1563,8 @@
             const answer = job.observation || job.answer || (job.state === "done" ? t("Generation completed.") : "");
             if (!item) {
                 const turns = [];
-                if (!job.parent_id && (!job.source_turn || !chat.turns.some(x => x.turnId === job.source_turn))) {
+                if (!["scene", "scene_reference"].includes(job.roleplay_target?.kind) && !job.parent_id &&
+                    (!job.source_turn || !chat.turns.some(x => x.turnId === job.source_turn))) {
                     turns.push({role:"user", text:job.instruction, jobInput:job.id, awaiting:!answer});
                 }
                 turns.push({role:"assistant", job:job.id, text:answer, incomplete:!answer});
@@ -1553,9 +1579,8 @@
                 const user = chat.turns.find(x => x.jobInput === job.id);
                 if (user) user.awaiting = !item.text;
                 if (chat === current) {
-                    const old = messages.children[chat.turns.indexOf(item)];
-                    if (old?.dataset.job !== job.id) continue;
-                    replaceCard(old,render(item));
+                    const old = messages.querySelector(`.job[data-job="${CSS.escape(job.id)}"]`);
+                    if (old) replaceCard(old,render(item));
                 }
             }
             changed = true;
@@ -1568,13 +1593,15 @@
             resultPreferences.delete(id);
             promptEditor.clear(id);
             for (const chat of chats) {
+                const mounted = chat === current;
+                const children = mounted ? Array.from(messages.children) : [];
+                const offset = chat.roleplay ? chat.turns.length - children.length : 0;
                 chat.turns = chat.turns.filter((x, index) => {
                     if (x.job !== id && x.jobInput !== id) return true;
-                    if (chat === current) messages.children[index]?.setAttribute("data-removed", "true");
+                    children[index - offset]?.remove();
                     return false;
                 });
             }
-            for (const el of messages.querySelectorAll("[data-removed]")) el.remove();
             changed = true;
         }
         projectOutputs.observe(jobs);

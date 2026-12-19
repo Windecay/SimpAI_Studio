@@ -140,7 +140,10 @@ const roleplay = (() => {
         $("#rpEmpty").textContent = t("Set the scene with your first message.");
         $("#rpSpeaker").textContent = story.character.name;
         const scene = story.story_state.scene;
-        $("#rpScene").textContent = [chat.routeName || t("Main route"), scene.location, scene.time,
+        const location = $("#rpCurrentLocation");
+        location.textContent = `${t("Current location")}: ${scene.location || t("Not set")}`;
+        location.title = `${location.textContent} · ${t("Change location")}`;
+        $("#rpScene").textContent = [chat.routeName || t("Main route"), scene.time,
             `${t("Turn")} ${story.state_version}`].filter(Boolean).join(" · ");
         $("#rpScene").title = $("#rpScene").textContent;
         $("#rpPrivacy").hidden = !remote;

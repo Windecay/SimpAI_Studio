@@ -49,6 +49,7 @@
             match => [match.index, match.index + match[0].length]);
         const options = Array.isArray(values) ? values.slice() : [];
         const pieces = [];
+        const hiddenRanges = [];
         let cursor = 0;
         for (const opening of source.matchAll(/<options\s*>/gi)) {
             if (opening.index < cursor || protectedRanges.some(([start, end]) => start <= opening.index && opening.index < end)) continue;
@@ -56,22 +57,26 @@
             const closePattern = /<\/options\s*>/gi;
             closePattern.lastIndex = opening.index + opening[0].length;
             const closing = closePattern.exec(source);
-            if (!closing) { cursor = source.length; break; }
+            cursor = closing ? closing.index + closing[0].length : source.length;
+            hiddenRanges.push([opening.index, cursor]);
+            if (!closing) break;
             const template = document.createElement('template');
-            template.innerHTML = source.slice(opening.index, closing.index + closing[0].length);
+            template.innerHTML = source.slice(opening.index, cursor);
             template.content.querySelectorAll('script,style,iframe,object,template').forEach(node => node.remove());
             template.content.querySelectorAll('options > option').forEach(node => options.push(node.textContent));
-            cursor = closing.index + closing[0].length;
         }
-        pieces.push(source.slice(cursor));
-        let visible = pieces.join('');
+        let end = source.length;
         if (streaming) {
-            const start = visible.lastIndexOf('<');
-            const tail = visible.slice(start).toLowerCase();
-            if (start >= 0 && tail.length >= 2 && '<options>'.startsWith(tail)
-                && !protectedRanges.some(([left, right]) => left <= start && start < right)) visible = visible.slice(0, start);
+            const start = source.lastIndexOf('<');
+            const tail = source.slice(start).toLowerCase();
+            if (start >= cursor && tail.length >= 2 && '<options>'.startsWith(tail)
+                && !protectedRanges.some(([left, right]) => left <= start && start < right)) {
+                hiddenRanges.push([start, end]);
+                end = start;
+            }
         }
-        return { text: visible.trim(), options: normalizeReplyOptions(options) };
+        pieces.push(source.slice(cursor, end));
+        return { text: pieces.join('').trim(), options: normalizeReplyOptions(options), hiddenRanges };
     }
 
     window.SimpAIChatRichText = Object.freeze({
