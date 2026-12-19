@@ -5310,6 +5310,18 @@ with shared.gradio_root:
                         scene_video_first_frame_path = gr.Textbox(value="", visible="hidden", elem_id="scene_video_first_frame_path", elem_classes=["sai-gradio-hidden-bridge"])
                         scene_video_placeholder = gr.HTML('<div style="height: 400px; display: flex; align-items: center; justify-content: center; border: 2px dashed #ccc; border-radius: 8px; background: rgba(128,128,128,0.1); color: #888; font-size: 16px;"><span>Hide When Generating...</span></div>', visible=False, elem_id="scene_video_placeholder")
                         scene_canvas_image = create_sketch_image(label='Upload and canvas(1)', show_label=True, type='numpy', height=420, width=630, brush_color="#70FF81", image_mode='RGBA', preserve_mask_color=True, elem_id='scene_canvas')
+                        gr.HTML(
+                            value='''<div id="scene_h3_outpaint_parameters" class="simpai-sketch__outpaint" hidden>
+                                <div class="simpai-sketch__outpaint-header"><strong data-role="outpaint-title">扩图比例</strong><span class="simpai-sketch__outpaint-status" data-role="outpaint-dimensions"></span></div>
+                                <div class="simpai-sketch__outpaint-grid">
+                                    <label class="simpai-sketch__outpaint-field"><span data-outpaint-label="up">上</span><input type="range" min="0" max="200" step="1" data-h3-outpaint="scene_var_number7"><input type="number" min="0" max="200" step="1" data-h3-outpaint="scene_var_number7"><span>%</span></label>
+                                    <label class="simpai-sketch__outpaint-field"><span data-outpaint-label="down">下</span><input type="range" min="0" max="200" step="1" data-h3-outpaint="scene_var_number8"><input type="number" min="0" max="200" step="1" data-h3-outpaint="scene_var_number8"><span>%</span></label>
+                                    <label class="simpai-sketch__outpaint-field"><span data-outpaint-label="left">左</span><input type="range" min="0" max="200" step="1" data-h3-outpaint="scene_var_number9"><input type="number" min="0" max="200" step="1" data-h3-outpaint="scene_var_number9"><span>%</span></label>
+                                    <label class="simpai-sketch__outpaint-field"><span data-outpaint-label="right">右</span><input type="range" min="0" max="200" step="1" data-h3-outpaint="scene_var_number10"><input type="number" min="0" max="200" step="1" data-h3-outpaint="scene_var_number10"><span>%</span></label>
+                                </div>
+                            </div>''',
+                            elem_id="scene_h3_outpaint_parameters_host",
+                        )
                         with gr.Column(elem_id="scene_input_images") as scene_input_images:
                             with gr.Row(elem_id="scene_input_images_row_1"):
                                 scene_input_image1 = gr.Image(label='Upload prompt image(2)', value=None, sources=['upload'], type='numpy', image_mode='RGBA', show_label=True, height=180, buttons=["fullscreen"], min_width=0, elem_id="scene_input_image1")

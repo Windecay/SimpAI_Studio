@@ -154,7 +154,11 @@ const castDesk = (() => {
             if (lastCard?.id !== item?.id || lastCard?.fingerprint !== item?.fingerprint) check.checked = !refs.hidden;
             lastCard = item;
             if (!item) return;
-            desc.textContent = `${t("Use card references")} · ${t("Image")} ${item.media.filter(x => x.type === "image").length} · ${t("Audio")} ${item.media.filter(x => x.type === "audio").length}`;
+            const images = item.media.filter(x => x.type === "image").length;
+            const audio = item.media.filter(x => x.type === "audio").length;
+            desc.textContent = `${t("Use card references")} · ${t("Image")} ${images} · ${t("Audio")} ${audio} · ` +
+                (images ? t("Image slots are assigned in card order.") : t("No image slot")) + " · " +
+                (audio ? t("Audio slots are assigned in card order.") : t("No audio slot"));
             try {
                 const data = await call({action:"visual_detail", ticket:scope, id:item.id, fingerprint:item.fingerprint});
                 if (rev === revision && live(seq)) preview.textContent = [data.appearance, data.personality, data.voice_description].filter(Boolean).join("\n");
@@ -237,6 +241,7 @@ const castDesk = (() => {
             "Draft with the current model. Connect Studio to match characters by name and prepare a video.");
         dialog.showModal();
         script.focus();
+        if (!story && !remote) void load();
         return true;
     }
     function command() {

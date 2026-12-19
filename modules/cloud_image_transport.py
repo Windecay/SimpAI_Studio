@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import time
+from urllib import request as urllib_request
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -19,6 +20,36 @@ PROTOCOLS = (
 )
 ONETHINGAI_POLL_TIMEOUT = 300.0
 ONETHINGAI_POLL_INTERVAL = 2.0
+
+
+def windows_system_proxy(url):
+    get_registry_proxies = getattr(urllib_request, "getproxies_registry", None)
+    # Windows 有 NO_PROXY 环境变量时，即使未配置环境代理也会跳过系统代理。
+    if get_registry_proxies is None or urllib_request.getproxies_environment().keys() - {"no"}:
+        return None
+    hostname = (urlsplit(url).hostname or "").rstrip(".")
+    if (not hostname or hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "::")
+            or requests.utils.should_bypass_proxies(url, no_proxy=None)
+            or urllib_request.proxy_bypass_registry(hostname)):
+        return None
+    return requests.utils.select_proxy(url, get_registry_proxies())
+
+
+class _StudioImageHTTPAdapter(requests.adapters.HTTPAdapter):
+    def send(self, request, **kwargs):
+        if not requests.utils.select_proxy(request.url, kwargs.get("proxies")):
+            proxy = windows_system_proxy(request.url)
+            if proxy:
+                kwargs["proxies"] = {urlsplit(request.url).scheme: proxy}
+        return super().send(request, **kwargs)
+
+
+def studio_image_session():
+    session = requests.Session()
+    if hasattr(urllib_request, "getproxies_registry"):
+        session.mount("https://", _StudioImageHTTPAdapter())
+        session.mount("http://", _StudioImageHTTPAdapter())
+    return session
 
 
 def _size(task):
@@ -234,6 +265,8 @@ def _extract_model_ids(payload):
 def _filter_image_models(models, protocol=None):
     image_hints = (
         "gpt-image",
+        "dall-e",
+        "imagen",
         "image",
         "flux",
         "stable-diffusion",
@@ -286,15 +319,18 @@ def list_models(protocol, base_url, api_key, current_model="", lang=None):
     is_onethingai = resolved_protocol == "onethingai_v2"
     headers = {"Authorization": f"Bearer {api_key_value}"} if api_key_value else {}
     models_url = _models_endpoint(base_value, resolved_protocol)
-    session = requests.Session()
-    try:
-        response = session.get(models_url, headers=headers, timeout=30)
-    except requests.RequestException as error:
-        if is_onethingai:
-            message = _onethingai_text(lang, "OneThingAI model-list request timed out.") if isinstance(error, requests.Timeout) else _onethingai_request_error(error, lang)
-        else:
-            message = _request_exception_message(error)
-        return {"ok": False, "error": message}
+    with studio_image_session() as session:
+        try:
+            response = session.get(models_url, headers=headers, timeout=30)
+        except requests.RequestException as error:
+            if is_onethingai:
+                if isinstance(error, requests.Timeout) and not isinstance(error, requests.ConnectTimeout):
+                    message = _onethingai_text(lang, "OneThingAI model-list request timed out.")
+                else:
+                    message = _onethingai_request_error(error, lang)
+            else:
+                message = _request_exception_message(error, lang)
+            return {"ok": False, "error": message}
     if not response.ok:
         message = _onethingai_http_error(response, lang) if is_onethingai else _error_message(response)
         return {"ok": False, "error": message}
@@ -405,12 +441,14 @@ def _gemini_native_aspect_ratio(task, size):
 
 
 def _gemini_native_image_config(task, model, size):
-    width, height = (int(part) for part in size.split("x"))
-    max_side = max(width, height)
-    return {
-        "aspectRatio": _gemini_native_aspect_ratio(task, size),
-        "imageSize": "4K" if max_side >= 3072 else "2K" if max_side >= 1536 else "1K",
-    }
+    config = {"aspectRatio": _gemini_native_aspect_ratio(task, size)}
+    if hasattr(task, "image_size_tier"):
+        if task.image_size_tier:
+            config["imageSize"] = task.image_size_tier
+    else:
+        max_side = max(int(part) for part in size.split("x"))
+        config["imageSize"] = "4K" if max_side >= 3072 else "2K" if max_side >= 1536 else "1K"
+    return config
 
 
 def _gemini_native_payload(prompt, image_paths, task, model=""):
@@ -474,6 +512,8 @@ def _onethingai_http_error(response, lang):
 
 
 def _onethingai_request_error(error, lang):
+    if isinstance(error, (requests.exceptions.ProxyError, requests.exceptions.SSLError, requests.ConnectTimeout)):
+        return _request_exception_message(error, lang)
     if isinstance(error, requests.Timeout):
         return _onethingai_text(lang, "OneThingAI request timed out. The submitted task was not resubmitted.")
     return _onethingai_text(lang, "OneThingAI request failed: {detail}").format(detail=str(error)[:500])
@@ -573,13 +613,20 @@ def _transparent_parameter_error(response, lang):
     ).format(detail=detail[:500])
 
 
-def _request_exception_message(error):
-    if isinstance(error, requests.Timeout):
-        return "请求超时。服务端处理过慢、网络不稳定，或该接口不适合同步长耗时生图。"
-    if isinstance(error, requests.ConnectionError):
-        detail = str(error).strip()
-        return f"无法连接到 API 服务。请检查 API Base URL、网络连接或代理设置。{f' 详细原因: {detail}' if detail else ''}"
-    return str(error)
+def _request_exception_message(error, lang=None):
+    if isinstance(error, requests.exceptions.ProxyError):
+        message = "The Studio host could not connect through its system proxy. Check the proxy settings."
+    elif isinstance(error, requests.exceptions.SSLError):
+        message = "Could not verify the image provider's HTTPS connection. Check the service address and proxy certificate."
+    elif isinstance(error, requests.ConnectTimeout):
+        message = "Connecting to the image provider timed out. Check the network and system proxy on the Studio host."
+    elif isinstance(error, requests.Timeout):
+        message = "The image provider did not respond in time. Check the provider before retrying."
+    elif isinstance(error, requests.ConnectionError):
+        message = "Could not connect to the image provider. Check the API Base URL, network and system proxy on the Studio host."
+    else:
+        message = "Could not complete the request to the image provider."
+    return localized_text({"__lang": lang or "cn"}, message)
 
 
 def _request_timeout(protocol, image_paths):
@@ -635,7 +682,10 @@ def post_image(session, endpoint, headers, protocol, task, prompt, model, size, 
     elif protocol == "nano_banana":
         ratio = str(getattr(task, "aspect_ratios_selection", None) or "auto").split("|", 1)[0].strip()
         payload = {"model": model, "prompt": prompt, "replyType": "json", "aspectRatio": ratio}
-        if "lite" not in model.lower():
+        if hasattr(task, "image_size_tier"):
+            if task.image_size_tier:
+                payload["imageSize"] = task.image_size_tier
+        elif "lite" not in model.lower():
             max_side = max(int(part) for part in size.split("x"))
             payload["imageSize"] = "4K" if max_side >= 3072 else "2K" if max_side >= 1536 else "1K"
         if image_paths:

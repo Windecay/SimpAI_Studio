@@ -5750,8 +5750,7 @@ function reconcileSceneVisibilityForPreset(system_params) {
     const groupTargets = [
         ["scene_advanced_parameters_accordion", [
             "scene_var_number2", "scene_var_number3", "scene_var_number4", "scene_var_number5",
-            "scene_var_number6", "scene_var_number7", "scene_var_number8", "scene_var_number9",
-            "scene_var_number10", "scene_steps", "scene_switch_option1", "scene_switch_option2",
+            "scene_var_number6", "scene_steps", "scene_switch_option1", "scene_switch_option2",
             "scene_switch_option3", "scene_switch_option4"
         ]],
     ];
@@ -5802,10 +5801,114 @@ function reconcileSceneVisibilityForPreset(system_params) {
         const shouldHide = !isScene || controls.every((name) => hidden.has(name));
         setForcedHidden(id, shouldHide);
     }
+    const sceneTaskMethod = system_params.__scene_task_method || getSceneTaskMethodFromState(
+        system_params,
+        system_params.__scene_theme || system_params.scene_theme || "",
+    );
+    const h3OutpaintControls = sceneTaskMethod === "minimax_h3_outpaint_cn";
+    setForcedHidden(
+        "scene_h3_outpaint_parameters",
+        !isScene || !h3OutpaintControls || ["scene_var_number7", "scene_var_number8", "scene_var_number9", "scene_var_number10"]
+            .every((name) => hidden.has(name)),
+    );
+    syncH3OutpaintControls(system_params, h3OutpaintControls);
     reconcileSceneParameterLayoutForPreset(system_params);
     reconcileSceneAuxControlsFromValues(isScene, system_params["__scene_theme"], system_params["__scene_task_method"], system_params["__scene_disvisible"], system_params);
     reconcileMainModelDropdownVisibilityForPreset(system_params, "scene_visibility");
 }
+
+function syncH3OutpaintControls(system_params, enabled = false) {
+    const pairs = [
+        ["scene_var_number7", "scene_var_number7"],
+        ["scene_var_number8", "scene_var_number8"],
+        ["scene_var_number9", "scene_var_number9"],
+        ["scene_var_number10", "scene_var_number10"],
+    ];
+    const root = gradioApp();
+    const panel = root.getElementById("scene_h3_outpaint_parameters");
+    const defaults = system_params?.__scene_defaults || {};
+    const pending = root.__simpaiH3OutpaintPending || {};
+    const isEnglish = String(system_params?.__lang || "cn").toLowerCase().startsWith("en");
+    if (panel) {
+        panel.querySelector('[data-role="outpaint-title"]')?.replaceChildren(
+            document.createTextNode(isEnglish ? "Outpaint proportions" : "扩图比例"),
+        );
+        const labels = isEnglish ? { up: "Up", down: "Down", left: "Left", right: "Right" } : { up: "上", down: "下", left: "左", right: "右" };
+        for (const [direction, label] of Object.entries(labels)) {
+            panel.querySelector(`[data-outpaint-label="${direction}"]`)?.replaceChildren(document.createTextNode(label));
+        }
+    }
+    const key = "__simpaiH3OutpaintSyncing";
+    if (root[key]) return;
+    root[key] = true;
+    try {
+        for (const [mirrorId, nativeId] of pairs) {
+            const mirrors = Array.from(root.getElementById("scene_h3_outpaint_parameters")?.querySelectorAll(`[data-h3-outpaint="${mirrorId}"]`) || []);
+            const native = root.getElementById(nativeId) || document.getElementById(nativeId);
+            const nativeInput = native?.querySelector('input[type="number"], input[type="range"]');
+            if (!mirrors.length) continue;
+            const activeMirror = mirrors.find((input) => document.activeElement === input);
+            if (enabled && !activeMirror) {
+                const value = pending[nativeId] ?? nativeInput?.value ?? defaults[nativeId] ?? 0;
+                for (const input of mirrors) input.value = value;
+            }
+            if (activeMirror) {
+                pending[nativeId] = activeMirror.value;
+                if (nativeInput) setNativeInputValue(nativeInput, activeMirror.value, "value");
+                for (const input of mirrors) input.value = activeMirror.value;
+            }
+        }
+        root.__simpaiH3OutpaintPending = pending;
+        const video = root.querySelector?.("#scene_video video") || document.querySelector("#scene_video video");
+        const width = Number(video?.videoWidth || video?.getAttribute?.("width") || 0);
+        const height = Number(video?.videoHeight || video?.getAttribute?.("height") || 0);
+        const values = [7, 8, 9, 10].map((index) => Number(pending[`scene_var_number${index}`] ?? defaults[`scene_var_number${index}`] ?? 0));
+        if (panel && width > 0 && height > 0) {
+            // Keep the preview identical to SimpAIH3VideoOutpaint._geometry:
+            // edge bands are first rounded to the H3 raster, then the source
+            // rectangle and model bands are quantized to 32 pixels.
+            const band = (size, percent) => percent
+                ? Math.max(2, 2 * Math.round(size * percent / 200))
+                : 0;
+            const bands = [
+                band(height, values[0]), band(height, values[1]),
+                band(width, values[2]), band(width, values[3]),
+            ];
+            const [top, bottom, left, right] = bands;
+            const scale = Math.min(1, Math.sqrt(1_000_000 / ((width + left + right) * (height + top + bottom))));
+            const grid = (size) => size ? Math.max(32, Math.round(size * scale / 32) * 32) : 0;
+            const sourceWidth = grid(width);
+            const sourceHeight = grid(height);
+            const modelLeft = grid(left);
+            const modelRight = grid(right);
+            const modelTop = grid(top);
+            const modelBottom = grid(bottom);
+            const outputWidth = sourceWidth + modelLeft + modelRight;
+            const outputHeight = sourceHeight + modelTop + modelBottom;
+            const gcd = (a, b) => b ? gcd(b, a % b) : a;
+            const divisor = gcd(outputWidth, outputHeight) || 1;
+            const ratio = `${Math.round(outputWidth / divisor)}:${Math.round(outputHeight / divisor)}`;
+            panel.querySelector('[data-role="outpaint-dimensions"]')?.replaceChildren(
+                document.createTextNode(`${outputWidth} × ${outputHeight} (${ratio})`),
+            );
+        }
+    } finally {
+        root[key] = false;
+    }
+}
+
+document.addEventListener("input", (event) => {
+    if (!event.target?.closest?.("#scene_h3_outpaint_parameters")) return;
+    syncH3OutpaintControls(window.simpleaiTopbarSystemParams, true);
+}, true);
+document.addEventListener("change", (event) => {
+    if (!event.target?.closest?.("#scene_h3_outpaint_parameters")) return;
+    syncH3OutpaintControls(window.simpleaiTopbarSystemParams, true);
+}, true);
+
+setInterval(() => {
+    if (window.simpleaiTopbarSystemParams) syncH3OutpaintControls(window.simpleaiTopbarSystemParams, true);
+}, 500);
 
 function getSceneTaskMethodFromState(state, theme) {
     const sceneFrontend = state && typeof state === "object" ? state.scene_frontend : null;
@@ -5819,6 +5922,9 @@ function setSceneAuxControlVisible(id, visible) {
     const el = gradioApp().getElementById(id) || document.getElementById(id);
     if (id === "sam3_video_mask_accordion" && !visible && typeof window.closeSam3FramesEditor === "function") {
         try { window.closeSam3FramesEditor(); } catch (e) {}
+    }
+    if (id === "sam3_video_mask_accordion" && !visible && el) {
+        delete el.dataset.simpaiSam3AutoOpened;
     }
     if (!el) return false;
     const scenePanel = gradioApp().getElementById("scene_panel") || document.getElementById("scene_panel");
@@ -5846,6 +5952,16 @@ function setSceneAuxControlVisible(id, visible) {
             target.style.setProperty("margin", "0", "important");
             target.style.setProperty("padding", "0", "important");
             target.style.setProperty("overflow", "hidden", "important");
+        }
+    }
+    if (id === "sam3_video_mask_accordion" && visible && el.dataset.simpaiSam3AutoOpened !== "1") {
+        const label = el.querySelector("button.label-wrap");
+        const body = Array.from(el.children || []).find((child) => child.tagName === "DIV" && child !== el.firstElementChild);
+        if (label && body && getComputedStyle(body).display === "none") {
+            el.dataset.simpaiSam3AutoOpened = "1";
+            setTimeout(() => {
+                if (el.isConnected && getComputedStyle(body).display === "none") label.click();
+            }, 0);
         }
     }
     return true;
@@ -6135,6 +6251,7 @@ function sceneOutpaintContext(systemParams) {
     const isScene = !!state.__is_scene_frontend || sceneThemeBelongsToFrontend(frontend, theme);
     const enabled = isScene && matchesTheme
         && (isFlux || taskMethod === "qwen_image21_outpaint"
+            || taskMethod === "minimax_h3_outpaint_cn"
             || sceneBoolValueForTheme(frontend, "canvas_outpaint_control", theme, false));
     return { enabled, isFlux, theme, key: `${state.__preset || ""}:${theme}`, frontend };
 }
@@ -6223,6 +6340,17 @@ async function applySceneOutpaintSubmitValues(args, indices) {
     const state = window.simpleaiTopbarSystemParams || {};
     const context = sceneOutpaintContext(state);
     if (!context.enabled) return args;
+    if (state.__scene_task_method === "minimax_h3_outpaint_cn") {
+        syncH3OutpaintControls(state, true);
+        const pending = gradioApp().__simpaiH3OutpaintPending || document.__simpaiH3OutpaintPending || {};
+        for (const index of Object.values(SCENE_OUTPAINT_FIELDS)) {
+            const value = pending[`scene_var_number${index}`];
+            if (value != null && Number.isInteger(indices[`scene_var_number${index}`])) {
+                args[indices[`scene_var_number${index}`]] = Number(value);
+            }
+        }
+        return args;
+    }
     const root = getSimpleAIElementById("scene_canvas");
     const saved = await root?.__simpaiSketch?.flushOutpaint?.();
     const current = sceneOutpaintContext(window.simpleaiTopbarSystemParams);
@@ -6812,7 +6940,9 @@ function setLivePortraitExpressionSceneImageMode(active, langSource) {
     const reference = (app && app.getElementById ? app.getElementById("scene_input_image2") : null) || document.getElementById("scene_input_image2");
     const host = (app && app.getElementById ? app.getElementById("liveportrait_expression_scene_control") : null) || document.getElementById("liveportrait_expression_scene_control");
     const status = host && host.querySelector ? host.querySelector("[data-liveportrait-expression-scene-status]") : null;
-    const sceneFrontend = langSource && typeof langSource === "object" ? langSource.scene_frontend : null;
+    const sceneFrontend = langSource && typeof langSource === "object"
+        ? (langSource.scene_frontend || { divisible: langSource.__scene_divisible || [] })
+        : null;
     const sourceMode = host && host.dataset ? host.dataset.liveportraitExpressionSource : "";
     const isVideoExpression = sourceMode === "scene_video_first_frame"
         || sceneFrontendSam3Values(sceneFrontend).some((value) => value.includes("liveportrait_video_expression"));
@@ -7067,7 +7197,7 @@ function sceneSam3VisibilityDecision(sceneFrontend, theme, taskMethod) {
     const selected = sceneSelectedThemeValue();
     // The selected radio already belongs to the new preset when an older state callback arrives late.
     if (selected && !sceneThemeBelongsToFrontend(sceneFrontend, selected)) {
-        return selected.toLowerCase().includes("sam3");
+        return selected.toLowerCase().includes("sam3") || inputsExplicitlyEnabled;
     }
     const currentTheme = selected && sceneThemeBelongsToFrontend(sceneFrontend, selected) ? selected : theme;
     const byTheme = sceneTaskMethodForTheme(sceneFrontend, currentTheme);
@@ -7124,7 +7254,9 @@ function reconcileSceneAuxControlsFromValues(isScene, theme, taskMethod, disvisi
     const themeText = String(theme || "").toLowerCase();
     const taskText = String(taskMethod || "").toLowerCase();
     const hidden = sceneDisvisibleSetFromValue(disvisible);
-    const sceneFrontend = langSource && typeof langSource === "object" ? langSource.scene_frontend : null;
+    const sceneFrontend = langSource && typeof langSource === "object"
+        ? (langSource.scene_frontend || { divisible: langSource.__scene_divisible || [] })
+        : null;
     syncSceneMediaSlotLabels(langSource);
     syncSceneSourceVideoLayout(isScene, langSource);
     const sam3Decision = sceneSam3VisibilityDecision(sceneFrontend, theme, taskMethod);

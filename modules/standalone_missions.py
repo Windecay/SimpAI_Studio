@@ -84,6 +84,10 @@ def _state(steps):
     if statuses <= {"completed", "skipped"}:
         return "completed"
     if "blocked" in statuses:
+        finished = {s["id"] for s in steps if s["status"] in ("completed", "skipped")}
+        if any(s["status"] in ("pending", "in_progress", "review")
+               and finished.issuperset(s["depends_on"]) for s in steps):
+            return "running"
         return "blocked"
     if statuses & {"in_progress", "review", "completed", "skipped"}:
         return "running"
@@ -103,6 +107,9 @@ class MissionStore:
 
     def _public(self, mission):
         result = copy.deepcopy(mission)
+        # Older ledgers marked the entire mission blocked on the first failed job.
+        if result["state"] == "blocked" and _state(result["steps"]) == "running":
+            result["state"] = "running"
         result.pop("binding", None)
         return result
 
@@ -229,6 +236,21 @@ class MissionStore:
             mission["revision"] = expected + 1
             return self._public(mission)
 
+    def continue_completed(self, chat, title, *, binding=""):
+        """Reopen the latest completed card for an explicit follow-up step."""
+        title = _text(title, 240, required=True)
+        for mission in self.list(chat):
+            if mission.get("state") != "completed":
+                continue
+            step_id = "continuation-" + uuid.uuid4().hex[:12]
+            steps = copy.deepcopy(mission.get("steps") or [])
+            steps.append({"id": step_id, "title": title, "kind": "image",
+                          "depends_on": [], "status": "pending"})
+            return self.update({"action": "update", "id": mission["id"],
+                                "revision": mission["revision"], "steps": steps,
+                                "event": "continuation_added"}, binding=binding)
+        return None
+
     def delete(self, body, *, binding=""):
         import sqlite3
         mission_id = _text(body.get("id"), 160, required=True)
@@ -270,7 +292,7 @@ class MissionStore:
             return
         state = "in_progress" if job.get("state") in (
             "proposed", "planning", "repairing", "confirmed", "submitting", "waiting", "assessing"
-        ) else "review" if job.get("state") == "review" else "completed" if job.get("state") == "done" else "blocked"
+        ) else "review" if job.get("state") in ("ready", "review") else "completed" if job.get("state") == "done" else "blocked"
         assets = [{"asset_id": item["asset_id"], "mime": item["mime"]}
                   for item in job.get("assets", []) if item.get("asset_id") and item.get("mime")]
         review = job.get("review") or job.get("verdict") or job.get("observation") or job.get("suggestion") or ""

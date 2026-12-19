@@ -17,7 +17,7 @@ from modules.cloud_image_transport import (
     PROTOCOLS, ONETHINGAI_POLL_TIMEOUT, _endpoint, _error_message, _extract_chat_images, _extract_gemini_images,
     _extract_images, _models_endpoint, _onethingai_http_error, _onethingai_request_error, _onethingai_text,
     _protocol, _request_exception_message, _request_timeout, _size, _transparent_parameter_error, list_models,
-    post_image, poll_onethingai,
+    post_image, poll_onethingai, studio_image_session,
 )
 import modules.config as config
 from modules.access_mode import is_local_mode
@@ -461,7 +461,6 @@ def generate(task, progressbar, yield_result, stop_processing, started_at):
     prompt_requests = _build_prompt_requests(task, count)
     image_paths = _image_paths(task)
     size = _size(task)
-    session = requests.Session()
     headers = (
         {"x-goog-api-key": api_key}
         if protocol == "gemini_native"
@@ -500,6 +499,7 @@ def generate(task, progressbar, yield_result, stop_processing, started_at):
     result_batches = []
     generation_batches = []
     request_errors = []
+    session = studio_image_session()
     try:
         progressbar(task, 10, "提交云端生图任务 ...")
         for request_index, prompt_request in enumerate(prompt_requests, 1):
@@ -526,7 +526,7 @@ def generate(task, progressbar, yield_result, stop_processing, started_at):
                 response = post_image(session, endpoint, headers, protocol, task, prompt, model, size,
                                       image_paths, transparent_background, request_timeout)
             except requests.RequestException as error:
-                message = _onethingai_request_error(error, getattr(task, "simpleai_lang", None)) if protocol == "onethingai_v2" else f"请求 {request_index}: {_request_exception_message(error)}"
+                message = _onethingai_request_error(error, lang) if protocol == "onethingai_v2" else f"请求 {request_index}: {_request_exception_message(error, lang)}"
                 request_errors.append(message)
                 continue
             if not response.ok:
@@ -600,7 +600,12 @@ def generate(task, progressbar, yield_result, stop_processing, started_at):
                         getattr(task, "task_id", None), index, image.shape[-1], has_transparent_pixels,
                     )
                     missing_transparency = missing_transparency or not has_transparent_pixels
-            except (OSError, ValueError, requests.RequestException) as error:
+            except requests.HTTPError as error:
+                download_errors.append(f"第 {index} 张: HTTP {error.response.status_code}" if error.response is not None
+                                       else f"第 {index} 张: {error}")
+            except requests.RequestException as error:
+                download_errors.append(f"第 {index} 张: {_request_exception_message(error, lang)}")
+            except (OSError, ValueError) as error:
                 download_errors.append(f"第 {index} 张: {error}")
             finally:
                 batch["duration_ms"] += (time.perf_counter() - saving_started) * 1000
@@ -620,6 +625,7 @@ def generate(task, progressbar, yield_result, stop_processing, started_at):
             task.cloud_error = "；".join(request_errors + download_errors)
             logger.warning("Cloud image task completed partially: %s", task.cloud_error)
     finally:
+        session.close()
         if hasattr(task, "rendered_negative_prompt"):
             delattr(task, "rendered_negative_prompt")
         status = "Finished" if task.simpleai_generation_had_output else "Stopped"

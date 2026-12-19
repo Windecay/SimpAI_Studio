@@ -94,7 +94,7 @@
         "H3Remover": ""
       },
       "overwrite_step": {
-        "H3Remover": 50
+        "H3Remover": 8
       },
       "overwrite_step_min": 2,
       "overwrite_step_max": 80,
@@ -131,7 +131,7 @@
   "default_upscale_model": "default",
   "default_clip_model": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
   "default_loras": [
-    ["None", 1],
+    ["minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors", 1.0],
     ["None", 1],
     ["None", 1],
     ["None", 1],
@@ -146,7 +146,7 @@
   "default_styles": [],
   "default_aspect_ratio": "origin|Original",
   "default_image_number": 1,
-  "default_overwrite_step": 50,
+  "default_overwrite_step": 8,
   "default_prompt": "",
   "default_prompt_negative": "",
   "checkpoint_downloads": {},
@@ -155,6 +155,7 @@
   "vae_downloads": {},
   "model_list": [
     "diffusion_models,minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors,20970379632,0,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/diffusion_models/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors,https://huggingface.co/smhfacct/Minimax-H3-fl2va-ref2va-hybrid-models/resolve/main/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+    "loras,minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors,1956193000,0,https://modelscope.cn/models/lightx2v/Minimax-h3-Turbo/resolve/master/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors,https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
     "loras,h3remover.safetensors,160613888,0,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/loras/h3remover.safetensors,https://huggingface.co/windecay/SimpleSDXL2/resolve/main/SimpleModels/loras/h3remover.safetensors",
     "text_encoders,qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors,15687142551,0,https://modelscope.cn/models/Comfy-Org/MiniMax-H3/resolve/master/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors,https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
     "vae,minimax_h3_video_vae_int8_convrot.safetensors,3171670912,0,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/vae/minimax_h3_video_vae_int8_convrot.safetensors,https://huggingface.co/Kijai/MiniMax-H3-experimental/resolve/main/minimax_h3_video_vae_int8_convrot.safetensors",

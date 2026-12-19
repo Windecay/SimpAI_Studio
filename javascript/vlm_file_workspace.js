@@ -300,7 +300,7 @@
         return { items, next_offset: eligible > offset + items.length ? offset + items.length : null, limited };
     }
 
-    async function search(root, args, check) {
+    async function search(root, args, check, showMedia = false) {
         const path = args.directory || '';
         const parts = pathParts(path);
         const handle = await directory(root, parts, check);
@@ -325,9 +325,10 @@
                     else limited = true;
                     continue;
                 }
-                if (imageFilename(entry.name)) {
+                const mediaType = imageFilename(entry.name) ? 'image' : showMedia && avType(entry.name);
+                if (mediaType) {
                     if (!relative.split('/').some(blockedFilename) && relative.toLowerCase().includes(query)) {
-                        matches.push({ path: relative, media_type: 'image' });
+                        matches.push({ path: relative, media_type: mediaType });
                     }
                     continue;
                 }
@@ -536,7 +537,7 @@
     }
 
     function create(opener, { tr, current, switchToFreeChat, onRestore, previewShell, commandReview = false,
-                              localCommands, onAccess, browserHost, onBrowser, onFolderSelected, onAttachImage, onAttachMedia }) {
+                              localCommands, onAccess, browserHost, onBrowser, imageViewer, onFolderSelected, onAttachImage, onAttachMedia }) {
         if (!opener) return null;
         const sessions = new Map();
         // Deliberately never persisted. Re-selecting the folder creates a new binding.
@@ -789,6 +790,7 @@
         }
 
         function unmountPreview() {
+            browserView?.releaseZoom?.();
             previewFrame = null;
             browserView?.thumbnails?.disconnect();
             if (browserView?.image) URL.revokeObjectURL(browserView.image.src);
@@ -1006,7 +1008,8 @@
                     view.snapshot = snapshot;
                     const display = browserEl('browse-preview-frame');
                     display.classList.add('is-image');
-                    display.replaceChildren(image);
+                    if (imageViewer) view.releaseZoom = imageViewer(display, image);
+                    else display.replaceChildren(image);
                     display.hidden = false;
                     attach.disabled = false;
                     browserEl('browse-fullscreen').disabled = false;
@@ -1630,7 +1633,7 @@
                         } catch { /* Never retry the operation because receipt cleanup failed. */ }
                     }
                 },
-                async run(event, measure) {
+                async run(event, measure, stageMedia) {
                     const id = event.call_id;
                     if (!seen.has(id)) {
                         seen.set(id, (async () => {
@@ -1648,8 +1651,21 @@
                                 if (await session.root.queryPermission({ mode: writing ? 'readwrite' : 'read' }) !== 'granted') {
                                     fail(writing ? 'write_permission_required' : 'permission_denied');
                                 }
-                                if (event.name === 'workspace.files.list') return { ok: true, ...await list(session.root, args, checkRequest) };
-                                if (event.name === 'workspace.files.search') return { ok: true, ...await search(session.root, args, checkRequest) };
+                                if (event.name === 'workspace.files.list') return { ok: true, ...await list(session.root, args, checkRequest, 12, !!stageMedia) };
+                                if (event.name === 'workspace.files.search') return { ok: true, ...await search(session.root, args, checkRequest, !!stageMedia) };
+                                if (event.name === 'workspace_media' && stageMedia) {
+                                    const parts = pathParts(args.path);
+                                    if (parts.some(blockedFilename)) fail('invalid_path');
+                                    const name = parts.at(-1);
+                                    const type = imageFilename(name) ? 'image' : avType(name);
+                                    if (!type) fail('invalid_media');
+                                    const parent = await directory(session.root, parts.slice(0, -1), checkRequest);
+                                    const file = await fileSnapshot(await parent.getFileHandle(name), checkRequest);
+                                    if (file.size > (type === 'image' ? MAX_IMAGE_BYTES : 80 * 1024 * 1024)) fail('media_too_large');
+                                    const staged = await stageMedia(file, type);
+                                    checkRequest();
+                                    return {ok:true, local:staged.local};
+                                }
                                 if (event.name === 'workspace.files.read') {
                                     const { handle } = await locate(session.root, args.path, checkRequest);
                                     const file = await fileSnapshot(handle, checkRequest);

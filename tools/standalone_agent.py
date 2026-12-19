@@ -182,6 +182,26 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.write(data)
                     return
             self.error("preview_unavailable", 404)
+        elif self.path.startswith(("/reference-preview/", "/reference-thumb/")):
+            from urllib.parse import unquote
+            try:
+                _, route, ident, index = self.path.split("/")
+                owner = next(j for j in (self.server.jobs, self.server.comfy, self.server.cloud) if ident in j.items)
+                job = owner.items[ident]
+                if (not index.isdecimal() or not owner.studio or job["model"] != owner.model
+                        or job.get("cast") or job.get("sample") or job["binding"] != owner.binding
+                        or job["chat"] != unquote(self.headers.get("X-Chat-Id", ""))):
+                    raise ValueError()
+                if route == "reference-thumb" and job["source_types"][int(index)] != "image":
+                    raise ValueError()
+                data, mime = owner.reference_blob(job, int(index), size=160 if route == "reference-thumb" else 1600)
+                if owner.items.get(ident) is not job or job["binding"] != owner.binding:
+                    raise ValueError()
+            except (KeyError, IndexError, ValueError, RuntimeError, OSError, StopIteration):
+                return self.error("asset_unavailable", 404)
+            with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self.headers_for(200, mime)
+                self.wfile.write(data)
         elif self.path.startswith(("/result/", "/original/")):
             from modules.standalone_references import EXTENSIONS
             try:
@@ -271,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
                 raw = self.rfile.read(size)
                 if len(raw) != size:
                     return self.error("invalid_size", 400)
-                handle = self.server.jobs.references.put(chat, mime, raw)
+                handle = self.server.jobs.references.put(chat, mime, raw, name=unquote(self.headers.get("X-File-Name", "")))
                 return self.reply({"local": handle, "type": mime.partition("/")[0]})
             except ValueError:
                 return self.error("invalid_request")
@@ -364,10 +384,14 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if self.path == "/image-api":
                         cloud = self.server.cloud
+                        if body.get("action") == "models":
+                            return self.reply(cloud.studio.models(body))
                         with cloud.lock:
                             result = cloud.studio.settings(body)
-                            if body["action"] != "status":
+                            if body["action"] in ("save", "forget"):
                                 cloud.clear_approvals(body["chat"])
+                        if result:
+                            result = dict(result, canvas=cloud.studio.canvas_options(result))
                         return self.reply(result)
                     jobs = {"studio": self.server.jobs, "comfy": self.server.comfy,
                             "cloud": self.server.cloud}[body.get("backend", "studio")]

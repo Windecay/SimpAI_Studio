@@ -1,5 +1,7 @@
 {
-  "supported_tasks": ["video_outpaint"],
+  "supported_tasks": [
+    "video_outpaint"
+  ],
   "prompt_agent_required": false,
   "preset_category": "H3",
   "default_engine": {
@@ -18,7 +20,9 @@
     "available_aspect_ratios_selection": "Custom",
     "scene_frontend": {
       "version": "v1.1",
-      "theme": ["H3Outpaint"],
+      "theme": [
+        "H3Outpaint"
+      ],
       "theme_labels": {
         "H3Outpaint": {
           "en": "Video Outpaint",
@@ -30,7 +34,9 @@
         "H3Outpaint": "minimax_h3_outpaint_cn"
       },
       "disable_canvas_mask": true,
-      "divisible": ["scene_video"],
+      "divisible": [
+        "scene_video"
+      ],
       "disvisible": [
         "minimax_h3_storyboard_control",
         "scene_canvas_image",
@@ -75,8 +81,12 @@
         "max_audios": 0,
         "min_videos": 1,
         "max_videos": 1,
-        "image_modes": ["none"],
-        "video_modes": ["explicit"],
+        "image_modes": [
+          "none"
+        ],
+        "video_modes": [
+          "explicit"
+        ],
         "duration_strategy": "video_min",
         "audio_output": "source_audio",
         "mixed_segments": false
@@ -94,7 +104,9 @@
       "overwrite_step_max": 80,
       "switch_option4_title": "Sparse Attention Acceleration",
       "switch_option4": true,
-      "aspect_ratio": ["origin|Original"],
+      "aspect_ratio": [
+        "origin|Original"
+      ],
       "resolution_control": {
         "mode": "input_passthrough",
         "source": "scene_video",
@@ -150,17 +162,34 @@
     }
   },
   "default_model": "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
-  "previous_default_models": ["minimax_h3_fl2va_pruned_int8_convrot.safetensors"],
+  "previous_default_models": [
+    "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+  ],
   "default_refiner": "None",
   "default_refiner_switch": 0.5,
   "default_upscale_model": "default",
   "default_clip_model": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
   "default_loras": [
-    ["None", 1],
-    ["None", 1],
-    ["None", 1],
-    ["None", 1],
-    ["None", 1]
+    [
+      "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+      1.0
+    ],
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ]
   ],
   "default_cfg_scale": 1,
   "default_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -171,7 +200,7 @@
   "default_styles": [],
   "default_aspect_ratio": "origin|Original",
   "default_image_number": 1,
-  "default_overwrite_step": 20,
+  "default_overwrite_step": 8,
   "default_prompt": "",
   "default_prompt_negative": "",
   "checkpoint_downloads": {},
@@ -179,6 +208,7 @@
   "lora_downloads": {},
   "vae_downloads": {},
   "model_list": [
+    "loras,minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors,1956193000,0,https://modelscope.cn/models/lightx2v/Minimax-h3-Turbo/resolve/master/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors,https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
     "diffusion_models,minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors,20970379632,0,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/diffusion_models/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors,https://huggingface.co/smhfacct/Minimax-H3-fl2va-ref2va-hybrid-models/resolve/main/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
     "text_encoders,qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors,15687142551,0,https://modelscope.cn/models/Comfy-Org/MiniMax-H3/resolve/master/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors,https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
     "vae,minimax_h3_video_vae_int8_convrot.safetensors,3171670912,0,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/vae/minimax_h3_video_vae_int8_convrot.safetensors,https://huggingface.co/Kijai/MiniMax-H3-experimental/resolve/main/minimax_h3_video_vae_int8_convrot.safetensors"

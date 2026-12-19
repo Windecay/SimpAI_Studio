@@ -161,6 +161,15 @@ def validate(sources):
             checked_messages([{"role": "user", "content": [{"type": "image_url", "image_url": item}]}], True)
         elif set(item) == {"local"} and isinstance(item["local"], str) and re.fullmatch("[a-f0-9]{32}", item["local"]):
             continue
+        elif (set(item) - {"mask_local"} == {"job", "index"} and type(item["index"]) is int
+              and item["index"] >= 0 and isinstance(item["job"], str)
+              and re.fullmatch("[a-f0-9]{32}", item["job"])
+              or set(item) - {"mask_local"} == {"local"}
+              and isinstance(item["local"], str) and re.fullmatch("[a-f0-9]{32}", item["local"])):
+            if "mask_local" in item and (not isinstance(item["mask_local"], str)
+                                         or not re.fullmatch("[a-f0-9]{32}", item["mask_local"])):
+                raise ValueError("source")
+            continue
         elif (set(item) != {"job", "index"} or type(item["index"]) is not int or item["index"] < 0
               or not isinstance(item["job"], str) or not re.fullmatch("[a-f0-9]{32}", item["job"])):
             raise ValueError("source")
@@ -234,33 +243,53 @@ def vision_parts(jobs, chat, sources, types):
             yield {"type": "image_url", "image_url": {"url": url}}
 
 
+def _upload_reference(studio, raw, mime):
+    if len(raw) > MAX_ASSET_BYTES:
+        raise ConnectionError("asset_too_large")
+    # The browser has already compressed staged images. Keep that WebP intact.
+    if mime.startswith("image/") and mime != "image/webp":
+        import io
+        from PIL import Image
+        from modules.standalone_jobs import webp
+        try:
+            with Image.open(io.BytesIO(raw)) as image:
+                url = webp(image, 1600)
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise ConnectionError("invalid_media") from exc
+        return studio.upload(url)
+    return studio.upload(f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"))
+
+
 def materialize(jobs, studio, job):
     inputs = []
     for i, source in enumerate(job["sources"], 1):
         kind = "image"
+        mask_asset_id = ""
         if "url" in source:
             asset_id = studio.upload(source["url"])
+        elif "local" in source:
+            raw, mime = jobs.references.get(job["chat"], source["local"], content=True)
+            kind = mime.partition("/")[0]
+            asset_id = _upload_reference(studio, raw, mime)
         else:
-            if "local" in source:
-                raw, mime = jobs.references.get(job["chat"], source["local"], content=True)
-                kind = mime.partition("/")[0]
+            origin, asset = resolve(jobs, job["chat"], source)
+            kind = asset["mime"].partition("/")[0]
+            if origin is studio and not jobs.direct:
+                asset_id = asset["asset_id"]
+            elif kind == "image":
+                asset_id = studio.upload(image_url(origin, asset))
             else:
-                origin, asset = resolve(jobs, job["chat"], source)
-                kind = asset["mime"].partition("/")[0]
-                if origin is studio and not jobs.direct:
-                    inputs.append(dict(ref=f"input_{i}", type=kind, asset_id=asset["asset_id"]))
-                    continue
-                if kind == "image":
-                    asset_id = studio.upload(image_url(origin, asset))
-                else:
-                    raw, mime = origin.asset(asset["asset_id"])
-                    if mime != asset["mime"] and {mime, asset["mime"]} != {"audio/wav", "audio/x-wav"}:
-                        raise ConnectionError("asset_unavailable")
-            if kind != "image":
-                if len(raw) > MAX_ASSET_BYTES:
-                    raise ConnectionError("asset_too_large")
-                asset_id = studio.upload(f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"))
-        inputs.append(dict(ref=f"input_{i}", type=kind, asset_id=asset_id))
+                raw, mime = origin.asset(asset["asset_id"])
+                if mime != asset["mime"] and {mime, asset["mime"]} != {"audio/wav", "audio/x-wav"}:
+                    raise ConnectionError("asset_unavailable")
+                asset_id = _upload_reference(studio, raw, mime)
+        if source.get("mask_local"):
+            mask_raw, mask_mime = jobs.references.get(job["chat"], source["mask_local"], content=True)
+            if not mask_mime.startswith("image/"):
+                raise ConnectionError("invalid_mask")
+            mask_asset_id = _upload_reference(studio, mask_raw, mask_mime)
+        inputs.append(dict(ref=f"input_{i}", type=kind, asset_id=asset_id,
+                           **({"mask_asset_id": mask_asset_id} if mask_asset_id else {})))
         if jobs.direct and kind != "image":
             inputs[-1]["mime"] = mime
     return inputs

@@ -28,6 +28,10 @@ _MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".we
           ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".weba": "audio/webm"}
 
 
+def media_type(path):
+    return _MEDIA.get(Path(path).suffix.lower(), "").partition("/")[0]
+
+
 class ProjectError(ValueError):
     pass
 
@@ -229,7 +233,7 @@ class Project:
             raise ProjectError("file_conflict")
         return "outputs/" + name
 
-    def _browse(self, args, search, check, *, preview=False):
+    def _browse(self, args, search, check, *, preview=False, include_media=False):
         prefix = args.get("directory", "")
         queue = [prefix]
         found = []
@@ -252,17 +256,20 @@ class Project:
                     relative = folder + "/" + entry.name if folder else entry.name
                     directory = entry.is_dir(follow_symlinks=False)
                     try:
-                        media = preview and Path(entry.name).suffix.lower() in _MEDIA
+                        media = (preview or include_media) and not directory and _MEDIA.get(Path(entry.name).suffix.lower())
                         _parts(relative, not directory and not media)
                         _stat(Path(entry.path), directory, entry=True)
                     except (ProjectError, OSError):
                         continue
+                    meta = {"media_type": media.split("/")[0]} if media and not preview else {}
                     if not search:
-                        found.append({"path": relative, "kind": "directory" if directory else "file"})
+                        found.append({"path": relative, "kind": "directory" if directory else "file", **meta})
                     elif directory:
                         queue.append(relative)
                     elif query in relative.casefold():
-                        found.append({"path": relative})
+                        found.append({"path": relative, **meta})
+                    elif media:
+                        continue
                     elif scanned < 80:
                         scanned += 1
                         try:
@@ -292,7 +299,7 @@ class Project:
         return self._browse({"directory": directory, "offset": offset}, False, lambda: None, preview=True)
 
     def preview(self, relative):
-        """UI only. Model tools remain text-only and require a separate read before editing."""
+        """Bounded snapshot for the UI or private media staging, never a model tool response."""
         if not isinstance(relative, str) or not relative:
             raise ProjectError("invalid_request")
         mime = _MEDIA.get(Path(relative).suffix.lower())
@@ -388,8 +395,15 @@ class Project:
 
         try:
             check()
+            if name == "workspace_media" and context.get("stage_media"):
+                path = args["path"]
+                if Path(path).suffix.lower() not in _MEDIA:
+                    raise ProjectError("invalid_media")
+                raw, mime = self.preview(path)
+                check()
+                return context["stage_media"](raw, mime, path)
             if name in ("workspace.files.list", "workspace.files.search"):
-                return self._browse(args, name.endswith("search"), check)
+                return self._browse(args, name.endswith("search"), check, include_media=context.get("include_media", False))
             if name == "workspace.files.write":
                 return self._write(args, check)
             if name != "workspace.files.read":

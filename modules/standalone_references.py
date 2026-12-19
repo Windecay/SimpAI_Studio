@@ -45,6 +45,8 @@ class References:
             db.execute("PRAGMA auto_vacuum=FULL")
             db.execute("""CREATE TABLE IF NOT EXISTS refs
                        (id TEXT PRIMARY KEY, chat TEXT, mime TEXT, touched REAL, size INTEGER, data BLOB)""")
+            if "label" not in {row[1] for row in db.execute("PRAGMA table_info(refs)")}:
+                db.execute("ALTER TABLE refs ADD COLUMN label BLOB")
             self._expire(db)
 
     @staticmethod
@@ -57,13 +59,18 @@ class References:
             raise ValueError("chat")
         return hashlib.sha256(chat.encode()).hexdigest()
 
-    def put(self, chat, mime, data):
+    def put(self, chat, mime, data, *, name=""):
         scope = self._scope(chat)
         if not 0 < len(data) <= MAX_ASSET_BYTES or not matches(mime, data[:12]):
             raise ConnectionError("invalid_media")
         # Deduplicate only within a chat, without duplicating the file in memory.
         digest = hashlib.sha256(f"{scope}:{mime}:".encode())
         digest.update(data)
+        label = None
+        if name:
+            name = name.replace("\\", "/").split("/")[-1][:180]
+            label = _protect(name.encode("utf-8"))
+            digest.update(b"\0" + name.encode("utf-8"))
         key = digest.hexdigest()[:32]
         with closing(sqlite3.connect(self.path)) as db, db:
             self._expire(db)
@@ -71,8 +78,13 @@ class References:
                 return key
             if db.execute("SELECT coalesce(sum(size),0) FROM refs").fetchone()[0] + len(data) > MAX_STORAGE_BYTES:
                 raise ConnectionError("reference_storage_full")
-            db.execute("INSERT INTO refs VALUES (?,?,?,?,?,?)", (key, scope, mime, time.time(), len(data), _protect(data)))
+            db.execute("INSERT INTO refs VALUES (?,?,?,?,?,?,?)", (key, scope, mime, time.time(), len(data), _protect(data), label))
         return key
+
+    def name(self, chat, key):
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute("SELECT label FROM refs WHERE id=? AND chat=?", (key, self._scope(chat))).fetchone()
+            return _protect(row[0], decrypt=True).decode("utf-8") if row and row[0] else ""
 
     def get(self, chat, key, *, content=False):
         with closing(sqlite3.connect(self.path)) as db, db:

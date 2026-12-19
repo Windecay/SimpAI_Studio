@@ -16,7 +16,7 @@ const controls = (() => {
     const grants = new WeakMap();
     let tools = false, owner, pendingFolder, shown, accessDraft;
     const confirm = $("#accessConfirm"), issue = $("#accessIssue");
-    const liveDraft = () => access.open && current === owner && !active && folder() === pendingFolder &&
+    const liveDraft = () => access.open && current === owner && folder() === pendingFolder &&
         !workspace?.readOnly() && accessDraft;
     folderChoice.attach($("#accessPick"), directory, issue, liveDraft);
     const folder = () => workspace?.attachment() || "";
@@ -45,7 +45,7 @@ const controls = (() => {
     }
     function choose(value) {
         closeMenu();
-        if (!ordinary() || active || reading) return;
+        if (!ordinary() || reading) return;
         if (value === "full") {
             owner = current;
             pendingFolder = folder();
@@ -241,7 +241,7 @@ const controls = (() => {
     info.onclick = () => { steps.hidden = !steps.hidden; goalProgress(); };
     function sync() {
         trigger.hidden = !ordinary() || !tools;
-        trigger.disabled = !connected || !!active || reading;
+        trigger.disabled = !connected || reading;
         if (trigger.hidden || trigger.disabled) closeMenu();
         if (!ordinary()) { bar.hidden = true; return; }
         const mode = policy(current);

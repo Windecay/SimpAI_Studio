@@ -228,6 +228,14 @@ def _conversation(body, default):
     if "roleplay" not in body:
         if "result_mode" in body:
             record["result_mode"] = result_options(body)["result_mode"]
+        if "image_size" in body:
+            from modules.standalone_cloud import valid_size
+            size = body["image_size"]
+            if not valid_size(size):
+                raise ValueError("image_size")
+            record["image_size"] = size
+        if isinstance(body.get("direct_image"), bool):
+            record["direct_image"] = body["direct_image"]
         if "project" in body:
             # The sidebar stores a grouping label only. No path, handle or execution grant.
             group = body["project"]

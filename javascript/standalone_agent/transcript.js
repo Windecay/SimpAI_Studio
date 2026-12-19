@@ -47,6 +47,26 @@ const transcript = (() => {
         };
         return button;
     }
+    const outputPath = /(?:^|[\s([{"'`])((?:\.\/)?outputs\/[A-Za-z0-9_./-]+\.(?:mp4|webm|mov|mkv|avi|png|jpe?g|webp|gif|wav|mp3|flac|ogg|m4a|weba|txt|json|csv|md|html?))(?=$|[\s)\]}"'`,.!?;:])/gi;
+    function linkOutputPaths(text) {
+        return String(text || "").replace(outputPath, (match, path, offset) => {
+            const prefix = match.slice(0, match.length - path.length);
+            return `${prefix}[${path}](#simpai-output=${encodeURIComponent(path)})`;
+        });
+    }
+    function bindOutputLinks(host) {
+        for (const link of host.querySelectorAll('a[href^="#simpai-output="]')) {
+            const encoded = link.getAttribute("href").slice("#simpai-output=".length);
+            let path = "";
+            try { path = decodeURIComponent(encoded); } catch { link.removeAttribute("href"); continue; }
+            link.title = t("Open file") + " · " + path;
+            link.onclick = event => {
+                event.preventDefault();
+                if (typeof workspace === "undefined" || !workspace?.browseOutput) return;
+                workspace.browseOutput(path);
+            };
+        }
+    }
     function markdown(host, text, dialogue, live) {
         if (host.source === text && host.live === live) return;
         host.source = text;
@@ -58,7 +78,8 @@ const transcript = (() => {
         }
         // Shared Studio renderer: raw HTML and remote Markdown images are disabled.
         const scroll = Array.from(host.querySelectorAll("pre,.describe-vlm-chat-table-scroll"), n => n.scrollLeft);
-        host.innerHTML = window.SimpAIChatRichText.render(text, {emphasizeDialogue:dialogue});
+        host.innerHTML = window.SimpAIChatRichText.render(linkOutputPaths(text), {emphasizeDialogue:dialogue});
+        bindOutputLinks(host);
         for (const pre of host.querySelectorAll("pre")) {
             const code = pre.querySelector("code");
             if (!code) continue;
@@ -339,5 +360,79 @@ const transcript = (() => {
             stream.timer = setTimeout(draw, stream.answer.text.length > 20000 ? 180 : 65);
         }
     }
-    return {mount, receive, complete, fileResult, clock, refresh, copyButton, icon};
+    // Keep the saved text and activity offsets intact. Only the final prose is
+    // typeset again when the matching generation records arrive or disappear.
+    function illustrate(host, outputs, preview, completeSet, missing) {
+        if (!host?.source || host.live || (!outputs.length && !missing && !host.delivery)) return;
+        const source = host.source;
+        const refs = new Map();
+        missing?.forEach((state,key) => refs.set(key, {state,key}));
+        for (const {job,index} of outputs) {
+            const key = `chat-image:${job.id}:${index}`;
+            refs.set(key, {job,index,key});
+            if (job.replaces_image && index === 0) refs.set(`missing-image:${job.replaces_image}`, refs.get(key));
+            const file = `outputs/simpai-${job.id}-${String(index+1).padStart(2,"0")}`;
+            for (const ext of ["webp","png","jpg","jpeg"]) refs.set(`${file}.${ext}`, refs.get(key));
+        }
+        const token = /```[\s\S]*?(?:```|$)|(?:!?\[[^\]\n]{0,240}\]\(|`)?(?:\.\/)?(missing-image:[\w-]+|chat-image:[\w-]+:\d+|outputs\/simpai-[\w-]+\.(?:webp|png|jpe?g))[`)]?/g;
+        const slots = [];
+        for (const match of source.matchAll(token)) {
+            const output = refs.get(match[1]);
+            if (output) slots.push({at:match.index, end:match.index+match[0].length, output});
+        }
+        // Older answers sometimes left one empty caption per illustrated item.
+        // Never shift a later success into a failed item's empty slot.
+        if (completeSet && !slots.length && !/```|chat-image:|outputs\/simpai-/.test(source)) {
+            const captions = [...source.matchAll(/^[ \t]*(?:[-*+] )?\**(?:附图|配图|插图|Illustration)\**[：:]\**[ \t]*$/gmi)];
+            if (captions.length === outputs.length && outputs.every(o => o.job.mission_id && o.job.assets.length === 1)) {
+                const ordered = [...outputs].sort((a,b) => (a.job.illustration_created ?? a.job.created) -
+                                                           (b.job.illustration_created ?? b.job.created));
+                captions.forEach((m,i) => {
+                    const {job,index} = ordered[i];
+                    slots.push({at:m.index, end:m.index+m[0].length, output:refs.get(`chat-image:${job.id}:${index}`)});
+                });
+            }
+        }
+        // Pre-slot replies used a numbered section with a plain status line.
+        // Only replace that line, never another section's result or the saved text.
+        if (!source.includes("```") && outputs.some(o => o.job.replaces_image)) {
+            const sections = [...source.matchAll(/^[ \t]*(?:#{1,6}\s+)?\**\d+[.、．)]\s*/gm)];
+            for (const {job} of outputs) {
+                if (!job.replaces_image || slots.some(s => s.output.job === job)) continue;
+                const n = job.illustration_position, start = sections[n-1]?.index;
+                if (start == null) continue;
+                const end = sections[n]?.index ?? source.length;
+                if (slots.some(s => s.at >= start && s.at < end)) continue;
+                const status = /^[ \t]*(?:[-*+] )?\**(?:配图|附图|插图)(?:状态)?\**[：:][^\n]*$/m.exec(source.slice(start,end));
+                if (!status) continue;
+                const at = start + status.index;
+                slots.push({at, end:at+status[0].length, output:refs.get(`missing-image:${job.replaces_image}`)});
+            }
+            slots.sort((a,b) => a.at-b.at);
+        }
+        const stamp = slots.map(slot => slot.output.key).join(",");
+        if ((host.delivery || "") === stamp) return;
+        host.delivery = stamp;
+        for (const el of host.querySelectorAll(".reply-image img")) URL.revokeObjectURL(el.src);
+        host.replaceChildren();
+        let start = 0;
+        function prose(text) {
+            if (!text.trim()) return;
+            const block = node("div");
+            markdown(block, text, false, false);
+            host.append(block);
+        }
+        for (const slot of slots) {
+            prose(source.slice(start, slot.at));
+            const {job,index,state} = slot.output;
+            const figure = node("figure", "", "reply-image");
+            if (state) figure.append(node("span", t(state === "uncertain" ?
+                "Image submission uncertain. Check provider history." : "Illustration unavailable."), "job-state"));
+            else figure.append(preview(job,index));
+            host.append(figure);
+            start = slot.end;
+        }
+        prose(source.slice(start));
+    }
+    return {mount, receive, complete, fileResult, clock, refresh, copyButton, icon, illustrate};
 })();

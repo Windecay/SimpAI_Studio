@@ -416,13 +416,21 @@ def _phase(task, name):
         task.trace.story_phase(name)
 
 
+def _director_output_limit(context_window):
+    """Choose the first bounded budget for a structured director response."""
+    return min(8192, context_window // 3)
+
+
 def _generate(agent, task, deadline, messages, limit, *, actor=False, phase="", autoplay=False):
     _check(task, deadline)
     if phase:
         _phase(task, phase)
     # Only retry the current RP operation. Other callers (cast and skill drafts)
     # have separate response contracts. Never replay a whole story turn.
-    retry = min(12288 if actor else 6144, agent.ctx // 2) if phase and (not actor or autoplay) else 0
+    # Structured RP phases can be substantially larger than a normal dialogue
+    # reply. Keep the retry ceiling independent of the actor/director split so
+    # a large context window is not wasted behind the old 6144-token cap.
+    retry = min(12288, agent.ctx // 2) if phase and (not actor or autoplay) else 0
     limits = vlm_context_budget.text_output_limits(messages, agent.ctx, limit, retry)
     if not limits:
         raise HarnessStopped("roleplay_context_budget")
@@ -481,7 +489,10 @@ def _direct(agent, task, deadline, session, prompt, reply, lang, history, intent
     request = targets.build_prompt(session, prompt, reply, table, speaker_id=speaker, lang=lang,
                                    n_ctx=agent.ctx, as_request=True, context=context, turn_intent=intent,
                                    numeric_enabled=bool(catalog))
-    limit = min(3072, agent.ctx // 3)
+    # A director response contains the complete state patch and turn facts.
+    # Starting at 3072 almost guarantees a needless truncated first call on
+    # event-heavy stories; use the same bounded budget family as the retry.
+    limit = _director_output_limit(agent.ctx)
     retry = ""
     for _ in range(2):
         text = yield from _generate(agent, task, deadline, [

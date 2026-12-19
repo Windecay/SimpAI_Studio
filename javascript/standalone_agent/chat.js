@@ -66,6 +66,9 @@ const errors = {
     browser_disconnected: t("The chat window disconnected."),
     request_rejected: t("Agent could not accept this request. Check the input and connection."),
     task_not_ready: t("Check required models and inputs in Studio."),
+    mission_job_unavailable: t("The original generation card is unavailable in this connection. Check the original backend and account before continuing. Nothing was resubmitted."),
+    mission_not_active: t("Resume the task card before continuing."),
+    mission_step_not_ready: t("Check the original task step and its result before continuing. Nothing was resubmitted."),
     invalid_parameter: t("The preset rejected the proposed settings."),
     models_missing: t("Required models are missing. Check the task card before retrying."),
     studio_connection_failed: t("Could not connect to Studio. Check the service and retry."),
@@ -100,7 +103,7 @@ const errors = {
     memory_merge_scope:t("Only active memories with the same chapter and knowledge scope can be merged."),
     memory_changed:t("The memory changed in another edit. Refresh before saving."),
     memory_undo_unavailable:t("There is no safe memory change to undo."),
-    tool_limit: t("Tool limit reached. Please narrow your question."),
+    tool_limit: t("This round reached its tool limit. Review saved progress and any pending approvals before continuing unfinished steps."),
     file_read_stalled: t("The model repeated the same file request without progress. Try specifying a function or search term."),
     invalid_tool_calls: t("Could not interpret the tool request. Try again."),
     inference_failed: t("Inference failed. Check GPU memory, context and model settings.")
@@ -114,7 +117,7 @@ const labels = {local_time:t("Check local time"), calculate:t("Calculate"), "vlm
     ask_user:t("Asked for your input"), run_workspace_tests:t("Project tests"),
     update_plan:t("Task plan"), delegate_tasks:t("Subagents"), compact_context:t("Conversation summary"),
     previous_image:t("Read the previous image"),
-    previous_media:t("Reference a previous result"),
+    previous_media:t("Reference a previous result"), workspace_media:t("Use workspace media"),
     select_image_context:t("Select conversation images"),
     "web.search":t("Search the public web"), "web.read":t("Read a public page"),
     "web.search_github":t("Search GitHub repositories"),
@@ -187,6 +190,7 @@ async function request(path, body, keepalive = false, resultChat = "") {
         signal: AbortSignal.timeout(path === "/chat" || path === "/task-resume" ? 1860000 :
             path === "/jobs" && body?.action === "polish" ? 900000 : path === "/model-memory" ? 330000 :
             path === "/resources" && body?.action === "choose" ? 50000 :
+            path === "/image-api" && body?.action === "models" ? 20000 :
             path === "/conversations" || path === "/skills" || path === "/jobs" || path.startsWith("/result/") ||
             path.startsWith("/original/") ? 90000 : 10000)
     });
@@ -234,6 +238,7 @@ function update() {
         el.disabled = !current || !!active || reading || (el.id === "attach" && !!current.ticket);
     }
     for (const el of document.querySelectorAll("#plan,#pickWorkflow")) el.inert = !!active || reading;
+    window.syncImageDraftButton?.();
     for (const el of document.querySelectorAll("#new,#promptOpen,body>aside .chat-row button")) el.disabled = reading || !current;
     $("#rpQuick").disabled = $("#rpNew").disabled = !connected || reading || !current;
     skillDesk.sync();
@@ -402,7 +407,7 @@ function render(item) {
     if (item.creation?.creation_request && !item.incomplete && item.creation.creation_issue !== "creation_read_only") {
         const recovery = node("button", t("Open creation settings"), "creation-recovery");
         recovery.type = "button";
-        recovery.onclick = () => window.openCreation(item.creation.creation_request, item.creation.video);
+        recovery.onclick = () => window.openCreation(item.creation.creation_request, item.creation.video, item.creation.creation_issue);
         row.append(recovery);
     }
     if (item.metrics?.elapsed_ms != null && !item.incomplete) row.append(metricDetails(item.metrics));
@@ -484,6 +489,7 @@ function show(chat) {
     if (!chat.roleplay) window.orderJobCards?.(chat);
     const visible = chat.roleplay ? chat.turns.slice(-80) : chat.turns;
     messages.replaceChildren(...visible.map(render));
+    window.layoutIllustrations?.(chat);
     if (stream) {
         stream.row = messages.children[visible.indexOf(stream.answer)];
         transcript.clock(stream);
@@ -510,7 +516,7 @@ function newChat() {
         && !current.attachments?.length && !workspace?.attachment() && !current.saving && !current.dirty
         && current.system_prompt === archive.defaultPrompt && !current.thinking && !current.reasoning_effort
         && (current.control_vector || "") === defaultVector
-        && (!current.result_mode || current.result_mode === "off")
+        && (!current.result_mode || current.result_mode === "off") && !current.image_size && current.direct_image === undefined
         && !current.skill_names?.length && !current.skill_auto && !current.roleplay && !current.goal
         && controls.policy(current) === "ask") return show(current);
     const chat = {id:crypto.randomUUID(), turns:[], system_prompt:archive.defaultPrompt, control_vector:defaultVector};
@@ -608,6 +614,21 @@ async function composerImage(bitmap, name, chat) {
 }
 const referenceMimes = {mp4:"video/mp4", webm:"video/webm", mov:"video/quicktime", mkv:"video/x-matroska",
     wav:"audio/wav", mp3:"audio/mpeg", flac:"audio/flac", ogg:"audio/ogg", m4a:"audio/mp4", weba:"audio/webm"};
+async function stageReference(file, type, chat) {
+    if (type === "image") {
+        const bitmap = await createImageBitmap(file);
+        try { return await composerImage(bitmap, file.name, chat); }
+        finally { bitmap.close(); }
+    }
+    const ext = file.name.split(".").pop().toLowerCase();
+    const mime = ext === "webm" && file.type === "audio/webm" ? file.type : referenceMimes[ext];
+    const res = await fetch("/references", {method:"POST", body:file, redirect:"error",
+        headers:{Authorization:`Bearer ${key}`, "Content-Type":mime, "X-Chat-Id":encodeURIComponent(chat.id),
+            "X-File-Name":encodeURIComponent(file.name.slice(0,160))}, signal:AbortSignal.timeout(90000)});
+    const data = await res.json();
+    if (!res.ok) throw new Error(errors[data.error?.code] || errors.invalid_media);
+    return {name:file.name, local:data.local, type:data.type};
+}
 function attachmentBlock() {
     if (!current || active || reading) return t("Wait for the current task before adding files.");
     if (current.ticket) return t("Attachments are unavailable in this chat.");
@@ -639,12 +660,7 @@ async function addAttachments(selected, valid = () => true) {
                 if (!file.size || file.size > 80 * 1024 * 1024) throw new Error(errors.asset_too_large);
                 if ([...pending, ...entries].filter(x => x.type === type).length >= 3) throw new Error(errors.choose_media);
                 $("#message").textContent = `${t("Adding reference…")} ${file.name}`;
-                const res = await fetch("/references", {method:"POST", body:file, redirect:"error",
-                    headers:{Authorization:`Bearer ${key}`, "Content-Type":mime, "X-Chat-Id":encodeURIComponent(chat.id)},
-                    signal:AbortSignal.timeout(90000)});
-                const data = await res.json();
-                if (!res.ok) throw new Error(errors[data.error?.code] || errors.invalid_media);
-                entries.push({name:file.name, local:data.local, type:data.type});
+                entries.push(await stageReference(file, type, chat));
                 continue;
             }
             if (file.size > 16 * 1024 * 1024) throw new Error(t("Images and documents must be at most 16 MB each."));
@@ -653,9 +669,7 @@ async function addAttachments(selected, valid = () => true) {
                 if (text.length > 128000) throw new Error(t("Limit each document to 128,000 characters."));
                 entries.push({name:file.name, text, ref:"chat-document:" + crypto.randomUUID()});
             } else if (/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
-                const bitmap = await createImageBitmap(file);
-                try { entries.push(await composerImage(bitmap, file.name, chat)); }
-                finally { bitmap.close(); }
+                entries.push(await stageReference(file, "image", chat));
             } else throw new Error(t("Select an image, video, audio, TXT, MD or JSON file."));
         }
         if (current === chat && valid()) {
@@ -908,6 +922,8 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
         ...(grant ? {native_grant:grant} : {}),
         ...(!story ? {coordination:true, workspace_read_only:readOnly, permission:stream.permission, ...resultOptions(chat),
             saved_outputs:savedOutputs,
+            ...(chat.image_size ? {image_size:chat.image_size} : {}),
+            ...(typeof chat.direct_image === "boolean" ? {direct_image:chat.direct_image} : {}),
             ...(resultOverride ? {result_override:resultOverride} : {}),
             ...(goal ? {goal:goal.text} : {}),
             ...(target ? {creation_target:target} : {}),
@@ -1065,7 +1081,8 @@ async function followTurn(chat, stream, user, binding, body, saved) {
                 if (!binding || event.conversation_id !== chat.id || event.request_id !== stream.id) throw new Error("file_workspace_unavailable");
                 transcript.refresh(stream, true);
                 let counts;
-                const result = await binding.run(event, (before, after) => { counts = lineChanges(before, after); });
+                const result = await binding.run(event, (before, after) => { counts = lineChanges(before, after); },
+                    (file,type) => stageReference(file,type,chat));
                 transcript.fileResult(stream, result, counts);
                 transcript.refresh(stream, true);
                 if (result.ok && result.status === "written") archive.save(chat);
@@ -1078,7 +1095,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
                 creation_request:part.creation_request,video:part.video};
             if (part.existing_job || part.proposal) {
                 answer.existing_job = part.existing_job || part.proposal;
-                window.refreshAgentJobs?.();
+                window.refreshAgentJobs?.(part.proposal, chat);
             }
             if (part.castDraft) answer.castDraft = part.castDraft;
             if (part.proposal) {
@@ -1171,6 +1188,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
                 if (history && open.some(Boolean)) history.open = true;
                 stream.row.replaceWith(next);
                 if (answer.existing_job) window.orderJobCards?.(chat, true);
+                window.layoutIllustrations?.(chat);
             }
             if (atBottom) pane.scrollTop = pane.scrollHeight;
             showUsage(chat);
@@ -1182,7 +1200,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             if (!chat.roleplay && answer.creation?.creation_request &&
                 answer.creation.creation_issue !== "creation_read_only") {
                 queueMicrotask(() => window.openCreation?.(
-                    answer.creation.creation_request, answer.creation.video));
+                    answer.creation.creation_request, answer.creation.video, answer.creation.creation_issue));
             }
             archive.status();
         }
@@ -1233,7 +1251,7 @@ async function checkConnection() {
             folderOwner = "agent:" + (data.folder_owner || crypto.randomUUID());
             workspace = window.SimpAIVlmFileWorkspace.create($("#folder"), {
                 tr:t, current:folderScope, previewShell:"/preview.html", commandReview:true,
-                browserHost:$("#deskLocal"), onBrowser:explorer.local,
+                browserHost:$("#deskLocal"), onBrowser:explorer.local, imageViewer:explorer.imageViewer,
                 onFolderSelected:projectList.assign,
                 onAttachMedia:(file, valid) => addAttachments([file], valid),
                 onAttachImage:async (image, snapshot) => {

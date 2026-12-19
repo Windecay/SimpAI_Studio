@@ -5014,6 +5014,7 @@ def update_topbar_js_params(state, include_canvas_catalogs=True):
         __svg_output=has_file_output("svg_output"),
         __engine_disvisible=engine_disvisible,
         __scene_disvisible=scene_disvisible,
+        __scene_divisible=list(scene_frontend.get("divisible") or []),
         __scene_theme=scene_theme,
         __scene_theme_preset=resolved_scene_theme_owner,
         __scene_theme_revision=int(state.get("__scene_theme_revision", 0) or 0),

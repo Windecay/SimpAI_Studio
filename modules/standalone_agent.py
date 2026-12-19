@@ -458,13 +458,22 @@ class Agent:
             self._queue.notify_all()
             return True
 
-    def file_registry(self, body, emit, task, registry=None):
+    def file_registry(self, body, emit, task, registry=None, *, media_jobs=None):
         read_bytes = min(native.PAGE_BYTES, max(1024, self.ctx // 2))
+        def register(handler):
+            tools = workspace.create_registry(handler, registry, read_only=body.get("workspace_read_only") is True)
+            if media_jobs:
+                work_media.register_workspace_media(tools, body, media_jobs, handler)
+                if media_jobs.studio and not media_jobs.direct:
+                    work_media.register_mask_tools(tools, body, media_jobs, media_jobs.studio)
+            return tools
+
         if task and (task.project or task.space):
             def local(name, args, context):
                 emit({"native_file": {"path": args.get("path") or args.get("directory", "")}})
-                return (task.project or task.space).dispatch(name, args, dict(context, read_bytes=read_bytes))
-            return workspace.create_registry(local, registry, read_only=body.get("workspace_read_only") is True)
+                return (task.project or task.space).dispatch(name, args, dict(context, read_bytes=read_bytes,
+                                                                            include_media=bool(media_jobs)))
+            return register(local)
 
         def relay(name, args, context):
             seconds = min(workspace.TOOL_WAIT_SECONDS, context["tool_timeout_seconds"])
@@ -490,7 +499,7 @@ class Agent:
                 with self._queue:
                     if task.file_call is call:
                         task.file_call = None
-        return workspace.create_registry(relay, registry, read_only=body.get("workspace_read_only") is True)
+        return register(relay)
 
     def update(self, state, **detail):
         self.state = state
@@ -840,6 +849,8 @@ class Agent:
 
     def turn(self, body, *, jobs=None, emit=None, task=None):
         from modules import standalone_creation as creation, standalone_media as media
+        if "_workspace_refs" in body:
+            raise HarnessStopped("invalid_request")
         cancelled = task.cancel if task else self.cancel
         custom = system_prompt(body, self.instruction)
         working = bool(task and emit and body.get("chat") and body.get("coordination") is True
@@ -881,7 +892,30 @@ class Agent:
             # A malformed local reference is a request/media error. Letting the
             # raw ValueError escape makes the turn look like a model failure.
             raise HarnessStopped("invalid_media") from exc
-        if (not sources and self.vision and jobs and body.get("chat")
+        replacement = creation.replacement_number(prompt_for_selection)
+        workspace_request = bool(working and jobs and not sources and not body.get("ticket")
+                                 and history[-1]["role"] == "user" and work_media.workspace_request(prompt_for_selection)
+                                 and not _creative_recovery_is_text_only(prompt_for_selection)
+                                 and not CREATIVE_REFERENCE_OPT_OUT_RE.search(prompt_for_selection))
+        if (replacement and task and jobs and jobs.missions and not goal and not sources and not body.get("documents")
+                and not body.get("ticket") and "roleplay" not in body and body.get("chat") and history[-1]["role"] == "user"):
+            from modules.agent_mcp_client import ConnectionError as CreationError
+            if permission == "read":
+                raise HarnessStopped("creation_read_only")
+            try:
+                result = jobs.replace_illustration(body["chat"], int(replacement), task.request_id, cancelled.is_set)
+            except CreationError as exc:
+                raise HarnessStopped(exc.code) from None
+            if result.get("existing_job"):
+                if result.pop("complete", False):
+                    yield {"text": "这张配图已有结果，未重复生成。" if jobs.lang == "cn" else
+                           "This illustration already has a result. Nothing was resubmitted."}
+                else:
+                    yield {"text": "这张配图已有任务，请查看原卡。" if jobs.lang == "cn" else
+                           "This illustration already has a card. Check the existing job."}
+            yield {**result, "done": True, "finish": "stop"}
+            return
+        if (not workspace_request and not sources and self.vision and jobs and body.get("chat")
                 and isinstance(prompt_for_selection, str) and body.get("image_history")):
             selected = self._select_history_images(
                 task, (task.started if task else time.monotonic()) + 120, jobs, body,
@@ -925,15 +959,61 @@ class Agent:
         attached = documents.normalize_documents(body.get("documents"))
         tools_available = not self.remote or self.client.tools
         intent = ""
+        resume_step = None
+        if (task and jobs and jobs.missions and not goal and permission != "read" and body.get("chat")
+                and history[-1]["role"] == "user"
+                and isinstance(prompt, str) and re.fullmatch(
+                    r"(?:继续(?:原|上一个)?任务|从断点继续|resume (?:the )?task|continue (?:the )?task)[。.!！\s]*", prompt.strip(), re.I)):
+            resume_step = jobs.mission_assignment(body["chat"], binding=jobs.binding or (jobs.cloud and jobs.cloud.binding) or "")
+            if not resume_step:
+                yield {"text": ("没有可继续的任务步骤。请检查任务卡是否已暂停、完成或阻塞。" if jobs.lang == "cn" else
+                                "No task step is ready to resume. Check whether the card is paused, complete, or blocked.")}
+                yield {"done": True, "finish": "stop"}
+                return
+            # 续跑沿用上一条复合请求的路由，不把上一轮的批准当作新授权。
+            for message in reversed(history[:-1]):
+                previous = message.get("content")
+                if (message["role"] == "user" and isinstance(previous, str)
+                        and creation.turn_intent(previous) == "mixed"):
+                    prompt = previous
+                    body = {**body, "messages": [*body["messages"][:-1], {"role": "user", "content": previous}]}
+                    break
+                if message["role"] == "user":
+                    break
+            if not resume_step["job_id"] and prompt == history[-1]["content"]:
+                yield {"text": ("请在继续时写明要完成的步骤和所需素材。" if jobs.lang == "cn" else
+                                "Specify the unfinished step and any required inputs before continuing.")}
+                yield {"done": True, "finish": "stop"}
+                return
         if jobs and body.get("chat") and history[-1]["role"] == "user" and isinstance(prompt, str):
             recent = bool(body.get("recent_jobs") or ((creation._DIAGNOSIS.search(prompt) or creation.resource_question(prompt))
                           and creation._records(jobs, body["chat"])))
             intent = creation.turn_intent(prompt, sources=bool(sources), recent=recent, documents=bool(attached))
+            if workspace_request and intent not in ("diagnose", "inference_log"):
+                if not tools_available or not (task.space or task.project or body.get("local_file_workspace")):
+                    raise HarnessStopped("file_workspace_unavailable")
+                intent = "mixed"
+                if permission != "read":
+                    body = dict(body, _workspace_refs={})
+            # A completed long-running card remains the user's context for an
+            # explicit illustration follow-up. Reopen it with one ledger step
+            # before tool discovery so the next image job gets a real step
+            # assignment and the card reflects the new work.
+            if (intent in ("media", "mixed") and creation.illustration_request(prompt)
+                    and jobs.missions and re.search(r"再|继续|另外|还要|再来|more|another|continue", prompt, re.I)):
+                try:
+                    jobs.missions.continue_completed(
+                        body["chat"], "继续完成本轮请求并生成配图",
+                        binding=jobs.binding or (jobs.cloud and jobs.cloud.binding) or "")
+                except (ConnectionError, OSError, ValueError, TypeError):
+                    pass
         inference_log = intent == "inference_log"
         diagnosing = inference_log or intent == "diagnose"
         if task and not diagnosing and not body.get("ticket"):
             task.monitor_chat = task.chat
         media_only = intent == "media" or diagnosing
+        if resume_step:
+            intent = "mixed"
         mixed_media = intent == "mixed"
         if inference_log:
             from modules import standalone_resource_diagnostics as resource_log
@@ -1031,7 +1111,7 @@ class Agent:
                            "video": kind == "video"}
                     yield {"done": True, "finish": "stop"}
                     return
-        if (self.vision and jobs and body.get("chat") and not diagnosing and intent != "code" and not sources and not attached
+        if (not workspace_request and self.vision and jobs and body.get("chat") and not diagnosing and intent != "code" and not sources and not attached
                 and not body.get("local_file_workspace") and history[-1]["role"] == "user"
                 and isinstance(history[-1].get("content"), str)):
             sources = media.previous_for_vision(jobs, body["chat"], prompt)
@@ -1066,8 +1146,8 @@ class Agent:
             instruction += (
                 "\nUse native media tools and reviewed task cards only. Do not write scripts, use a terminal, "
                 "probe ports, or suggest shell workarounds to generate or inspect media. Studio offers presets "
-                "and managed workflows; standalone ComfyD runs workflows without Studio; direct image API is "
-                "a separate chat setting, only on explicit request. If blocked, explain the missing prerequisite "
+                "and managed workflows; standalone ComfyD runs workflows without Studio; the direct image API "
+                "uses this chat's separate image configuration. If blocked, explain the missing prerequisite "
                 "and smallest next step. Do not switch providers or drop references.")
         if mixed_media:
             instruction += work_media.GUIDANCE
@@ -1108,6 +1188,20 @@ class Agent:
         # completions without a server task do not silently inherit this UI-only
         # tool surface.
         registry = tools_for(attached, public_web=bool(task and emit))
+        pending_media = None
+        if resume_step and resume_step["job_id"]:
+            from modules.agent_mcp_client import ConnectionError as CreationError
+            try:
+                pending_media = work_media.Pending(jobs, task, resume_step["job_id"],
+                                                   mission_step=(resume_step["id"], resume_step["step_id"]))
+            except CreationError:
+                raise HarnessStopped("mission_job_unavailable") from None
+            yield {"existing_job": resume_step["job_id"]}
+            if pending_media.job["state"] in work_media.RESULT_FAILURES:
+                yield {"text": ("原生图任务已停止、失败或状态待核对。请先检查原卡；没有重新提交。" if jobs.lang == "cn" else
+                                "Check the original media card: it stopped, failed, or needs reconciliation. Nothing was resubmitted.")}
+                yield {"done": True, "finish": "stop"}
+                return
         if registry.get("web.search"):
             instruction += (
                 "\nPublic web tools are available for explicit current-information or research requests. "
@@ -1136,7 +1230,12 @@ class Agent:
         if (files or (working and task.space)) and not media_only:
             if not tools_available or not emit or not body.get("chat"):
                 raise HarnessStopped("file_workspace_unavailable")
-            registry = self.file_registry(body, emit, task, registry)
+            registry = self.file_registry(body, emit, task, registry, media_jobs=jobs if "_workspace_refs" in body else None)
+            if registry.get("workspace_media"):
+                instruction += ("\nUse workspace.files.list/search to find requested media, including outputs/. "
+                                "Call workspace_media once per file, then use the returned refs in media_refs in "
+                                "the requested order. Preserve the named preset and first frame in the brief. "
+                                "If ambiguous ask the user. Never replace missing files with chat history or scripts.")
             if not task.space:
                 instruction += "\n" + (workspace.READ_CONTRACT if read_only else workspace.COMBINED_CONTRACT)
             if self.remote and not task.space:
@@ -1166,31 +1265,24 @@ class Agent:
                         and history[-1]["role"] == "user" and isinstance(prompt, str)
                         and bool(prompt.strip()) and not re.fullmatch(r"[\s?？]+", prompt)
                         and (bool(sources) or isinstance(history[-1].get("content"), str))
-                        and not _creative_recovery_is_text_only(prompt))
-            if can_plan:
-                jobs.workflow_tool(registry, body, prompt, media_request=media_only, mixed=mixed_media)
+                        and (not _creative_recovery_is_text_only(prompt)
+                             or (mixed_media and creation.illustration_request(prompt))))
             is_workflow = isinstance(prompt, str) and re.search(r"工作流|Comfy(?:UI|D)?|\bworkflow\b", prompt, re.I)
             jobs.chat_tools(registry, body, can_plan=can_plan and not is_workflow, intent=intent)
-            pending_media = [None]
-            if mixed_media:
-                def media_result(args, context):
-                    pending = pending_media[0]
-                    if pending is None:
-                        return {"ok": False, "code": "no_pending_media"}
-                    def relay(_request):
-                        # Browser attachments are saved by project_outputs.js. A
-                        # native Project/ChatSpace is the only in-process writer.
-                        return {"ok": False, "code": "browser_save_required"}
-                    return pending.call(body, check, relay)
+            if can_plan and not registry.get("image_api_plan"):
+                jobs.workflow_tool(registry, body, prompt, media_request=media_only, mixed=mixed_media)
+            if pending_media or (mixed_media and any(registry.get(name) for name in work_media.PLANS)):
                 registry.register(
                     work_media.RESULT,
-                    "Poll this turn's reviewed media card. If pending, continue independent work and call again "
-                    "before using its output. When done, use only returned refs and verified relative paths.",
+                    "Wait for the current or resumed task card and its confirmation. Does not submit. When done, "
+                    "use only returned refs and verified relative paths. Call alone.",
                     {"type": "object", "properties": {}, "additionalProperties": False},
-                    media_result, timeout_ms=30_000, side_effect="studio_task_or_asset",
+                    lambda _args, _context: {"ok": False, "code": "no_pending_media"},
+                    timeout_ms=30_000, side_effect="studio_task_or_asset",
                 )
-            else:
-                pending_media = [None]
+                if pending_media:
+                    instruction += ("\nThe current task already has a media card. Call generation_result first to "
+                                    "continue it. Do not draft or submit a replacement.")
             if registry.get("generation_services"):
                 instruction += (
                     "\nCheck generation_services when unclear. Use available help and model tools for requirements. "
@@ -1223,8 +1315,12 @@ class Agent:
                                 "The user can select the file with /workflows and review it in Create. "
                                 "Only suggest these steps when asked to run or edit a workflow.")
             if registry.get("image_api_plan"):
-                instruction += ("\nFor an explicit direct image request call image_api_plan alone for a preview. "
-                                "The user must approve it. Never request API keys in chat.")
+                instruction += ("\nThis chat has a configured image API. Use image_api_plan alone for the requested images, "
+                                "including illustrations in a research task. Do not ask for a model, key, or permission "
+                                "to draw with Python. Drafts need review unless a scoped approval already applies.")
+                if mixed_media:
+                    instruction += (" Give one image brief at a time. Use its task card and generation_result before "
+                                    "moving to the next image; a pending card is not a finished illustration.")
             if registry.get("studio_plan"):
                 instruction += (
                     "\nFor an explicit request to create or edit an image or video, call studio_plan alone. "
@@ -1236,7 +1332,9 @@ class Agent:
                 instruction += (
                     "\nFor a multi-step media request, call mission.current first and follow its next runnable step. "
                     "Keep the persistent task card as the source of progress; after a verified review, use mission.update "
-                    "with the returned revision and exact step id. Never mark a step completed before its result or review."
+                    "with the returned revision and exact step id. Never mark a step completed before its result or review. "
+                    "Do not repeatedly search for the same facts; if web research is blocked, disclose that limitation "
+                    "and proceed with independent illustration steps using the configured image tool, not a script."
                 )
                 if registry.get("mission.create"):
                     instruction += " If there is no suitable card, create one with mission.create before planning the first step."
@@ -1248,6 +1346,8 @@ class Agent:
                   "parameters": t["input_schema"]}} for t in registry.public_tools() if t["name"] != "vlm.tool_schema"]
         for tool in tools:
             spec = tool["function"]
+            if registry.get("workspace_media") and spec["name"] == "workspace.files.list":
+                spec["description"] = "List files and folders. Pass requested media paths to workspace_media."
             if spec["name"] == "workspace.files.read":
                 spec["description"] += (
                     " For large files, search for a literal first, then read at the match's UTF-8 byte offset. "
@@ -1280,7 +1380,7 @@ class Agent:
                 + " ".join([program, *params]) + ". Use this instead of run_command for these tests. "
                 "Inspect the real exit status and diagnostic, revise files and rerun if needed. At most 3 runs. Call alone.",
                 "parameters": {"type": "object", "additionalProperties": False, "properties": {}}}})
-        extended = files or can_run or working
+        extended = files or can_run or working or bool(registry.get(work_media.RESULT))
         limits = HarnessLimits(max_rounds=32 if goal else 16 if extended else 5,
                                max_tool_calls=48 if goal else 24 if extended else 8,
                                timeout_seconds=1800 if goal or (task and task.project) else 600)
@@ -1291,6 +1391,37 @@ class Agent:
                 raise HarnessStopped("cancelled")
             if time.monotonic() >= deadline:
                 raise HarnessStopped("task_timeout")
+
+        remaining_illustration = None
+        blocked_briefs = set()
+
+        def wait_media_result():
+            nonlocal pending_media, remaining_illustration
+
+            def relay(_request):
+                # 浏览器附件仍由现有的浏览器保存流程负责。
+                return {"ok": False, "code": "browser_save_required"}
+
+            while True:
+                receipt = pending_media.call(body, check, relay)
+                if not receipt.get("pending"):
+                    break
+                yield {"heartbeat": True}
+                cancelled.wait(1)
+            state = receipt.get("state")
+            job = pending_media.job
+            if (state in ("failed", "uncertain") and job.get("mission_id") and jobs.missions
+                    and creation.illustration_request(prompt)):
+                blocked_briefs.add(job["instruction"].strip())
+                receipt["do_not_resubmit"] = job["mission_step_id"]
+                receipt["missing_image_slot"] = "missing-image:" + job["id"]
+                assignment = jobs.mission_assignment(body["chat"], binding=jobs.binding or pending_media.binding)
+                if assignment and assignment["id"] == job["mission_id"] and not assignment["job_id"]:
+                    remaining_illustration = assignment["step_id"]
+                    receipt["next_independent_step"] = remaining_illustration
+            if state == "done" or state in work_media.RESULT_FAILURES or receipt.get("code") == "job_changed":
+                pending_media = None
+            return receipt if receipt.get("ok") is False else {"ok": True, "data": receipt}
 
         def summarize(system, content):
             emit({"tool": "compact_context"})
@@ -1366,7 +1497,35 @@ class Agent:
                 ])
                 count += 1
         redirected_media = False
-        for round_number in range(1, limits.max_rounds + 1):
+        round_number = 0
+        round_cap, tool_cap = limits.max_rounds, limits.max_tool_calls
+        extensions = 0
+        # 续跑不重开聊天轮：保留回执、待确认任务卡和原截止时间。
+        mission_turn = not goal and bool(registry.get("mission.update"))
+
+        def mission_milestones(*, active_only=False):
+            return {(mission["id"], step["id"]) for mission in jobs.missions.list(body["chat"])
+                    if not active_only or mission["state"] not in ("paused", "failed", "blocked")
+                    for step in mission["steps"] if step["status"] == "completed"}
+
+        milestones = mission_milestones() if mission_turn else set()
+
+        def extend_mission_budget():
+            nonlocal round_cap, tool_cap, extensions
+            if not mission_turn or extensions >= 2:
+                return False
+            current = mission_milestones(active_only=True)
+            if not current - milestones:
+                return False
+            check()
+            round_cap += limits.max_rounds
+            tool_cap += limits.max_tool_calls
+            extensions += 1
+            milestones.update(current)
+            return True
+
+        while round_number < round_cap or extend_mission_budget():
+            round_number += 1
             calls = ChatToolCalls()
             text, reasoning, finish = "", "", None
             pending_notice = bool(jobs and body.get("chat") and not goal)
@@ -1385,9 +1544,10 @@ class Agent:
                         "Use the evidence already gathered or explain what is missing. Never claim an unconfirmed edit. ")
                 if not progress.paused:
                     hint += "Do not repeat an unchanged request. Use the exact next_offset or a targeted search."
-            if progress.seen and (round_number >= limits.max_rounds - 2 or count >= limits.max_tool_calls - 3):
-                hint += (" Tool budget almost exhausted. Stop scanning. Finish the requested work using verified "
-                         "results if possible, then report what was actually done and what remains.")
+            if ((progress.seen or mission_turn) and (round_number >= round_cap - 2 or count >= tool_cap - 3)):
+                hint += (" Tool budget almost exhausted. Stop scanning or repeating failed calls. "
+                         "Prioritize the pending generation result or a verified task step; otherwise report what "
+                         "was actually done and what remains.")
             if hint:
                 model_input = [{**model_input[0], "content": instruction + "\n" + hint}, *model_input[1:]]
             if working:
@@ -1413,7 +1573,7 @@ class Agent:
                         text += delta
                         if not pending_notice:
                             yield {"text": delta}
-                        elif not creation.card_notice(text, partial=True):
+                        elif not remaining_illustration and not creation.card_notice(text, partial=True):
                             pending_notice = False
                             yield {"text": text}
                     if event.get("usage"):
@@ -1421,6 +1581,12 @@ class Agent:
             finally:
                 events.close()
             batch = calls.result()
+            if remaining_illustration and batch is None and finish == "stop" and round_number < round_cap:
+                messages.extend([{"role": "assistant", "content": text},
+                                 {"role": "user", "content": "Do not retry the blocked image. Continue the next "
+                                  "independent illustration from mission.current, then deliver the paired answer."}])
+                remaining_illustration = None
+                continue
             if pending_notice and text.strip():
                 if creation.card_notice(text):
                     if batch is None and finish != "tool_calls":
@@ -1444,6 +1610,9 @@ class Agent:
                         continue
                     yield {"done": True, "finish": finish, "goal_state": state}
                     return
+                if pending_media and pending_media.job.get("mission_id"):
+                    yield {"text": ("\n\n原生图卡尚未交接结果。本轮已结束；可检查原卡后发送「继续任务」。" if jobs.lang == "cn" else
+                                    "\n\nThe original card has not returned its result to this chat. Check it and send ‘resume task’ to continue.")}
                 yield {"done": True, "finish": finish}
                 return
             if not tools_available or not batch or finish != "tool_calls" or len(batch) > limits.max_batch:
@@ -1453,7 +1622,7 @@ class Agent:
                     fn = raw["function"]
                     fn["name"] = self.client.local_tool_name(fn["name"])
             count += len(batch)
-            if count > limits.max_tool_calls:
+            if count > tool_cap and not extend_mission_budget():
                 raise HarnessStopped("tool_limit")
             normalized = [_normalize_tool_call(raw) for raw in batch]
             if media_only and any(c["name"] in (commands.NAME, "run_workspace_tests", "workspace.files.write")
@@ -1494,6 +1663,20 @@ class Agent:
                         output = task.ask(call["arguments"], deadline)
                     elif work and call["name"] in coordination.NAMES:
                         output = work.execute(call["name"], call["arguments"])
+                    elif call["name"] == work_media.RESULT and pending_media is not None and not call["arguments"]:
+                        started = time.monotonic()
+                        result = yield from wait_media_result()
+                        output = {"name": call["name"], "ok": result["ok"], "result": result,
+                                  "meta": {"duration_ms": (time.monotonic() - started) * 1000}}
+                    elif (blocked_briefs and call["name"] in work_media.PLANS
+                          and str(call["arguments"].get("brief", "")).strip() in blocked_briefs):
+                        output = {"name": call["name"], "ok": False,
+                                  "result": {"ok": False, "code": "blocked_image_do_not_retry",
+                                             "next_independent_step": remaining_illustration},
+                                  "meta": {"duration_ms": 0}}
+                    elif mixed_media and call["name"] in work_media.PLANS and pending_media is not None:
+                        output = {"name": call["name"], "ok": False, "result": {"ok": False, "code": "pending_media"},
+                                  "meta": {"duration_ms": 0}}
                     else:
                         output = registry.execute(call["name"], call["arguments"],
                                                   {"documents": attached, "cancel_check": cancelled.is_set,
@@ -1512,9 +1695,15 @@ class Agent:
                     yield {"castDraft": result["data"], "done": True, "finish": "stop",
                            **({"goal_state": "review"} if goal else {})}
                     return
-                if (files or (task and task.space)) and result.get("code") in ("file_workspace_timeout", "tool_timeout", "file_workspace_unavailable"):
+                if (call["name"].startswith("workspace.files.") and (files or (task and task.space))
+                        and result.get("code") in ("file_workspace_timeout", "tool_timeout", "file_workspace_unavailable")):
                     raise HarnessStopped("file_workspace_timeout" if result["code"] == "tool_timeout" else result["code"])
-                if call["name"] in ("studio_plan", "workflow_plan", "image_api_plan"):
+                if call["name"] in work_media.PLANS:
+                    if result.get("code") in ("pending_media", "blocked_image_do_not_retry"):
+                        next_tool = work_media.RESULT if result["code"] == "pending_media" else "mission.current"
+                        messages.append({"role": "tool", "tool_call_id": call_id, "name": call["name"],
+                                         "content": json.dumps({**result, "next_tool": next_tool})})
+                        continue
                     if not result.get("ok"):
                         if call["name"] == "studio_plan" and result.get("code") == "incompatible_preset":
                             yield {"text": creation.blocked("incompatible_preset", jobs.lang),
@@ -1523,15 +1712,20 @@ class Agent:
                             yield {"done": True, "finish": "stop", **({"goal_state": "paused"} if goal else {})}
                             return
                         raise HarnessStopped(result.get("code", "task_not_ready"))
-                    proposal_id = result["data"]["id"]
+                    draft = result["data"]
+                    proposal_id = draft["id"]
+                    existing = draft.get("existing") is True
                     if mixed_media:
-                        try:
-                            pending_media[0] = work_media.Pending(jobs, task, proposal_id)
-                        except Exception:
-                            raise HarnessStopped("job_changed") from None
-                        yield {"proposal": proposal_id}
+                        if not cached:
+                            remaining_illustration = None
+                            try:
+                                step = (draft["mission_id"], draft["mission_step_id"]) if existing else None
+                                pending_media = work_media.Pending(jobs, task, proposal_id, mission_step=step)
+                            except ConnectionError:
+                                raise HarnessStopped("mission_job_unavailable" if existing else "job_changed") from None
+                            yield {"existing_job" if existing else "proposal": proposal_id}
                     else:
-                        yield {"proposal": proposal_id, "done": True, "finish": "stop",
+                        yield {"existing_job" if existing else "proposal": proposal_id, "done": True, "finish": "stop",
                                **({"goal_state": "review"} if goal else {})}
                         return
                 if call["name"] == "workspace.files.read" and result.get("ok"):

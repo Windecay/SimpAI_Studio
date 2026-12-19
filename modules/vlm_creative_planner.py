@@ -254,9 +254,11 @@ def _generation_task_allowed_media_types(task):
         return {"audio"}
     if normalized_task == "image_audio_to_video":
         return {"image", "audio"}
+    if normalized_task == "video_extend":
+        # H3 R2C accepts identity references alongside the preceding video.
+        return {"video", "image"}
     if normalized_task in {
         "video_upscale",
-        "video_extend",
         "video_object_removal",
         "video_outpaint",
     }:

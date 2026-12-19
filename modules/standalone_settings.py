@@ -21,6 +21,8 @@ def controls(plan, spec):
     fields = spec.get("parameter_schema", {}).get("properties", {})
     result = {}
     for name in (*NUMBERS, *CHOICES):
+        if name == "sharpness" and (video or plan.get("preset_id", "").casefold().startswith("minimax-h3(")):
+            continue
         field = fields.get(name) or {}
         if field.get("readOnly") or (not video and name.startswith("scene_video_")):
             continue
@@ -34,6 +36,35 @@ def controls(plan, spec):
                             if type(bounds.get(k)) in (int, float)}
             result[name]["step"] = bounds.get("x-step") or bounds.get("multipleOf") or (
                 1 if field.get("type") == "integer" else "any")
+    # Preset-specific advanced controls (for example H3 Outpaint's
+    # scene_var_number7..10) are declared by the live preset schema. Keep them
+    # editable instead of silently dropping every field outside the historical
+    # common-control whitelist.
+    common = set((*NUMBERS, *CHOICES, "seed", "count"))
+    for item in spec.get("parameters", []):
+        key = item.get("id")
+        if not isinstance(key, str) or key in common or key not in fields:
+            continue
+        if video and key == "sharpness":
+            continue
+        field = fields.get(key) or {}
+        if field.get("readOnly") or item.get("interactive") is False:
+            continue
+        if field.get("type") == "string":
+            values = [v for v in field.get("enum", []) if isinstance(v, str) and re.fullmatch(r"[\w .+-]{1,64}", v)]
+            if len(values) > 1:
+                result[key] = {"choices": values, "default": field.get("default"),
+                               "label": field.get("title", key)}
+        elif field.get("type") in ("number", "integer"):
+            bounds = {**field, **(field.get("anyOf") or [{}])[0]}
+            result[key] = {k: bounds[k] for k in ("minimum", "maximum", "default")
+                           if type(bounds.get(k)) in (int, float)}
+            result[key]["step"] = bounds.get("x-step") or bounds.get("multipleOf") or (
+                1 if field.get("type") == "integer" else "any")
+            result[key]["label"] = field.get("title", key)
+    for key, value in list(result.items()):
+        if isinstance(value, dict):
+            value.setdefault("label", fields.get(key, {}).get("title", key))
     result["seed"] = dict(minimum=-1, maximum=MAX_SEED, step=1, default=-1)
     if not video:
         result["count"] = dict(minimum=1, maximum=4, step=1, default=1)

@@ -127,6 +127,18 @@ _COUNT = re.compile(
     r"(?!参考|输入|上传|素材)", re.I)
 
 
+def replacement_number(text):
+    if not isinstance(text, str):
+        return None
+    match = re.fullmatch(
+        r"(?:请|帮我|麻烦|请帮我)?\s*(?:把\s*)?(?P<before>补上|补齐|补做|补发|补生成|重新生成|重试|补)?\s*"
+        r"第\s*(?P<number>\d{1,2}|[一二两三四五六七八九十]{1,3})\s*(?:张|幅|个景点的?)\s*(?:配图|图片|插图|图)?"
+        r"\s*(?P<after>补上|补齐|补做|重新生成|重试)?[。！!\s]*", text.strip())
+    if match and (match["before"] or match["after"]):
+        return planner._creative_semantic_number(match["number"])
+    return None
+
+
 def image_count(instruction):
     match = _COUNT.search(instruction)
     if match:
@@ -194,17 +206,66 @@ def resource_question(text):
                                r"\b(?:why|check|analyze|diagnose|last|slow|latency|bottleneck|oom|logs?)\b", text, re.I)))
 
 
+_ILLUSTRATION = re.compile(
+    r"(?:(?:配(?:上)?|附上|搭配|加上)\s*(?:(?:\d+|[一两二三几])\s*[张幅])?\s*(?:附图|图片|插图|插画|照片|海报|图(?!表|标))|"
+    r"(?:生成|绘制|制作)\s*(?:[一两二三几\d]+\s*[张幅])?\s*(?:附图|配图|插图))|"
+    r"\b(?:illustrate|add|provide|include)\b[^.!?;\n]{0,60}\b(?:illustrations?|images?|pictures?)\b", re.I)
+_NO_ILLUSTRATION = re.compile(
+    r"(?:不要|不用|别|无需|不需要|不必|先不|暂不)\s*(?:配|附|加|找)|(?:只|仅)\s*(?:要|需|写|给|输出)?\s*(?:文字|文本)|"
+    r"(?:已有|现有|网上|网络)[^。；\n]{0,16}(?:图片|照片|插图|配图)|"
+    r"(?:找|搜|引用|使用|附上|配)[^，。；\n]{0,12}真实[^，。；\n]{0,12}(?:图片|照片)|"
+    r"(?:配图|插图|附图)(?:的)?\s*(?:建议|方案|方法|说明|教程|提示词|出处|来源)|"
+    r"(?:如何|怎么|为什么)[^。；.!?\n]{0,40}(?:配图|插图|附图)|\b(?:existing|stock|real)\s+(?:photos?|images?)\b|"
+    r"\b(?:do not|don't|never)\s+(?:add|include|provide)\b[^.!?;\n]{0,40}\b(?:images?|illustrations?|pictures?)\b|\btext only\b", re.I)
+
+
+def illustration_request(text):
+    if not _ILLUSTRATION.search(text) or _NO_ILLUSTRATION.search(text):
+        return False
+    # 「介绍景点并配图」不是只介绍；其余只写文字或提示词的限制仍适用。
+    instruction = re.sub(r"^\s*(?:(?:请帮我|帮我|请)\s*)?介绍", "", text)
+    return not planner._creative_recovery_is_text_only(instruction)
+
+
+_IMAGE_ACTION = re.compile(
+    r"(?:生图|出图|画图|绘图|改图|修图|重绘)|"
+    r"(?:生成|绘制|制作|创作|画|编辑|修改|修复)[^，。；!?！？\n]{0,30}(?:图片|图像|照片|海报|插画|配图|附图|图(?!表|标|生视频))|"
+    r"\b(?:generate|draw|create|make|render|edit)\b[^,.!?;\n]{0,36}\b(?:images?|pictures?|photos?|posters?|illustrations?|artwork)\b", re.I)
+
+
+def image_tool_request(text, *, mixed=False):
+    if illustration_request(text):
+        return True
+    if _NO_ILLUSTRATION.search(text) or planner._creative_recovery_is_text_only(text):
+        return False
+    kind = command(text)
+    return kind == "image" or (not kind and mixed and bool(_IMAGE_ACTION.search(text)))
+
+
+def saved_image_route(body, text, *, other_connected, explicit=False):
+    """普通会话的直连偏好不能覆盖明确指定的 Studio、预置或工作流。"""
+    if (body.get("ticket") or "roleplay" in body or body.get("permission") == "read"
+            or str(body.get("chat", "")).startswith("studio-rp:")
+            or re.search(r"(?<![a-z0-9])(?:Studio|Gradio|Comfy(?:UI|D)?|workflow|preset)(?![a-z0-9])|工作流|预置",
+                         text, re.I)
+            or planner.preset_choices(planner.preset_directives(text))):
+        return False
+    preference = body.get("direct_image")
+    return explicit or preference is True or (preference is None and not other_connected)
+
+
 def turn_intent(text, *, sources=False, recent=False, documents=False):
     """Keep focused creation shortcuts out of turns that also need a workspace."""
     request = re.sub(r"(?:不要|不用|别|禁止|无需)(?:自己|再)?(?:写|用|跑|运行|执行)?\s*(?:脚本|命令|代码|python|终端)", "", text, flags=re.I)
-    media_request = bool(_MEDIA.search(text) or planner.CREATIVE_GENERATION_INTENT_RE.search(text)
+    illustration = illustration_request(text)
+    media_request = bool(illustration or _MEDIA.search(text) or planner.CREATIVE_GENERATION_INTENT_RE.search(text)
                          or (sources or recent) and planner.CREATIVE_EDIT_INTENT_RE.search(text))
     if _DEVELOPMENT.search(request) or _FILE_WORK.search(request) or documents:
         # Implementing a client does not itself request a generation. Other work
         # may need both sets of tools in either order, including file attachments.
         subject = re.sub(r"(?:生图|图片生成|视频生成|image generation)\s*(?:API|接口)", "", request, flags=re.I)
         code_subject = bool(re.search(r"\b(?:python|pytest|powershell|javascript|typescript|html|css|ffmpeg|git|script|code)\b|脚本|代码|程序", subject, re.I))
-        media_action = bool(re.search(
+        media_action = illustration or bool(re.search(
             r"(?:生成|画|绘制|制作|创作|做).{0,24}(?:图|图片|图像|照片|海报|插画|配图|产品图|封面|视频|短片)|"
             r"\b(?:generate|draw|create|make|render).{0,36}\b(?:image|picture|photo|poster|illustration|artwork|video|clip)\b",
             subject, re.I))
@@ -235,6 +296,8 @@ def turn_intent(text, *, sources=False, recent=False, documents=False):
         return "diagnose"
     if _DIAGNOSIS.search(text) and (media_request or recent or log_request(text) or re.search(r"Studio|生成|任务", text, re.I)):
         return "diagnose"
+    if illustration:
+        return "mixed"
     if media_request or (sources and re.search(r"做成|换成|动起来|生成|重绘|放大|去掉|抠图|animate|upscale", text, re.I)):
         return "media"
     return ""
@@ -510,7 +573,8 @@ def generation_details(owner, job):
         plan = job.get("plan") or {}
         if owner.backend == "cloud":
             result["image_model"] = job["cloud"]["model"]
-            result["size"] = job["cloud"].get("size")
+            if plan:
+                result["size"] = plan["image_canvas"]["size"] if "image_canvas" in plan else job["cloud"]["size"]
         result.update({key: plan[key] for key in ("theme", "parameter_profile", "output") if key in plan})
         result["parameters"] = {key: value for key, value in (plan.get("parameters") or {}).items()
                                 if key in ("seed", "steps", "cfg", "cfg_scale", "overwrite_step", "guidance_scale",
@@ -756,12 +820,15 @@ def draft(jobs, body, text, kind, cancelled):
     history = body["messages"]
     sources = body.get("sources", [])
     wants_studio = kind == "audio" or bool(re.search("Studio", text, re.I))
+    direct_image = body.get("direct_image")
     repeat_of = None
     single = one_more(text)
     if single or (not sources and _START.fullmatch(text.strip())):
         brief = "" if single else _previous(history)
         previous = next(((owner, job) for owner, job in _records(jobs, chat)
-                         if (not wants_studio or owner is jobs) and _kind(job) == kind
+                         if (not wants_studio or owner is jobs)
+                         and (wants_studio or kind != "image" or direct_image is not True or owner is jobs.cloud)
+                         and _kind(job) == kind
                          and (not brief or job["instruction"] == brief)), None)
         if previous:
             owner, job = previous
@@ -784,8 +851,19 @@ def draft(jobs, body, text, kind, cancelled):
         if not brief or (not previous and command(brief) not in ("", kind)):
             raise ConnectionError("creation_brief_required")
         text = brief
-    wants_studio = wants_studio or bool(planner.preset_choices(planner.preset_directives(text)))
-    owner = jobs if jobs.studio or wants_studio or re.search("Studio", text, re.I) else jobs.peer
+    wants_studio = wants_studio or bool(re.search("Studio", text, re.I) or planner.preset_choices(planner.preset_directives(text)))
+    owner = jobs if jobs.studio or wants_studio else jobs.peer
+    cloud_profile = None
+    if (kind == "image" and not wants_studio and jobs.cloud and jobs.cloud.studio
+            and saved_image_route(body, text, other_connected=bool(owner and owner.studio))):
+        lead = _CREATE.match(text)
+        # 只阻止明确的路由前缀，不把画面描述里的「使用 RGB」当作模型选择。
+        if not lead or not any(planner.preset_directives(lead[0])):
+            cloud_profile = jobs.cloud.studio.settings({"action": "status", "chat": chat})
+            if cloud_profile:
+                owner = jobs.cloud
+            elif direct_image is True:
+                raise ConnectionError("image_api_not_configured")
     if not owner or not owner.studio:
         if wants_studio:
             raise ConnectionError("creation_studio_offline")
@@ -797,7 +875,16 @@ def draft(jobs, body, text, kind, cancelled):
     request = dict(action="plan", chat=chat, source_turn=body["request_id"], instruction=text,
                    control_vector=body.get("control_vector", ""),
                    system_prompt=system_prompt(body, owner.agent.instruction), sources=sources, **result_options(body))
-    if owner.direct:
+    if cloud_profile:
+        size = body.get("image_size", "auto")
+        if (image_count(text) or 1) > 1:
+            raise ConnectionError("image_api_one_output")
+        refs = media.select(jobs, chat, text, sources)
+        if not refs and media.previous_kind(text) == "image" and not planner.CREATIVE_REFERENCE_OPT_OUT_RE.search(text):
+            raise ConnectionError("choose_image")
+        task = "text_to_image" if not refs else "image_edit" if len(refs) == 1 else "multi_image_edit"
+        request.update(task=task, preset="", sources=refs, size=size, profile_revision=cloud_profile["revision"])
+    elif owner.direct:
         request.update(task="workflow", preset="Agent.json", author=True, json_text="", requested_output=kind,
                        sources=media.select(jobs, chat, text, sources))
     else:
@@ -839,6 +926,21 @@ def blocked(code, lang):
         "creation_video_offline": (
             "尚未提交视频任务。请在启动器中启动 Studio 或独立 ComfyD，连接后发送“开始生成视频”。直连生图 API 不支持视频。",
             "No video job was submitted. Start Studio or ComfyD in the launcher and retry. The direct image API cannot generate video."),
+        "image_api_not_configured": (
+            "本会话尚未配置直连生图。请在「创作」中设置服务地址、模型和 Key，未提交任务。",
+            "The direct image API is not configured for this chat. Set its address, model and key in Create. Nothing was submitted."),
+        "image_api_one_output": (
+            "本机直连 API 目前每次只能生成一张图片。请改为请求一张，未提交任务。",
+            "The direct image API creates one image per task. Request one image. Nothing was submitted."),
+        "image_api_images_only": (
+            "本机直连 API 只接受图片作为参考，未提交任务。",
+            "The direct image API only accepts image references. Nothing was submitted."),
+        "image_api_changed": (
+            "本会话的生图 API 配置已更改。请在「创作」中检查配置后重试。",
+            "The image API configuration changed. Check it in Create, then retry."),
+        "invalid_resolution": (
+            "当前画面尺寸不可用。请在「创作」中重新选择比例和分辨率。",
+            "The current image size is unavailable. Choose a ratio and resolution in Create."),
         "creation_brief_required": (
             "还没有可接续的创作需求。请描述要生成的画面，或在「创作」里选择已有工作流。",
             "There is no matching request to resume. Describe the scene or choose a workflow in Create."),

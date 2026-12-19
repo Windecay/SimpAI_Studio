@@ -5,10 +5,16 @@ const explorer = (() => {
     const panel = $("#fileDesk"), trigger = $("#deskOpen"), source = $("#deskSource");
     const files = $("#deskFiles"), results = $("#deskResults"), wide = $("#deskWide");
     const list = $("#deskList"), preview = $("#deskPreview"), info = $("#deskInfo"), tools = $("#deskTools");
-    const up = $("#deskUp"), refresh = $("#deskRefresh"), title = $("#deskPath"), mode = $("#deskMode");
+    const up = $("#deskUp"), refresh = $("#deskRefresh"), viewToggle = $("#deskView"), addSelected = $("#deskAddSelected");
+    const title = $("#deskPath"), mode = $("#deskMode");
     const copy = $("#deskCopy"), connect = $("#deskConnect"), reveal = $("#deskReveal");
     let owner, attached = "", view = "", path = "", file = false, serial = 0, url = "", frame;
-    let jobs = new Map(), outputs = [], selected = "";
+    let jobs = new Map(), outputs = [], selected = "", grid = false;
+    const selectedFiles = new Set(), thumbUrls = new Set();
+    const contextMenu = node("div", "", "desk-context-menu");
+    contextMenu.hidden = true;
+    contextMenu.append(node("button", t("Open")), node("button", t("Add as reference")));
+    document.body.append(contextMenu);
     const label = (el, name) => { el.title = el.ariaLabel = t(name); };
     for (const el of document.querySelectorAll("#deskOpen span,#deskFiles,#deskResults span,#fileDesk option,#deskConnect,#deskReveal,#deskCopy,#deskLocations,#deskLibrary")) {
         el.textContent = t(el.textContent);
@@ -17,6 +23,8 @@ const explorer = (() => {
     label(source, "File location");
     label(up, "Back to folder");
     label(refresh, "Refresh");
+    label(viewToggle, "Switch file view");
+    label(addSelected, "Add selected");
     label($("#deskClose"), "Close side panel");
     const available = () => owner && current === owner && !owner.deleted && !owner.roleplay && !owner.ticket;
     const valid = id => id === serial && !panel.hidden && available();
@@ -25,15 +33,166 @@ const explorer = (() => {
         file_too_large:"This file is too large to preview.", file_not_found:"The file or folder is no longer available.",
         asset_unavailable:"This result is unavailable. Check the generation service.",
     }[err.message] || "Could not open this file. Refresh and try again.");
+    let releaseZoom;
+    function imageViewer(host, image) {
+        const stage = node("div", "", "desk-zoom-stage");
+        const bar = node("div", "", "desk-zoom-bar");
+        let scale = 1, x = 0, y = 0, drag;
+        function control(text, name, action) {
+            const button = node("button", text);
+            button.type = "button";
+            label(button, name);
+            button.onclick = action;
+            bar.append(button);
+            return button;
+        }
+        const out = control("−", "Zoom out", () => zoom(scale / 1.25));
+        const reset = control("100%", "Fit to window", () => zoom(1));
+        const plus = control("+", "Zoom in", () => zoom(scale * 1.25));
+        function paint() {
+            const w = stage.clientWidth, h = stage.clientHeight;
+            if (!w || !h || !image.naturalWidth) return;
+            const fit = Math.min(w / image.naturalWidth, h / image.naturalHeight);
+            const clamp = (v, extent) => Math.sign(v) * Math.min(Math.abs(v), Math.max(0, extent / 2));
+            x = clamp(x, image.naturalWidth * fit * scale - w);
+            y = clamp(y, image.naturalHeight * fit * scale - h);
+            image.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
+            stage.classList.toggle("zoomed", scale > 1);
+            reset.textContent = `${Math.round(scale * 100)}%`;
+            out.disabled = scale === 1;
+            plus.disabled = scale === 8;
+        }
+        function zoom(value, event) {
+            const next = Math.max(1, Math.min(8, value));
+            const rect = stage.getBoundingClientRect();
+            const dx = event ? event.clientX - rect.left - rect.width / 2 : 0;
+            const dy = event ? event.clientY - rect.top - rect.height / 2 : 0;
+            x = dx + (x - dx) * next / scale;
+            y = dy + (y - dy) * next / scale;
+            scale = next;
+            paint();
+        }
+        stage.addEventListener("wheel", e => {
+            if (!e.deltaY) return;
+            e.preventDefault();
+            zoom(scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15), e);
+        }, {passive:false});
+        stage.ondblclick = e => zoom(scale > 1 ? 1 : 2, e);
+        stage.onpointerdown = e => {
+            if (scale === 1 || e.button !== 0 || !e.isPrimary) return;
+            stage.setPointerCapture(e.pointerId);
+            drag = {id:e.pointerId, x:e.clientX - x, y:e.clientY - y};
+        };
+        stage.onpointermove = e => {
+            if (drag?.id !== e.pointerId) return;
+            x = e.clientX - drag.x;
+            y = e.clientY - drag.y;
+            paint();
+        };
+        stage.onlostpointercapture = () => { drag = null; };
+        image.draggable = false;
+        image.onload = paint;
+        stage.append(image);
+        host.replaceChildren(stage, bar);
+        const observer = new ResizeObserver(paint);
+        observer.observe(stage);
+        return () => observer.disconnect();
+    }
     function clear() {
         serial++;
+        releaseZoom?.();
+        releaseZoom = null;
         if (url) URL.revokeObjectURL(url);
         url = "";
         frame = null;
         preview.replaceChildren();
+        for (const value of thumbUrls) URL.revokeObjectURL(value);
+        thumbUrls.clear();
         preview.hidden = mode.hidden = copy.hidden = true;
         copy.onclick = mode.onclick = null;
         info.textContent = "";
+    }
+    function closeContext() { contextMenu.hidden = true; contextMenu.dataset.path = ""; }
+    function showContext(event, item, result = null) {
+        event.preventDefault();
+        const [open, add] = contextMenu.querySelectorAll("button");
+        contextMenu.dataset.path = item.path || "";
+        contextMenu.dataset.key = result ? result.key : "";
+        open.onclick = () => { closeContext(); result ? output(result) : browse(item.path, true); };
+        add.onclick = () => {
+            closeContext();
+            if (result) window.useJobReference?.(result.job, result.index);
+            else {
+                selectedFiles.clear();
+                selectedFiles.add(result ? `result:${result.key}` : item.path);
+                updateSelection();
+                void addMarked();
+            }
+        };
+        contextMenu.hidden = false;
+        contextMenu.style.left = `${Math.min(event.clientX, innerWidth - 190)}px`;
+        contextMenu.style.top = `${Math.min(event.clientY, innerHeight - 90)}px`;
+    }
+    function updateSelection() {
+        for (const entry of list.querySelectorAll("[data-desk-path],[data-desk-key]")) {
+            const key = entry.dataset.deskPath || `result:${entry.dataset.deskKey}`;
+            entry.classList.toggle("is-selected", selectedFiles.has(key));
+            entry.setAttribute("aria-selected", String(selectedFiles.has(key)));
+        }
+        addSelected.hidden = !selectedFiles.size;
+        addSelected.textContent = t("Add selected") + ` (${selectedFiles.size})`;
+    }
+    async function addMarked() {
+        if (!selectedFiles.size) return;
+        const id = serial, paths = [...selectedFiles];
+        try {
+            const files = [];
+            for (const value of paths) {
+                if (value.startsWith("result:")) {
+                    const [, job, index] = value.split(":");
+                    const item = outputs.find(row => row.job.id === job && String(row.index) === index);
+                    if (item) window.useJobReference?.(item.job, item.index);
+                    continue;
+                }
+                const response = await api({action:"preview", path:value});
+                if (!response.ok) throw new Error("file_not_found");
+                const blob = await response.blob();
+                files.push(new File([blob], value.split("/").at(-1), {type:blob.type || "application/octet-stream"}));
+            }
+            if (valid(id)) {
+                const issue = await addAttachments(files, () => valid(id));
+                if (!issue) selectedFiles.clear();
+            }
+        } catch (error) {
+            if (valid(id)) info.textContent = errorText(error);
+        } finally {
+            updateSelection();
+        }
+    }
+    function entryThumb(item, entry) {
+        if (item.kind !== "file" || !/\.(?:png|jpe?g|webp|gif)$/i.test(item.path)) return;
+        void api({action:"preview", path:item.path}).then(async response => {
+            if (!response.ok || !entry.isConnected) return;
+            const blob = await response.blob();
+            if (!entry.isConnected) return;
+            const image = node("img", "", "desk-thumb");
+            image.alt = item.path.split("/").at(-1);
+            image.src = URL.createObjectURL(blob);
+            thumbUrls.add(image.src);
+            entry.prepend(image);
+        }).catch(() => {});
+    }
+    function resultThumb(item, entry) {
+        if (!item.job.assets[item.index]?.mime.startsWith("image/")) return;
+        void request(`/result/${item.job.id}/${item.index}`).then(async response => {
+            if (!response.ok || !entry.isConnected) return;
+            const blob = await response.blob();
+            const image = node("img", "", "desk-thumb");
+            image.alt = item.name;
+            image.src = URL.createObjectURL(blob);
+            thumbUrls.add(image.src);
+            entry.prepend(image);
+        }).catch(() => {});
     }
     function expand(value) {
         panel.classList.toggle("expanded", value);
@@ -46,6 +205,8 @@ const explorer = (() => {
         clear();
         list.replaceChildren();
         selected = "";
+        selectedFiles.clear();
+        updateSelection();
         panel.hidden = !next;
         trigger.setAttribute("aria-expanded", String(!!next));
         if (!next) expand(false);
@@ -73,7 +234,9 @@ const explorer = (() => {
         el.onerror = () => { if (el.isConnected) info.textContent = t("Could not display this media."); };
         el.src = url = URL.createObjectURL(blob);
         preview.hidden = false;
-        preview.replaceChildren(el);
+        preview.oncontextmenu = event => showContext(event, result || {path:name}, result);
+        if (kind === "image") releaseZoom = imageViewer(preview, el);
+        else preview.replaceChildren(el);
         if (result && result.job.state !== "done") return;
         const add = node("button", t("Add as reference"));
         const id = serial;
@@ -88,11 +251,13 @@ const explorer = (() => {
                 info.textContent = issue || t("Reference added.");
             }
         };
-        preview.append(add);
+        if (kind === "image") preview.lastElementChild.prepend(add);
+        else preview.append(add);
     }
     function textPreview(text, id) {
         preview.hidden = copy.hidden = false;
         preview.replaceChildren(node("pre", text));
+        preview.oncontextmenu = event => showContext(event, {path}, null);
         copy.onclick = async () => {
             try {
                 await navigator.clipboard.writeText(text);
@@ -135,10 +300,31 @@ const explorer = (() => {
         for (const item of data.items) {
             const isFile = item.kind === "file";
             const entry = node("button", "", "desk-entry");
+            entry.draggable = isFile;
+            entry.dataset.deskPath = item.path;
+            entry.setAttribute("aria-selected", String(selectedFiles.has(item.path)));
             const name = item.path.split("/").at(-1);
             entry.append(node("span", isFile ? name.split(".").at(-1).toUpperCase() : "▸", "desk-kind"), node("bdi", name));
             entry.title = item.path;
-            entry.onclick = () => browse(item.path, isFile);
+            entry.onclick = event => {
+                if (event.ctrlKey || event.metaKey) {
+                    if (isFile) {
+                        if (selectedFiles.has(item.path)) selectedFiles.delete(item.path);
+                        else selectedFiles.add(item.path);
+                        updateSelection();
+                    }
+                    return;
+                }
+                browse(item.path, isFile);
+            };
+            entry.oncontextmenu = event => showContext(event, item);
+            entry.ondragstart = event => {
+                if (!isFile) return;
+                event.dataTransfer.effectAllowed = "copy";
+                event.dataTransfer.setData("application/x-simpai-workspace-file", item.path);
+                event.dataTransfer.setData("text/plain", item.path);
+            };
+            entryThumb(item, entry);
             list.append(entry);
         }
         if (data.next_offset) {
@@ -205,11 +391,29 @@ const explorer = (() => {
         for (const item of outputs) {
             const row = node("button", "", "desk-entry");
             row.dataset.key = item.key;
+            row.dataset.deskKey = item.key;
+            row.draggable = true;
             row.append(node("span", item.type, "desk-kind"), node("bdi", item.name));
             row.title = item.name;
             row.setAttribute("aria-pressed", String(selected === item.key));
-            row.onclick = () => output(item);
+            row.onclick = event => {
+                if (event.ctrlKey || event.metaKey) {
+                    const key = `result:${item.key}`;
+                    if (selectedFiles.has(key)) selectedFiles.delete(key);
+                    else selectedFiles.add(key);
+                    updateSelection();
+                    return;
+                }
+                output(item);
+            };
+            row.oncontextmenu = event => showContext(event, item, item);
+            row.ondragstart = event => {
+                event.dataTransfer.effectAllowed = "copy";
+                event.dataTransfer.setData("application/x-simpai-result", JSON.stringify({job:item.job.id, index:item.index}));
+                event.dataTransfer.setData("text/plain", item.name);
+            };
             list.append(row);
+            resultThumb(item, row);
         }
         const target = outputs.find(item => item.key === key) || outputs[0];
         if (selected !== target.key) void output(target);
@@ -233,6 +437,20 @@ const explorer = (() => {
         if (!available()) return;
         setView("results");
         renderResults(job && `${job}:${index}`);
+    }
+    async function reference(job, index, name) {
+        if (!available() || job.chat !== owner.id) return;
+        setView("reference");
+        const id = serial;
+        list.hidden = true;
+        $("#deskFolders").hidden = true;
+        info.textContent = t("Working");
+        try {
+            const blob = await (await request(`/reference-preview/${job.id}/${index}`, null, false, encodeURIComponent(job.chat))).blob();
+            if (!valid(id)) return;
+            info.textContent = name;
+            media(blob, name);
+        } catch (e) { if (valid(id)) info.textContent = errorText(e); }
     }
     function local(open) {
         if (open && available()) setView("local");
@@ -259,9 +477,16 @@ const explorer = (() => {
     }
     expand(false);
     trigger.onclick = () => view ? close() : attached ? workspace.browseFolder() : browse();
-    files.onclick = () => { if (view === "results") attached ? workspace.browseFolder() : browse(); };
+    files.onclick = () => { if (view === "results" || view === "reference") attached ? workspace.browseFolder() : browse(); };
     results.onclick = () => { if (view !== "results") result(); };
     source.onchange = () => source.value === "local" ? workspace.browseFolder() : browse();
+    viewToggle.onclick = () => {
+        grid = !grid;
+        viewToggle.setAttribute("aria-pressed", String(grid));
+        viewToggle.textContent = grid ? "☷" : "▦";
+        panel.classList.toggle("desk-grid", grid);
+    };
+    addSelected.onclick = () => void addMarked();
     connect.onclick = () => workspace?.settings();
     reveal.onclick = async () => {
         const id = serial, chat = owner;
@@ -280,6 +505,35 @@ const explorer = (() => {
         if (panel.classList.contains("expanded")) expand(false);
         else close();
     });
-    return {select, folder, local, result, jobs(data) { jobs = data; collect(); },
+    document.addEventListener("click", event => {
+        if (!contextMenu.hidden && !contextMenu.contains(event.target)) closeContext();
+    });
+    document.addEventListener("dragover", event => {
+        if (!event.dataTransfer?.types.includes("application/x-simpai-workspace-file")
+            && !event.dataTransfer?.types.includes("application/x-simpai-result")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+    });
+    document.addEventListener("drop", event => {
+        const transfer = event.dataTransfer;
+        if (!transfer) return;
+        const path = transfer.getData("application/x-simpai-workspace-file");
+        const resultData = transfer.getData("application/x-simpai-result");
+        if (!path && !resultData) return;
+        event.preventDefault();
+        if (!event.target.closest("#compose,form,#dropLayer")) return;
+        if (path) {
+            selectedFiles.clear();
+            selectedFiles.add(path);
+            void addMarked();
+            return;
+        }
+        try {
+            const item = JSON.parse(resultData);
+            const job = jobs.get(item.job);
+            if (job) window.useJobReference?.(job, item.index);
+        } catch {}
+    });
+    return {select, folder, local, result, reference, imageViewer, jobs(data) { jobs = data; collect(); },
         written() { if (view === "chat" && !file) void browse(path); }};
 })();

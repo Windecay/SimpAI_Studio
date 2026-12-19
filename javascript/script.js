@@ -4324,7 +4324,7 @@ document.addEventListener("DOMContentLoaded", function() {
         const selected = sceneSelectedThemeValue();
         // The selected radio already belongs to the new preset when an older state callback arrives late.
         if (selected && !sceneThemeBelongsToFrontend(sceneFrontend, selected)) {
-            return selected.toLowerCase().includes('sam3');
+            return selected.toLowerCase().includes('sam3') || inputsExplicitlyEnabled;
         }
         const byTheme = sceneTaskMethodForTheme(sceneFrontend, theme);
         if (byTheme.known) return byTheme.value.toLowerCase().includes('sam3') || inputsExplicitlyEnabled;
@@ -4358,7 +4358,9 @@ document.addEventListener("DOMContentLoaded", function() {
         const paramsOverride = arguments.length ? arguments[0] : undefined;
         const params = resolveSceneVisibilityParams(paramsOverride);
         if (!params) return;
-        const sceneFrontend = params && typeof params === 'object' ? params.scene_frontend : null;
+        const sceneFrontend = params && typeof params === 'object'
+            ? (params.scene_frontend || { divisible: params.__scene_divisible || [] })
+            : null;
         const isScene = isSceneFrontendParams(params);
         const preset = String((params && (params.__preset || params.preset)) || '').trim();
         setVisible('scene_panel', isScene);

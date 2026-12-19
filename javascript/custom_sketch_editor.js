@@ -354,17 +354,21 @@
                 accent-color: var(--color-accent, #f97316);
             }
             .simpai-sketch__outpaint input[type="number"] {
-                width: 54px;
+                width: 68px;
                 min-width: 0;
                 height: 28px;
                 box-sizing: border-box;
-                padding: 2px 4px;
+                padding: 2px 18px 2px 6px;
                 border: 1px solid var(--border-color-primary, #d9d9e3);
                 border-radius: 4px;
                 background: var(--input-background-fill, #fff);
                 color: inherit;
                 font-size: 13px;
                 font-variant-numeric: tabular-nums;
+            }
+            .simpai-sketch__outpaint input[type="number"]::-webkit-inner-spin-button,
+            .simpai-sketch__outpaint input[type="number"]::-webkit-outer-spin-button {
+                margin-left: 2px;
             }
             .simpai-sketch__outpaint-status {
                 color: var(--body-text-color-subdued, #6b7280);

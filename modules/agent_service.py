@@ -652,6 +652,8 @@ class AgentService:
         info = (schema.get("per_theme") or {}).get(theme) or {}
         defaults = info.get("defaults") or {}
         hidden = set(info.get("disvisible", schema.get("disvisible") or []))
+        if entry["name"].casefold().startswith("minimax-h3("):
+            hidden.add("sharpness")
         translations = _translations(lang or context.state.get("__lang") or "en")
         parameters = []
         properties = {}
@@ -697,6 +699,8 @@ class AgentService:
             ("sharpness", "Sharpness", "number"), ("sampler_name", "Sampler", "string"), ("scheduler_name", "Scheduler", "string"),
         )
         for key, label, kind in (() if promptless else generation_params):
+            if key == "sharpness" and key in hidden:
+                continue
             value = defaults.get(key, generation_defaults.get(key))
             if value is None or value == "":
                 continue

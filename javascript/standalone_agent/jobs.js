@@ -72,6 +72,7 @@
         needs_prompt:"The prompt did not pass validation.", context_too_short:"Increase the model context size.",
         missing_output:"Some requested outputs are missing or unsupported.", preview_changed:"Settings changed. Preview again.",
         interrupted:"The service was restarted.", asset_unavailable:"Output unavailable.",
+        mission_not_active:"Resume the task card before continuing.",
         job_changed:"This task changed. Check its current status."
     };
     const verdicts = {met:"Goal met", revise:"Revision proposed", uncertain:"Not enough visual evidence",
@@ -274,6 +275,7 @@
             if (isIntersecting && target.isConnected && !target.disabled) target.click();
         }
     }, {root:$("#scroll"), rootMargin:"480px"});
+    const collapsedJobs = new Set(), expandedJobs = new Set();
     const sampling = new IntersectionObserver(entries => {
         for (const {target, isIntersecting} of entries) {
             target.classList.toggle("nearby", isIntersecting);
@@ -403,6 +405,46 @@
         attachmentsChanged();
         input.focus();
     };
+    function outputButton(job, index) {
+        const view = node("button", `${t("View output")} ${index + 1}`);
+        view.dataset.outputIndex = index;
+        view.onclick = () => loadOutput(job, index, view);
+        if (job.assets[index].mime.startsWith("image/")) previews.observe(view);
+        return view;
+    }
+    window.layoutIllustrations = chat => {
+        if (!chat || chat !== current || chat.roleplay) return;
+        const byTurn = new Map(), incomplete = new Set(), missing = new Map();
+        const repaired = new Set([...jobs.values()].filter(j => j.chat === chat.id && j.replaces_image &&
+            j.state === "done" && j.assets?.length).map(j => j.replaces_image));
+        for (const job of jobs.values()) {
+            if (job.chat !== chat.id || !job.source_turn) continue;
+            if (job.state !== "done" || !job.assets?.length) {
+                if (repaired.has(job.replaces_image || job.id)) continue;
+                if (job.mission_id && ["failed","uncertain","stopped"].includes(job.state)) {
+                    if (!missing.has(job.source_turn)) missing.set(job.source_turn, new Map());
+                    missing.get(job.source_turn).set(`missing-image:${job.id}`, job.state);
+                }
+                incomplete.add(job.source_turn);
+                continue;
+            }
+            for (const [index,asset] of (job.assets || []).entries()) {
+                if (!asset.mime.startsWith("image/")) continue;
+                if (!byTurn.has(job.source_turn)) byTurn.set(job.source_turn, []);
+                byTurn.get(job.source_turn).push({job,index});
+            }
+        }
+        let turn;
+        chat.turns.forEach((item,i) => {
+            if (item.job || item.jobInput) return;
+            if (item.role === "user") turn = item.turnId;
+            else if (item.role === "assistant" && turn) {
+                transcript.illustrate(messages.children[i]?.querySelector(".reply-text"), byTurn.get(turn) || [],
+                                      outputButton, !incomplete.has(turn), missing.get(turn));
+                turn = null;
+            }
+        });
+    };
     function outputs(job, row, controls) {
         const gallery = node("div", "", "job-gallery");
         const old = [...messages.querySelectorAll(".job")].find(card => card.dataset.job === job.id);
@@ -410,13 +452,7 @@
             const figure = node("figure");
             const previous = old?.querySelector(`[data-output-index="${index}"]`);
             if (previous) figure.append(previous);
-            else {
-                const view = node("button", `${t("View output")} ${index + 1}`);
-                view.dataset.outputIndex = index;
-                view.onclick = () => loadOutput(job, index, view);
-                figure.append(view);
-                if (asset.mime.startsWith("image/")) previews.observe(view);
-            }
+            else figure.append(outputButton(job,index));
             const tools = job.assets.length === 1 ? controls : node("figcaption", "", "job-output-tools");
             const label = {image:"Use image",video:"Use video",audio:"Use audio"}[asset.mime.split("/")[0]];
             if (job.state === "done" && label) {
@@ -450,7 +486,11 @@
         const route = medium.value === "cloud" ? "cloud" : medium.value === "workflow" ? "comfy" :
             medium.value === "studio_workflow" ? "studio_workflow" : presets.value === "GeneralAPIImage" ? "studio_cloud" : "studio";
         const auto = grants.some(g => g.chat === current?.id && g.scope === "chat" && g.route === route);
-        plan.textContent = t(auto ? "Preview and run" : "Preview");
+        plan.textContent = t(route === "cloud" ? (cloudDraftPending === generation ? "Creating image draft…" : auto ? "Draft and generate" : "Prepare image draft") :
+            auto ? "Preview and run" : "Preview");
+        if (route === "cloud") plan.title = t(auto ? "An existing approval allows automatic generation." :
+            "Create a task card to check the prompt and confirm generation.");
+        else plan.removeAttribute("title");
     }
     presets.onchange = updatePlanLabel;
     window.showGenerationGrants = () => {
@@ -465,7 +505,7 @@
         for (const g of visible) {
             const remaining = g.remaining == null ? t("Unlimited") : t("{n} submissions left").replace("{n}", g.remaining);
             const line = node("div");
-            const text = [t(g.scope === "chat" ? "Auto · This chat" : "Auto · This task"),
+            const text = [t(g.scope === "chat" ? "Auto · This chat" : g.mission_id ? "Auto · This task" : "Auto · This generation card"),
                 t(routes[g.route]),g.label,remaining].filter(Boolean).join(" · ");
             const revoke = node("button", t("Revoke"));
             revoke.type = "button";
@@ -485,7 +525,8 @@
         const mode = node("select"), limit = node("select");
         mode.ariaLabel = t("Generation approval");
         limit.ariaLabel = t("Submission limit including this one");
-        mode.append(new Option(t("Ask every time"),"ask"),new Option(t("Auto · This task"),"task"),
+        mode.append(new Option(t("Ask every time"),"ask"),
+            new Option(t(job.approval_mission ? "Auto · This task" : "Auto · This generation card"),"task"),
             new Option(t("Auto · This chat"),"chat"));
         for (const n of [2,3,5,10,0]) limit.append(new Option(n ? t("{n} submissions").replace("{n}",n) : t("Unlimited"),String(n)));
         limit.value = "5";
@@ -494,7 +535,11 @@
         mode.onchange = () => {
             const manual = mode.value === "ask";
             limit.hidden = manual;
-            hint.textContent = manual ? "" : `${t(routes[job.approval_route])} · ${t("Includes this submission. Ends when Agent stops.")}`;
+            const scopeHint = mode.value === "task" ? (job.approval_mission ?
+                "Includes this submission and later image steps in this task on the same route. Ends when the task finishes or Agent stops." :
+                "Only this generation card and its follow-up iterations. Includes this submission.") :
+                "Includes this submission. Ends when Agent stops.";
+            hint.textContent = manual ? "" : `${t(routes[job.approval_route])} · ${t(scopeHint)}`;
         };
         panel.append(mode,limit,hint);
         row.append(panel);
@@ -517,7 +562,12 @@
     function error(e) {
         $("#message").textContent = errors[e.message] || t(reasons[e.message] || "Check the service and permissions.");
     }
-    let generation = 0, pairing = null, editing = null;
+    let generation = 0, pairing = null, editing = null, cloudDraftPending = null;
+    window.syncImageDraftButton = () => {
+        if (!studio.hidden && medium.value === "cloud") {
+            plan.disabled = cloudDraftPending === generation || !imageAPI.ready() || !input.value.trim();
+        }
+    };
     const guide = $("#creationGuide"), action = $("#creationAction");
     const labels = {offline:"Not connected", connecting:"Connecting", pairing:"Pairing required",
         unavailable:"Unavailable", connected:"Connected"};
@@ -526,10 +576,13 @@
     function showServices() {
         const selected = service(), create = $("#create");
         const state = key => (key === selected && studio.dataset.blocked) || connections[key] || "offline";
-        const summary = [selected, state("studio"), state("comfy"), studio.dataset.label].join("|");
+        const cloud = selected === "cloud" && !studio.hidden;
+        studio.toggleAttribute("data-image-api", cloud);
+        const cloudLabel = cloud ? t(imageAPI.configured() ? "Image API configured" : "Image API not configured") : "";
+        const summary = [selected, state("studio"), state("comfy"), studio.dataset.label, cloudLabel].join("|");
         if (summary === lastStatus) return;
         lastStatus = summary;
-        const badges = (selected === "comfy" ? ["comfy","studio"] : ["studio","comfy"]).map(key => {
+        const badges = (cloud ? [] : selected === "comfy" ? ["comfy","studio"] : ["studio","comfy"]).map(key => {
             const name = key === "studio" ? "Studio" : t("ComfyD · Standalone");
             const label = (key === selected && studio.dataset.label) || t(labels[state(key)] || "Unavailable");
             const badge = node("span", `${name}: ${label}`, "creation-service");
@@ -537,11 +590,19 @@
             if (key === selected) badge.setAttribute("aria-current","true");
             return badge;
         });
+        if (cloudLabel) {
+            const badge = node("span", cloudLabel, "creation-service");
+            badge.dataset.state = imageAPI.configured() ? "configured" : "offline";
+            badge.setAttribute("aria-current", "true");
+            badges.unshift(badge);
+        }
         $("#creationServices").replaceChildren(...badges);
         create.title = badges.map(badge => badge.textContent).join("  ·  ");
-        if (selected === "cloud") delete create.dataset.state;
-        else create.dataset.state = state(selected);
+        if (selected !== "cloud") create.dataset.state = state(selected);
+        else if (cloudLabel && imageAPI.configured()) create.dataset.state = "configured";
+        else delete create.dataset.state;
     }
+    window.syncImageService = showServices;
     function clearAccess() {
         clearTimeout(pairing);
         delete studio.dataset.blocked;
@@ -697,9 +758,17 @@
     window.syncCreationInputs = () => {
         if (!studio.hidden && matchAttachments()) list();
     };
-    medium.onchange = () => { referenceBase = ""; fallbackRoute = false; editing = null; workflow.value = ""; mode.value = "original"; list(); };
+    medium.onchange = () => {
+        referenceBase = ""; fallbackRoute = false; editing = null; workflow.value = ""; mode.value = "original";
+        if (!current.roleplay && !current.ticket) {
+            current.direct_image = medium.value === "cloud";
+            archive.save(current);
+        }
+        list();
+    };
     mode.onchange = () => { if (mode.value === "new") editing = null; list(); };
     workflow.onchange = () => { editing = null; list(); };
+    $("#dismiss").ariaLabel = t("Close");
     $("#dismiss").onclick = () => {
         const roleplayTarget = window.getRoleplayGenerationContext?.(current);
         if (roleplayTarget) {
@@ -721,13 +790,16 @@
     };
     $("#create").onclick = () => {
         if (!studio.hidden) return $("#dismiss").click();
+        const enabled = value => [...medium.options].some(option => option.value === value && !option.disabled);
+        if (current.direct_image === true && !current.roleplay && !current.ticket && enabled("cloud")) medium.value = "cloud";
+        else if (medium.value === "cloud") medium.value = enabled("text_to_image") ? "text_to_image" : enabled("workflow") ? "workflow" : "cloud";
         studio.hidden = false;
         $("#message").textContent = "";
         matchAttachments();
         list();
         input.focus();
     };
-    window.openCreation = (prompt, video) => {
+    window.openCreation = (prompt, video, issue) => {
         // RP state-image requests use the same task-card flow in the current
         // story. Ordinary creation requests still stay out of RP chats.
         if (!current || (current.roleplay && !window.getRoleplayGenerationContext?.(current)) || active || reading) return false;
@@ -735,16 +807,18 @@
         const preferred = withReferences(base);
         const enabled = value => [...medium.options].some(o => o.value === value && !o.disabled);
         const roleplayTarget = window.getRoleplayGenerationContext?.(current);
-        const supported = [preferred, !video ? "cloud" : ""].some(value => value && enabled(value));
-        if (!supported && (!roleplayTarget || !enabled("workflow"))) return false;
-        if (roleplayTarget && !supported) return false;
-        if (enabled(preferred)) {
+        const cloud = !video && issue !== "creation_studio_offline" && enabled("cloud");
+        if (!enabled(preferred) && !cloud) return false;
+        if (cloud && !roleplayTarget && (current.direct_image === true || issue === "image_api_not_configured")) {
+            referenceBase = "";
+            medium.value = "cloud";
+        } else if (enabled(preferred)) {
             referenceBase = preferred === base ? "" : base;
             medium.value = preferred;
         } else if (enabled("workflow")) {
             medium.value = "workflow";
             mode.value = "new";
-        } else if (!video && enabled("cloud")) medium.value = "cloud";
+        } else if (cloud) medium.value = "cloud";
         if (!input.value.trim()) {
             input.value = prompt;
             input.dispatchEvent(new Event("input"));
@@ -756,7 +830,22 @@
     };
     plan.onclick = async () => {
         const direct = isWorkflow(), author = direct && mode.value !== "original";
-        if (plan.disabled || active || reading || ((!direct || author) && !input.value.trim())) return;
+        if (plan.disabled) {
+            $("#message").textContent = t("Preview is unavailable until the selected preset and references are ready.");
+            return;
+        }
+        if (active) {
+            $("#message").textContent = t("Wait for the current chat task to finish before creating a preview task.");
+            return;
+        }
+        if (reading) {
+            $("#message").textContent = t("Wait for the current file operation to finish.");
+            return;
+        }
+        if ((!direct || author) && !input.value.trim()) {
+            $("#message").textContent = t("Describe the requested generation before creating a preview task.");
+            return;
+        }
         const refs = sources();
         if (pending.length !== refs.length || (!direct && medium.value.startsWith("text_") && refs.length)) {
             $("#message").textContent = t("Choose a matching reference task and remove document attachments first.");
@@ -769,9 +858,17 @@
         const chat = current, draft = input.value, file = workflow.files[0], followup = $("#nextStep").value;
         const after_turn = chat.turns.findLast(row => row.turnId)?.turnId || "";
         const system_prompt = chat.system_prompt, skill_names = [...(chat.skill_names || [])], vector = vectorFor(chat);
-        const serial = generation, task = medium.value, fresh = mode.value === "new", result = resultOptions(chat);
+        const serial = generation, selectedTask = medium.value;
+        const task = refs.length && !direct && selectedTask !== "cloud" ? withReferences(selectedTask) : selectedTask;
+        if (task !== selectedTask) {
+            medium.value = task;
+            await list();
+        }
+        const fresh = mode.value === "new", result = resultOptions(chat);
         const preset = direct ? (fresh ? "Agent.json" : editing?.name || file.name) : presets.value;
+        if (task === "cloud") cloudDraftPending = serial;
         plan.disabled = true;
+        updatePlanLabel();
         try {
             const history = chat.turns.filter(x => !x.incomplete && !x.failed && !x.awaiting && x.text)
                 .slice(-24).map(x => ({role:x.role, content:x.text}));
@@ -782,7 +879,7 @@
             const imageTask = !refs.length ? "text_to_image" : refs.length === 1 ? "image_edit" : "multi_image_edit";
             const roleplay_target = window.getRoleplayGenerationContext?.(chat);
             const mission = window.missionPlanBinding?.(chat);
-            await call({action:"plan", task:direct ? "workflow" : task === "cloud" ? imageTask : task, sources:refs, preset, chat:chat.id, after_turn, ...extra, ...vector,
+            const {id} = await call({action:"plan", task:direct ? "workflow" : task === "cloud" ? imageTask : task, sources:refs, preset, chat:chat.id, after_turn, ...extra, ...vector,
                         instruction:draft.trim() || t("Run the selected workflow."), ...result, history, system_prompt, skill_names,
                         ...(mission ? {mission_id:mission.id, mission_step_id:mission.step_id} : {}),
                         ...(roleplay_target ? {roleplay_target} : {})});
@@ -791,14 +888,22 @@
                 if (result.followup) $("#nextStep").value = chat.followup = "";
                 archive.save(chat);
                 $("#dismiss").click();
+                update();
             } else window.clearRoleplayGenerationContext?.(chat);
-            await refresh();
+            if (task === "cloud") await refreshDraft(id, chat);
+            else await refresh();
         } catch (e) {
             if (generation !== serial || current !== chat) return;
             if (e.message === "insufficient_scope" || e.message === "pairing_required") return list();
             error(e);
+        } finally {
+            if (task === "cloud" && cloudDraftPending === serial) cloudDraftPending = null;
+            if (serial === generation) {
+                if (task === "cloud") window.syncImageDraftButton();
+                else plan.disabled = false;
+                updatePlanLabel();
+            }
         }
-        finally { if (serial === generation) plan.disabled = false; }
     };
     // Coalesce keystrokes, serialize previews for a single card and never submit an unchecked edit.
     function cardEditor(row, job, result) {
@@ -902,6 +1007,7 @@
         const taskLabel = job.task !== "workflow" && [...medium.options].find(item => item.value === job.task)?.textContent;
         const summary = [taskLabel,theme,parameter_profile,output.count && `× ${job.batch_total || output.count}`,
             size_choice?.ratio || output.aspect_ratio, width && height && pixels(width,height),
+            output.resolution_tier === "default" ? t("Provider default") : output.resolution_tier,
             (duration || parameters.scene_video_duration) && `${duration || parameters.scene_video_duration} s`,
             parameters.scene_video_fps && `${parameters.scene_video_fps} fps`].filter(Boolean);
         if (summary.length) row.append(node("div", summary.join(" · "), "job-state job-spec"));
@@ -911,6 +1017,11 @@
             ["CFG",parameters.guidance_scale ?? parameters.cfg,"guidance_scale"],["Sampler",parameters.sampler_name,"sampler_name"],
             ["Scheduler",parameters.scheduler_name,"scheduler_name"],["Denoise",parameters.denoise,"denoise"],
             ["Sharpness",parameters.sharpness,"sharpness"],["Seed",seed,"seed"]];
+        if (["text_to_video","image_to_video","multi_image_to_video","audio_to_video","image_audio_to_video",
+            "video_audio_to_video","video_edit","video_extend","video_upscale","video_object_removal",
+            "video_outpaint"].includes(job.task)) {
+            entries.splice(entries.findIndex(item => item[2] === "sharpness"), 1);
+        }
         const settings = entries.filter(([,v,k]) => !fields[k] && v != null && v !== "").map(([name,v]) => `${t(name)} ${v}`);
         if (settings.length) row.append(node("div", settings.join(" · "), "job-state job-parameters"));
         if (models.length) row.append(node("div", `${t("Models")}: ${models.join(" · ")}`, "job-state job-models"));
@@ -933,7 +1044,7 @@
         function control(parent, name, value, key) {
             const field = fields[key];
             if (!field) return;
-            const label = node("label",t(name)), el = node(field.choices ? "select" : "input");
+            const label = node("label",t(field.label || name)), el = node(field.choices ? "select" : "input");
             el.dataset.setting = key;
             el.setAttribute("aria-label",t(name));
             if (field.choices) {
@@ -970,6 +1081,11 @@
         control(box,"FPS",parameters.scene_video_fps,"scene_video_fps");
         control(box,"Image count",output.count,"count");
         for (const entry of entries) control(["seed","sharpness","denoise"].includes(entry[2]) ? more : sampling, ...entry);
+        for (const [key, field] of Object.entries(fields)) {
+            if (["scene_video_duration", "scene_video_fps", "count", "seed", "sharpness", "denoise",
+                 "overwrite_step", "guidance_scale", "sampler_name", "scheduler_name"].includes(key)) continue;
+            control(more, field.label || key, parameters[key], key);
+        }
         if (box.childElementCount) row.append(box);
         if (sampling.childElementCount) row.append(sampling);
         if (more.childElementCount) {
@@ -1020,6 +1136,41 @@
             };
         }
     }
+    const referenceThumbs = new IntersectionObserver(entries => {
+        for (const {target,isIntersecting} of entries) {
+            if (!isIntersecting || !target.isConnected) continue;
+            referenceThumbs.unobserve(target);
+            request(target.dataset.thumb, null, false, encodeURIComponent(current.id)).then(r=>r.blob()).then(blob=>{
+                if (target.isConnected) target.src = URL.createObjectURL(blob);
+            }).catch(()=>{ target.hidden = true; });
+        }
+    }, {root:$("#scroll"), rootMargin:"160px"});
+    function references(row,job) {
+        const group = node("div","","job-references");
+        const old = messages.querySelector(`.job[data-job="${CSS.escape(job.id)}"]`);
+        job.references.forEach((ref,i)=>{
+            const type = t(({video:"Video",audio:"Audio"})[ref.type] || "Image");
+            const name = ref.name || (ref.job && jobs.get(ref.job)?.instruction?.slice(0,60)) || type;
+            const button = node("button","","job-ref");
+            button.title = `#${i+1} ${type} · ${name}`;
+            if (!ref.type || ref.type === "image") {
+                const img = old?.querySelector(`img[data-ref="${i}"]`) || node("img");
+                img.alt = "";
+                img.dataset.ref = i;
+                img.dataset.thumb = `/reference-thumb/${job.id}/${i}`;
+                if (!img.src) referenceThumbs.observe(img);
+                button.append(img);
+            } else button.append(node("span","▶"));
+            button.append(node("span",`#${i+1} ${name}`));
+            button.onclick = ()=>explorer.reference(job,i,name);
+            group.append(button);
+        });
+        row.append(group);
+        if (job.settings?.video && job.references.some(ref=>!ref.type || ref.type==="image") && job.prompt_images != null) {
+            row.append(node("div",job.prompt_images ? t("Drafted with {n} reference images").replace("{n}",job.prompt_images)
+                : t("Text-only draft · reference images used for generation"),"job-state"));
+        }
+    }
     window.jobCard = item => {
         const job = jobs.get(item.job);
         const row = node("div", "", "turn assistant job");
@@ -1043,9 +1194,7 @@
         if (job.parameter_changes) for (const [name, values] of Object.entries(job.parameter_changes)) {
             row.append(node("div", `${name}: ${values[0]} → ${values[1]}`, "job-state"));
         }
-        if (job.references?.length) row.append(node("div", job.references.map((ref, i) =>
-            `#${i+1} ${t(({video:"Video",audio:"Audio"})[ref.type] || "Image")}${ref.job ? ` · ${t("Result")} ${ref.index+1} · ${jobs.get(ref.job)?.instruction?.slice(0,32) || ref.job.slice(0,6)}` : ""}`
-        ).join(" / "), "job-state"));
+        if (job.references?.length && !job.cast) references(row,job);
         generationSettings(row,job);
         const workflowStates = {proposed:"Approve drafting with the selected model and saving the workflow for preview.",
             planning:"Checking workflow", repairing:"Repairing the workflow and checking it again",
@@ -1056,6 +1205,7 @@
         const progress = !queued && job.state === "waiting" && Number.isFinite(job.percent);
         const percent = progress ? ` · ${Math.round(job.percent * 100)}%` : "";
         const cloudStates = {proposed:"Review the selected references before drafting.", planning:"Preparing image prompt",
+            ready:"Review the draft and confirm generation. No image has been submitted.",
             submitting:"Generating with the image provider", stopped:"Stopped",
             uncertain:"Submission uncertain. Check provider history before retrying.",
             failed:reasons[job.error] || "Generation failed"};
@@ -1076,6 +1226,27 @@
         status.setAttribute("role", "status");
         row.dataset.state = job.state;
         row.append(status);
+        if (job.state === "ready" && job.uncertain_original) {
+            row.append(node("div",t("Check the provider history first. Confirming this replacement submits a new request and may incur another charge."),"job-state job-check"));
+        }
+        if (["done","failed","stopped","uncertain"].includes(job.state)) {
+            if (job.state === "done" && !collapsedJobs.has(job.id) && !expandedJobs.has(job.id)) collapsedJobs.add(job.id);
+            const fold = node("button", collapsedJobs.has(job.id) ? t("Expand card") : t("Collapse card"),
+                              "job-collapse-toggle");
+            fold.type = "button";
+            fold.setAttribute("aria-expanded", String(!collapsedJobs.has(job.id)));
+            row.firstElementChild.title = row.firstElementChild.textContent;
+            fold.onclick = () => {
+                if (collapsedJobs.has(job.id)) {
+                    collapsedJobs.delete(job.id);
+                    expandedJobs.add(job.id);
+                } else collapsedJobs.add(job.id);
+                const next = window.jobCard(item);
+                row.replaceWith(next);
+            };
+            row.append(fold);
+            if (collapsedJobs.has(job.id)) row.classList.add("job-collapsed");
+        }
         const resourceLabels = {
             scheduling: "Coordinating GPU resources",
             waiting_gpu: "Waiting for GPU scheduling",
@@ -1409,6 +1580,7 @@
         projectOutputs.observe(jobs);
         if (changed) {
             if (addedCards) window.orderJobCards(current, true);
+            window.layoutIllustrations(current);
             explorer.jobs(jobs);
             $("#empty").hidden = !!current.turns.length || !!current.roleplay;
             navigation();
@@ -1416,7 +1588,13 @@
             archive.status();
         }
     }
-    window.refreshAgentJobs = () => refresh().catch(error);
+    async function refreshDraft(id, chat) {
+        await refresh();
+        if (current === chat && jobs.get(id)?.backend === "cloud") {
+            messages.querySelector(`[data-job="${CSS.escape(id)}"]`)?.scrollIntoView({block:"nearest"});
+        }
+    }
+    window.refreshAgentJobs = (id, chat = current) => (typeof id === "string" ? refreshDraft(id, chat) : refresh()).catch(error);
     window.hasLiveCreationTasks = chat => [...jobs.values()].some(job =>
         job.chat === chat?.id && ["planning", "repairing", "confirmed", "submitting", "waiting", "review", "assessing"].includes(job.state));
     async function pollJobs() {
@@ -1431,6 +1609,7 @@
         for (const record of records) for (const removed of record.removedNodes) {
             for (const el of removed.querySelectorAll?.("img,video,audio,button[data-output-index],.job-sampling") || []) {
                 if (el.isConnected) continue;
+                if (el.dataset.thumb) referenceThumbs.unobserve(el);
                 if (el.classList.contains("job-sampling")) sampling.unobserve(el);
                 else if (el.tagName === "BUTTON") previews.unobserve(el);
                 else if (el.src.startsWith("blob:")) URL.revokeObjectURL(el.src);

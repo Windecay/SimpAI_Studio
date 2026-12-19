@@ -116,13 +116,15 @@ def from_instruction(plan, profile):
     return choice
 
 
-def card_fields(preview):
+def card_fields(preview, *, task=""):
     """Only normalized display fields, never paths, credentials or the entire parameter map."""
     values = preview.get("parameter_values") or {}
-    fields = {k: values[k] for k in ("overwrite_step", "steps", "guidance_scale", "cfg", "sampler_name",
-                                     "scheduler_name", "denoise", "sharpness", "scene_video_duration", "scene_video_fps")
-              if type(values.get(k)) in (int, float) or (isinstance(values.get(k), str)
-                  and re.fullmatch(r"[\w .+-]{1,64}", values[k]))}
+    fields = {k: values[k] for k, value in values.items()
+              if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", str(k))
+              and not (task in planner.VIDEO_GENERATION_TASKS
+                       and k == "sharpness")
+              and (type(value) in (int, float) or (isinstance(value, str)
+                  and re.fullmatch(r"[\w .+-]{1,64}", value)))}
     canvas = {k:v for k,v in (preview.get("resolution") or {}).items()
               if k in ("width", "height", "quantize", "multiplier") and type(v) in (int, float)}
     if canvas.get("width") and canvas.get("height"):
