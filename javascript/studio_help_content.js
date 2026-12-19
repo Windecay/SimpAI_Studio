@@ -3505,8 +3505,8 @@
         "cn": "源视频、四个方向的扩展百分比，以及描述原画面外新增环境的提示词。"
       },
       "keyPoint": {
-        "en": "This is spatial expansion, not temporal continuation. The source rectangle is used as a positioned H3 keyframe and is written back after decoding; the output keeps the source timeline and audio.",
-        "cn": "这是空间扩图，不是时间续写。源画面会作为带位置的 H3 keyframe 参与采样，解码后写回原区域；输出保持源视频时序和音频。"
+        "en": "H3 keeps the original interior, timing and audio, blending only along expanded edges. Each segment defaults to 12 steps with er_sde and simple. Progress counts steps across all segments.",
+        "cn": "仅在扩展的边缘渐变融合，保留原画面内部、时序和音频。每段默认 12 步，采样器 er_sde，调度器 simple。进度按所有分段的累计步数显示。"
       }
     },
     "MiniMax-H3(Swap-SAM3)": {

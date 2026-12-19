@@ -4,14 +4,13 @@ import math
 
 import torch
 import torch.nn.functional as F
-from comfy_extras.nodes_minimax_h3 import FPS, MiniMaxH3ReferenceToVideo
+from comfy_extras.nodes_minimax_h3 import FPS, MiniMaxH3ReferenceToVideo, adapt_canvas
 
 from .h3_video_edit import edit_inputs, read_video, resize, sample_window, video_fingerprint
 from .SimpAIH3UpscaleLoop import _node_result, _throw_if_interrupted
 
 
 WINDOW, STRIDE = 124, 102
-WIDTH, HEIGHT = 960, 544
 REMOVAL_PROMPT = (
     "Edit the original footage in <Video 1>. The translucent red regions outlined in white in "
     "<Video 2> identify the targets. Erase them in every frame, along with their cast shadows, "
@@ -32,14 +31,10 @@ def _marked_video(source, mask):
 
 def _references(source, mask):
     height, width = source.shape[1:3]
-    scale = min(WIDTH / width, HEIGHT / height)
-    w, h = max(1, round(width * scale)), max(1, round(height * scale))
-    x, y = (WIDTH - w) // 2, (HEIGHT - h) // 2
-    rect = (slice(None), slice(y, y + h), slice(x, x + w))
-    frames = torch.zeros(len(source), HEIGHT, WIDTH, 3)
-    frames[rect] = resize(source.float().div_(255), w, h)
-    selected = torch.zeros(len(source), HEIGHT, WIDTH, 1, dtype=torch.bool)
-    selected[rect] = resize(mask.float(), w, h, "nearest-exact").bool()
+    canvas_w, canvas_h = adapt_canvas(width, height)
+    rect = (slice(None), slice(0, canvas_h), slice(0, canvas_w))
+    frames = resize(source.float().div_(255), canvas_w, canvas_h)
+    selected = resize(mask.float(), canvas_w, canvas_h, "nearest-exact").bool()
     if not selected.any():
         raise ValueError("The selected object is too small or too brief for the H3 sampling grid.")
     return frames, _marked_video(frames, selected), rect
@@ -47,8 +42,9 @@ def _references(source, mask):
 
 def _generate(model, clip, vae, source, mask, seed, steps, sampler_name, scheduler):
     original, marked, rect = _references(source, mask)
+    height, width = original.shape[1:3]
     positive, latent = _node_result(MiniMaxH3ReferenceToVideo.execute(
-        clip=clip, vae=vae, prompt=REMOVAL_PROMPT, width=WIDTH, height=HEIGHT, length=WINDOW,
+        clip=clip, vae=vae, prompt=REMOVAL_PROMPT, width=width, height=height, length=WINDOW,
         ref_videos={"ref_video_0": original, "ref_video_1": marked},
     ))
     del original, marked
@@ -88,11 +84,11 @@ class SimpAIH3VideoRemover:
                     j = min(i + 8, stop)
                     relative = timeline[i:j] - start
                     generated = resize(result[relative], width, height)
-                    weight = mask[i:j].float()
                     if start:
                         fade = ((relative + 1) / (WINDOW - STRIDE + 1)).clamp_max_(1)
-                        weight.mul_(fade.view(-1, 1, 1, 1))
-                    output[i:j].lerp_(generated, weight)
+                        output[i:j].lerp_(generated, fade.view(-1, 1, 1, 1))
+                    else:
+                        output[i:j].copy_(generated)
                 del result
             if stop == count:
                 break

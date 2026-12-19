@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import anyio
 from fastapi import Request
 from fastapi.responses import JSONResponse
-from starlette.concurrency import run_in_threadpool
 
 
 logger = logging.getLogger(__name__)
@@ -227,11 +227,14 @@ def install_studio_performance_logging(app: Any) -> bool:
 
     runtime = _get_runtime()
     runtime.start()
+    # The file already serializes writes. Wait for its slot asynchronously
+    # without consuming the default worker capacity used by interactive routes.
+    write_limiter = anyio.CapacityLimiter(1)
 
     async def receive_studio_performance(request: Request):
         try:
             payload = await _read_request_json(request)
-            accepted = await run_in_threadpool(runtime.append_payload, payload)
+            accepted = await anyio.to_thread.run_sync(runtime.append_payload, payload, limiter=write_limiter)
             return JSONResponse({"ok": True, "accepted": accepted})
         except PermissionError:
             return JSONResponse({"ok": False, "error": "Forbidden"}, status_code=403)

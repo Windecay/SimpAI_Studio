@@ -557,6 +557,27 @@ emit({{'folder': str(folder), 'out': out.getvalue()}})
     assert data['folder'] in data['out']
 
 
+def test_studio_startup_keeps_invalid_detection_and_unfinished_reinstall_warning():
+    data = run('''
+import contextlib, io
+os.environ['SIMPAI_LOG_FILE'] = 'app_simpleai.log'
+folder = pack('ComfyUI-Foo-main', 'comfyui-foo')
+held = a_users_folder('.disabled/.reinstall/0f1e2d3c/ComfyUI-Bar')
+config.update(network_mode='offline')
+core.refresh_channel_dict = lambda: None
+startup = server_function('default_cache_update', core=core, os=os, logging=logging, asyncio=asyncio)
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    asyncio.run(startup())
+emit({'detected': str(folder) in manager.invalid_installations, 'held': str(held), 'out': out.getvalue()})
+''')
+    assert data['detected']
+    assert 'invalid nodes notice' not in data['out']
+    assert 'ComfyUI-Foo-main' not in data['out']
+    assert 'unfinished reinstall notice' in data['out']
+    assert data['held'] in data['out']
+
+
 @pytest.mark.parametrize('network_mode', ['private', 'offline'])
 def test_a_private_or_offline_start_tells_the_invalid_installations_and_nothing_of_the_registry_cache(network_mode):
     data = run(f'''

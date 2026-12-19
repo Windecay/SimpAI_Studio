@@ -159,8 +159,8 @@ REINSTALL_HOLDING_PLACE = '.reinstall'
 REINSTALL_ARCHIVE = '.archived'
 
 
-def check_invalid_nodes():
-    if unified_manager.invalid_installations:
+def check_invalid_nodes(*, show_invalid=True):
+    if show_invalid and unified_manager.invalid_installations:
         print("\n-------------------- ComfyUI-Manager invalid nodes notice ----------------")
         print("\nNodes requiring reinstallation have been detected:\nThese nodepacks were not installed through ComfyUI-Manager, or their installation is damaged, so the Manager cannot update them.\nReinstalling one in the Manager deletes its folder and installs the nodepack again.\n")
 

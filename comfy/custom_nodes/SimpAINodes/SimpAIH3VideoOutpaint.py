@@ -22,44 +22,17 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
-import math
-
 import torch
 import torch.nn.functional as F
 
 import node_helpers
 from comfy.nested_tensor import NestedTensor
 from comfy.ldm.minimax.model import FRAME_PER_TOKEN
-from comfy_extras.nodes_minimax_h3 import FPS, _empty_av_latent, temporal_shape
+from comfy_extras.nodes_minimax_h3 import FPS, _empty_av_latent
+from simpai_h3_outpaint_plan import _geometry, _windows
 
 from .h3_video_edit import edit_inputs, read_video, resize, sample_window, video_fingerprint
 from .SimpAIH3UpscaleLoop import _fit_frames, _throw_if_interrupted
-
-
-def _geometry(width, height, percentages):
-    if not any(percentages) or not all(0 <= p <= 200 for p in percentages):
-        raise ValueError("Choose at least one video edge to expand (1-200%).")
-    # The output keeps the original raster. Only the internal canvas is
-    # quantized, so a disabled edge stays at zero even on non-grid sources.
-    bands = tuple(max(2, 2 * round(size * p / 200)) if p else 0
-                  for size, p in zip((height, height, width, width), percentages))
-    top, bottom, left, right = bands
-    scale = min(1.0, math.sqrt(1_000_000 / ((width + left + right) * (height + top + bottom))))
-    grid = lambda n: max(32, round(n * scale / 32) * 32) if n else 0
-    model_bands = tuple(map(grid, bands))
-    w, h = grid(width), grid(height)
-    if min(w, h) < 96:
-        raise ValueError("The H3 source rectangle must be at least 96 pixels on each axis.")
-    return bands, model_bands, w, h
-
-
-def _windows(count, width, height):
-    total = temporal_shape(count)[0]
-    size = min(total, max(n for n in (56, 73, 90, 107) if n * width * height <= 90_000_000))
-    # H3 resets its 1,4,4,4,4 VAE phase every 17 frames.
-    last = total - size
-    for start in [*range(0, last, 34), last]:
-        yield start, size
 
 
 def _observed_tokens(count, latent_t):
@@ -123,43 +96,43 @@ def _audio_window(audio, audio_vae, start, count, fps):
     return audio_vae.encode(samples.movedim(1, -1))
 
 
-def _composite(frames, source, bands):
+def _source_weight(width, height, bands, model_w, model_h):
     top, bottom, left, right = bands
+    weight = torch.ones((height, width, 1), dtype=torch.float32)
+    # _condition leaves one 16px latent strip free. Blend through that
+    # strip and into the pinned context, measured at the output resolution.
+    for axis, size, internal, before, after in (
+        (0, height, model_h, top, bottom), (1, width, model_w, left, right),
+    ):
+        if not (before or after):
+            continue
+        span = min(size // 3, round(48 * size / internal))
+        t = torch.linspace(0, 1, span, dtype=weight.dtype)
+        ramp = (t.square() * (3 - 2 * t)).view(-1, 1, 1)
+        fade = weight.movedim(axis, 0)
+        if before:
+            fade[:span].mul_(ramp)
+        if after:
+            fade[-span:].mul_(ramp.flip(0))
+    return weight
+
+
+def _composite(frames, source, bands, weight):
+    top, _, left, _ = bands
     h, w = source.shape[1:3]
-    weight = source.new_ones((h, w, 1))
-    for axis, before, after in ((1, top, bottom), (2, left, right)):
-        f, s = frames.movedim(axis, 1), source.movedim(axis, 1)
-        fade = weight.movedim(axis - 1, 0)
-        for reverse, band in enumerate((before, after)):
-            if not band:
-                continue
-            edge = f.shape[1] - band if reverse else band
-            rows = min(4, band)
-            a = f[:, edge:edge + rows] if reverse else f[:, edge - rows:edge]
-            b = s[:, -rows:] if reverse else s[:, :rows]
-            offset = a.mean((1, 2), keepdim=True) - b.mean((1, 2), keepdim=True)
-            span = min(16, s.shape[1] // 2)
-            ramp = torch.cat((torch.arange(1, band + 1) / band, torch.ones(span)))
-            alpha = torch.linspace(0, 1, span)
-            alpha = alpha.square() * (3 - 2 * alpha)
-            if reverse:
-                f[:, edge - span:].sub_(offset * ramp.flip(0).view(1, -1, 1, 1))
-                fade[-span:].mul_(alpha.flip(0).view(-1, 1, 1))
-            else:
-                f[:, :edge + span].sub_(offset * ramp.view(1, -1, 1, 1))
-                fade[:span].mul_(alpha.view(-1, 1, 1))
     frames[:, top:top + h, left:left + w].lerp_(source, weight)
-    # The source rectangle is protected exactly. Generated bands may use a
-    # short seam blend, but no source pixel is allowed to drift.
-    frames[:, top:top + h, left:left + w].copy_(source)
     return frames.clamp_(0, 1)
 
 
 class SimpAIH3VideoOutpaint:
     @classmethod
     def INPUT_TYPES(cls):
+        inputs = edit_inputs()
+        inputs["steps"][1]["default"] = 12
+        inputs["sampler_name"] = (inputs["sampler_name"][0], {"default": "er_sde"})
+        inputs["scheduler"] = (inputs["scheduler"][0], {"default": "simple"})
         return {"required": {
-            **edit_inputs(), "prompt": ("STRING", {"default": "", "multiline": True}),
+            **inputs, "prompt": ("STRING", {"default": "", "multiline": True}),
             **{f"expand_{edge}": ("INT", {"default": default, "min": 0, "max": 200})
                for edge, default in (("up", 20), ("down", 20), ("left", 0), ("right", 0))},
         }, "optional": {"audio_vae": ("VAE",)}}
@@ -179,6 +152,7 @@ class SimpAIH3VideoOutpaint:
         canvas_w, canvas_h = w + sum(grid[2:]), h + sum(grid[:2])
         windows = list(_windows(count, canvas_w, canvas_h))
         output = torch.empty((count, out_h, out_w, 3), dtype=torch.float32)
+        weight = _source_weight(width, height, bands, w, h)
         committed, carry = 0, None
         for index, (start, length) in enumerate(windows):
             _throw_if_interrupted()
@@ -213,7 +187,7 @@ class SimpAIH3VideoOutpaint:
                             target[:, oy:oy + oh, ox:ox + ow] = resize(raw[:, sy:sy + sh, sx:sx + sw], ow, oh)
                         ox, sx = ox + ow, sx + sw
                     oy, sy = oy + oh, sy + sh
-                _composite(target, pixels[i:j].float().div_(255), bands)
+                _composite(target, pixels[i:j].float().div_(255), bands, weight)
             committed = stop
             del decoded
         return output, audio, fps

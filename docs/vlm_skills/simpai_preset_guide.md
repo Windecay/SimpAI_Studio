@@ -486,7 +486,9 @@ node leaves LoRA slot 1 available.
   H3Remover task adapter and does not require a replacement reference image.
 - Recommend `MiniMax-H3(Outpaint)` (Chinese display name `MiniMax-H3视频扩图`) when the user wants to
   extend the spatial canvas beyond the source video's edges. This is spatial expansion; it is
-  separate from R2C's temporal continuation.
+  separate from R2C's temporal continuation. Only expanded edges blend into the source;
+  the interior, timing and audio are preserved. Defaults: 12 steps per segment, `er_sde`,
+  `simple`. Progress counts sampling steps across segments.
 - Recommend `MiniMax-H3(Upscale)` (Chinese display name `MiniMax-H3视频放大`) for H3 model-based
   video detail restoration and resolution enlargement. It requires one source
   video, processes the full duration in segments, preserves source timing,

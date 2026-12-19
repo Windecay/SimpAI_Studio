@@ -2175,7 +2175,8 @@ async def default_cache_update():
     else:
         await core.unified_manager.reload('remote', dont_wait=False, update_cnr_map=False)
 
-    core.check_invalid_nodes()
+    # Studio bundles nodepacks outside Manager. Still report interrupted reinstalls.
+    core.check_invalid_nodes(show_invalid=not os.environ.get("SIMPAI_LOG_FILE"))
     logging.info("[ComfyUI-Manager] All startup tasks have been completed.")
 
 

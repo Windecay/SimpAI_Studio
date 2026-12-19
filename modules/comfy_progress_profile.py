@@ -167,6 +167,8 @@ def build_progress_profile(task_method, params, base_steps, duration_probe=None,
         return _build_bernini_video_edit_profile(params, steps, probe, fps_probe)
     if "minimax_h3_upscale" in method:
         return _build_minimax_h3_upscale_profile(params, steps, probe)
+    if "minimax_h3_outpaint" in method:
+        return _build_minimax_h3_outpaint_profile(params, steps)
     return None
 
 
@@ -395,6 +397,37 @@ def _build_bernini_vace_upscale_profile(params, steps, probe, fps_probe):
         total_steps=steps * pass_count,
         source_duration=total_frames / frame_rate,
         known_total_sampler_classes=("SimpAIWanVaceLatentLoop",),
+    )
+
+
+def _build_minimax_h3_outpaint_profile(params, steps):
+    path = _media_path(params.get("video"))
+    if not path or not os.path.isfile(path):
+        return None
+    # Outpaint consumes one source frame per model frame, even at non-H3 fps.
+    # If metadata is unavailable, the client can still count live sampler passes.
+    try:
+        import av
+        from comfy.simpai_h3_outpaint_plan import _geometry, _windows
+
+        with av.open(path, timeout=5) as container:
+            stream = container.streams.video[0]
+            count = stream.frames
+            if not count and stream.duration and stream.average_rate:
+                count = round(stream.duration * stream.time_base * stream.average_rate)
+            if not count:
+                return None
+            edges = tuple(int(params[f"var_number{i}"]) for i in range(7, 11))
+            _, grid, w, h = _geometry(stream.width, stream.height, edges)
+        passes = sum(1 for _ in _windows(count, w + sum(grid[2:]), h + sum(grid[:2])))
+    except (ImportError, OSError, ValueError, TypeError, IndexError, KeyError, OverflowError):
+        return None
+    return ProgressProfile(
+        name="minimax_h3_outpaint_segments",
+        pass_steps=steps,
+        pass_count=passes,
+        total_steps=steps * passes,
+        known_total_sampler_classes=("SimpAIH3VideoOutpaint",),
     )
 
 
