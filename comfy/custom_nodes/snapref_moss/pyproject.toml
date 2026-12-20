@@ -1,0 +1,20 @@
+# ComfyUI Registry / ComfyUI Manager metadata. This folder is the custom node.
+# Not published yet: set PublisherId and the repository before `comfy node publish`.
+[project]
+name = "comfyui-snapref-moss"
+description = "SnapRef Moss: reference a character in MOSS-Image with one to four pictures and write only the scene."
+version = "0.1.0"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+# nothing besides ComfyUI. onnxruntime is optional: it removes the background of pictures that have no transparency
+dependencies = []
+
+[project.optional-dependencies]
+background = ["onnxruntime"]
+
+[tool.comfy]
+PublisherId = ""
+DisplayName = "SnapRef Moss"
+Icon = ""
+# the read lives inside ComfyUI's MOSS-Image blocks; older builds are refused at the node with a message
+requires-comfyui = ">=0.43.0"

@@ -5,6 +5,13 @@ the exact visible text in quotes, preserving the intended language, case and
 punctuation. Specify which line belongs where and which text is most prominent.
 Text-to-image uses the regular generation controls and starts with an empty prompt.
 
+The regional JSON entry beside the text-to-image prompt opens the shared canvas
+editor for object and text regions. It converts the editable pixel layout to
+Ideogram's normalized `0–1000` `[y_min, x_min, y_max, x_max]` bboxes and emits
+`high_level_description`, `compositional_deconstruction`, and element captions.
+The regional editor is for text-to-image; image editing continues to use an
+instruction caption.
+
 For editing, bind the image to modify to the main slot. The main image is
 image 1. Number present references in upload order, skipping empty slots.
 Describe what to change, what to take from each reference, and which content

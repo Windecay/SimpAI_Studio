@@ -7,7 +7,7 @@
     "engine_type": "image",
     "disvisible": ["input_image_checkbox", "prompt_panel_checkbox", "performance_selection"],
     "disinteractive": ["input_image_checkbox", "prompt_panel_checkbox", "performance_selection"],
-    "available_aspect_ratios_selection": "Custom",
+    "available_aspect_ratios_selection": "SDXL",
     "scene_frontend": {
       "version": "m1.2",
       "theme": ["MOSS Character Reference"],
@@ -51,17 +51,25 @@
         "MOSS Character Reference": "Write only a short comma-separated list of English scene tags for one anime character. Start with the appropriate character-count tag and solo; describe the requested setting, action, pose, expression, framing and lighting. The single reference supplies appearance and outfit. Do not repeat those details unless the user requests a change. Do not add image-number tokens, JSON, generic quality or artist tags, or an adapter trigger."
       },
       "image_preprocessor_method": [["-normalization"]],
-      "overwrite_step": {"MOSS Character Reference": 50},
+      "overwrite_step": {"MOSS Character Reference": 28},
       "overwrite_step_min": 1,
       "overwrite_step_max": 100,
       "sampler": {"MOSS Character Reference": "euler"},
-      "scheduler": {"MOSS Character Reference": "sgm_uniform"},
-      "var_number3_title": "Character Reference Guidance",
-      "var_number3_min": 1.0,
-      "var_number3_max": 2.5,
+      "scheduler": {"MOSS Character Reference": "simple"},
+      "var_number3_title": "Character Reference Strength",
+      "var_number3_min": 0.0,
+      "var_number3_max": 2.0,
       "var_number3_step": 0.05,
-      "var_number3": {"MOSS Character Reference": 2.5},
-      "aspect_ratio": ["672*896", "768*768", "896*672"],
+      "var_number3": {"MOSS Character Reference": 1.0},
+      "aspect_ratio": [
+        "672*896",
+        "704*1408", "704*1344", "720*1280", "768*1344", "768*1280",
+        "832*1216", "832*1152", "864*1152", "896*1152", "896*1088",
+        "960*1088", "960*1024", "1024*1024", "1024*960", "1088*960",
+        "1088*896", "1152*896", "1152*864", "1152*832", "1216*832",
+        "1280*768", "1280*720", "1344*768", "1344*704", "1408*704",
+        "768*768", "896*672"
+      ],
       "resolution_control": {
         "mode": "standard",
         "source": "none",
@@ -82,13 +90,12 @@
   "default_refiner_switch": 0.5,
   "default_upscale_model": "default",
   "default_loras": [
-    ["moss_image_edit_charref_v2.safetensors", 1.0],
-    ["None", 1.0], ["None", 1.0], ["None", 1.0], ["None", 1.0]
+    ["None", 1.0], ["None", 1.0], ["None", 1.0], ["None", 1.0], ["None", 1.0]
   ],
-  "default_cfg_scale": 3.0,
+  "default_cfg_scale": 4.0,
   "default_sample_sharpness": 0,
   "default_sampler": "euler",
-  "default_scheduler": "sgm_uniform",
+  "default_scheduler": "simple",
   "default_performance": "Speed",
   "default_styles": [],
   "default_aspect_ratio": "672*896",
@@ -105,6 +112,6 @@
     "diffusion_models,moss_image_sft_int8_convrot.safetensors,5413698958,0,https://modelscope.cn/models/Comfy-Org/MOSS-Image/resolve/master/diffusion_models/moss_image_sft_int8_convrot.safetensors,https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors",
     "text_encoders,qwen3.5_9b_w4a8_gptq.safetensors,7343591088,0,https://modelscope.cn/models/Comfy-Org/MOSS-Image/resolve/master/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors,https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
     "vae,flux2-vae.safetensors,336211292,0,https://www.modelscope.cn/models/Comfy-Org/flux2-klein-4B/resolve/master/split_files/vae/flux2-vae.safetensors,https://huggingface.co/windecay/SimpleSDXL2/resolve/main/SimpleModels/vae/flux2-vae.safetensors",
-    "loras,moss_image_edit_charref_v2.safetensors,297333720,4e0b874ccc4e5f177fee38fbcc975493f13a962b9c8a791f16448115fd5f9369,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/loras/moss_image_edit_charref_v2.safetensors,https://huggingface.co/mossloras/moss-image-lora-archive/resolve/a034ac978c3c989be6b55d89f3f19f0f13f85a4d/2026-11-17/MOSS-Image/3011337_MOSS-Image-Edit-CharRef--beta/3476383/moss_image_edit_charref_v2.safetensors"
+    "loras,snapref_moss_v1_pre1.safetensors,363411912,6cb398e06bdf58772c2632e1677078ae18ec94d4caaca69c6bc7895b65e7a1ad,https://modelscope.cn/models/0ppxnhximxr/SnapRef-Moss-PRE1/resolve/master/snapref_moss_v1_pre1.safetensors,https://huggingface.co/0ppxnhximxr/SnapRef-Moss-PRE1/resolve/main/snapref_moss_v1_pre1.safetensors"
   ]
 }

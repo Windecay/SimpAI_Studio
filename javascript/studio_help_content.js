@@ -3353,21 +3353,21 @@
     },
     "Anima-Reference": {
       "intro": {
-        "en": "Generate a new anime picture guided by 1 to 3 reference images. Character & Style Reference follows appearance and visual style; Character Reference guides appearance while the prompt sets the style; Style Reference takes only the art style so you describe both the new character and the scene in the prompt.",
-        "cn": "使用 1 至 3 张参考图生成新的二次元画面。“角色与画风参考”同时参考人物外观和画风；“角色参考”参考人物外观，画风由提示词控制；“画风参考”只提取参考图画风，目标角色与场景均由提示词描述。"
+        "en": "Generate a new anime picture guided by 1 to 3 reference images. Character & Style Reference follows appearance and visual style; Character Reference guides appearance while the prompt sets the style; Style Reference takes only the art style so you describe both the new character and the scene in the prompt; Dual-Character Mix Reference uses SnapRef v3 to keep two different character references separate, with an optional style image.",
+        "cn": "使用 1 至 3 张参考图生成新的二次元画面。“角色与画风参考”同时参考人物外观和画风；“角色参考”参考人物外观，画风由提示词控制；“画风参考”只提取参考图画风，目标角色与场景均由提示词描述；“双角色混合参考”使用 SnapRef v3 分别混合两个不同角色，第三张图可选并只用于画风。"
       },
       "inputs": {
-        "en": "Upload the main reference to \"Upload and canvas(1)\". One image is enough; \"Upload prompt image(2)\" and \"Upload prompt image(3)\" are optional. In character modes they supply more views or details of the same character (for two different characters, put one joint image or side-by-side collage in \"Upload and canvas(1)\"). In Style Reference mode, upload up to 3 artworks in the same style. No mask is needed.",
-        "cn": "在“主体图片(1)”上传主参考图，一张就能使用；“参考图片(2)”和“参考图片(3)”可留空。角色模式下用于同一角色的其他视角或细节（两个不同角色请将合照或左右拼图放在“主体图片(1)”）；画风模式下可上传最多 3 张同一画风／同画师的参考图。无需绘制蒙版。"
+        "en": "Upload the main reference to \"Upload and canvas(1)\". One image is enough; \"Upload prompt image(2)\" and \"Upload prompt image(3)\" are optional. Outside Dual-Character Mix Reference, character modes use the optional slots for more views or details of the same character (for two different characters, put one joint image or side-by-side collage in \"Upload and canvas(1)\"). In Dual-Character Mix Reference, image (1) is character A, image (2) must be a different character B, and image (3) is an optional style-only reference. In Style Reference mode, upload up to 3 artworks in the same style. No mask is needed.",
+        "cn": "在“主体图片(1)”上传主参考图，一张就能使用；“参考图片(2)”和“参考图片(3)”可留空。除“双角色混合参考”外，角色模式的可选图位用于同一角色的其他视角或细节（两个不同角色请将合照或左右拼图放在“主体图片(1)”）；双角色模式下，“主体图片(1)”是角色 A，“参考图片(2)”必须是不同的角色 B，“参考图片(3)”可选且只用于画风；画风模式下可上传最多 3 张同一画风／同画师的参考图。无需绘制蒙版。"
       },
       "steps": [
         {
-          "en": "Choose Character & Style Reference, Character Reference, or Style Reference, then upload 1 to 3 references starting from \"Upload and canvas(1)\".",
-          "cn": "选择“角色与画风参考”、“角色参考”或“画风参考”，从“主体图片(1)”起上传 1 至 3 张参考图。"
+          "en": "Choose Character & Style Reference, Character Reference, Style Reference, or Dual-Character Mix Reference, then upload 1 to 3 references starting from \"Upload and canvas(1)\".",
+          "cn": "选择“角色与画风参考”、“角色参考”、“画风参考”或“双角色混合参考”，从“主体图片(1)”起上传 1 至 3 张参考图。"
         },
         {
-          "en": "Describe the target picture. In character modes, describe the scene, pose, expression and lighting; in Style Reference mode, describe BOTH the desired character appearance and the scene. Use Prompt Tools to prepare English tags and short English sentences.",
-          "cn": "在提示词框描述目标画面：角色模式写场景、动作、表情与光线；“画风参考”模式需同时写目标角色外貌和场景。建议使用“提示工具”整理为英文标签和简短英文句子。"
+          "en": "Describe the target picture. In character modes, describe the scene, pose, expression and lighting; in Dual-Character Mix Reference, also state the subject count, each character's position and their interaction; in Style Reference mode, describe BOTH the desired character appearance and the scene. Use Prompt Tools to prepare English tags and short English sentences.",
+          "cn": "在提示词框描述目标画面：角色模式写场景、动作、表情与光线；“双角色混合参考”还要写清人数、两人的位置和互动；“画风参考”模式需同时写目标角色外貌和场景。建议使用“提示工具”整理为英文标签和简短英文句子。"
         },
         {
           "en": "Set the output size, keep the other defaults and click Generate. Check the result's appearance, art style, subject count, pose and expression.",

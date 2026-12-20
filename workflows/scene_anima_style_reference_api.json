@@ -106,7 +106,7 @@
       "image": ["6", 0],
       "image_2": ["7", 0],
       "image_3": ["29", 0],
-      "adapter": "snapref_v2s_pre1.safetensors",
+      "adapter": "snapref_v3.safetensors",
       "mode": "style",
       "ref_in_uncond": false,
       "ref_megapixels": ["34", 0],

@@ -193,7 +193,7 @@
       "key": "moss_reference",
       "title": {"en": "MOSS Character Reference", "cn": "MOSS 角色参考"},
       "priority": 720,
-      "keywords": ["moss-reference", "moss reference", "moss_reference", "moss角色参考", "moss 角色参考", "moss参考生图", "moss_charref", "charref-v2"],
+      "keywords": ["moss-reference", "moss reference", "moss_reference", "moss角色参考", "moss 角色参考", "moss参考生图", "moss_charref", "snapref moss", "snapref_moss"],
       "sections": ["MOSS-Reference"]
     },
     {

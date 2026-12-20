@@ -551,6 +551,8 @@
                     if (Array.isArray(item?.materials)) frame.materials = materialSlots(item.materials);
                     if (item?.sceneCamera) frame.sceneCamera = cameraState(item.sceneCamera);
                     return [{ draft, regionUi: normalizeRegionUi(item?.regionUi, draft.items.length), ...frame,
+                        ...(item?.codecState && typeof item.codecState === 'object'
+                            ? { codecState: clone(item.codecState) } : {}),
                         ...(Number.isInteger(item?.selected) || Array.isArray(item?.selectedRegions)
                             ? selectionState(item, draft.items.length) : {}) }];
                 } catch (_) { return []; }
@@ -582,6 +584,8 @@
                         return { width: value.fixedCanvas.width, height: value.fixedCanvas.height };
                     } catch (_) { return { width: draft.width, height: draft.height }; }
                 })(),
+                ...(value.codecState && typeof value.codecState === 'object'
+                    ? { codecState: clone(value.codecState) } : {}),
             };
         } catch (_) { return null; }
     }
@@ -593,10 +597,15 @@
         active?.close();
         const state = options.langState || root.simpleaiTopbarSystemParams || {};
         const t = key => options.translate?.(key) || (state.__lang === 'en' ? key : (root.localization?.[key] || key));
-        let outputModel = options.outputModel || 'moss';
+        const codec = options.codec || null;
+        let outputModel = options.outputModel || codec?.name || 'moss';
+        let codecState = null;
         const referenceLabel = slot => t('Reference image {number}').replace('{number}', slot);
         const compileOutput = value => typeof options.compilePrompt === 'function'
-            ? options.compilePrompt(value, outputModel) : compile(value, { allowIncomplete: true });
+            ? options.compilePrompt(value, outputModel, codecState)
+            : codec?.compile
+                ? codec.compile(value, { allowIncomplete: true, state: codecState })
+                : compile(value, { allowIncomplete: true });
         const previewColor = (item, index) => options.regionColor?.(item, index, outputModel) || regionColor(item, index);
         const label = role => t({ object: 'Object', character: 'Character', text: 'Text' }[role]);
         const icon = (action, glyph, title, extra = '') =>
@@ -608,8 +617,11 @@
             </div></div>`;
         let draft, initialError = null, imported = null;
         try {
-            imported = importLayout(options.value || '', options.width, options.height);
+            imported = codec?.importLayout
+                ? codec.importLayout(options.value || '', options.width, options.height)
+                : importLayout(options.value || '', options.width, options.height);
             draft = imported.draft;
+            codecState = imported.codecState || null;
         }
         catch (error) {
             initialError = error;
@@ -625,7 +637,11 @@
             } catch (_) { appliedLayout = null; }
         }
         const restored = normalizeSnapshot(options.snapshot) || appliedLayout;
-        if (restored) { draft = restored.draft; initialError = null; }
+        if (restored) {
+            draft = restored.draft;
+            if (restored.codecState) codecState = restored.codecState;
+            initialError = null;
+        }
         let regionUi = normalizeRegionUi(restored?.regionUi, draft.items.length);
         let sceneCamera = cameraState(restored?.sceneCamera), scenePreview = restored?.scenePreview !== false;
         let cameraLoading = false, cameraLoadFailed = false;
@@ -692,7 +708,7 @@
             <div class="sai-rjp-layout">
               <div class="sai-rjp-main">
                 <label>${esc(t('Whole image description (optional)'))}<textarea data-rjp-field="summary" rows="3"></textarea></label>
-                <div class="sai-rjp-reference-tools" role="group" aria-label="${esc(t('Reference image'))}">
+                <div class="sai-rjp-reference-tools" data-rjp-reference-tools role="group" aria-label="${esc(t('Reference image'))}" ${options.referenceEnabled === false ? 'hidden' : ''}>
                   ${icon('upload-reference', 'image', 'Upload reference image')}
                   <span data-rjp-reference-name>${esc(t('Reference image'))}</span>
                   <div class="sai-rjp-reference-controls" data-rjp-reference-controls hidden>
@@ -996,6 +1012,7 @@
         q('[data-rjp-ai-instruction]').value = restored?.aiInstruction || '';
         q('[data-rjp-ai-mode]').value = restored?.aiMode || 'optimize';
         q('[data-rjp-details]').open = restored?.detailsOpen || false;
+        q('[data-rjp-reference-tools]').hidden = options.referenceEnabled === false;
         q('[data-rjp-model]').value = outputModel;
         if (options.applyTargets) q('[data-rjp-target]').value = options.applyTarget || options.applyTargets[0]?.value;
         if (options.agentEnabled === false) q('.sai-rjp-ai-bar').hidden = true;
@@ -1008,6 +1025,7 @@
                 mode, tab, undo, redo, optimizedSnapshot,
                 referenceFit, fixedCanvas, sceneCamera, scenePreview,
                 ...(hasMaterials ? { materials: materialSlots(materials) } : {}),
+                ...(codecState ? { codecState: clone(codecState) } : {}),
                 detailsOpen: q('[data-rjp-details]').open,
                 aiScope: q('[data-rjp-ai-scope]').value,
                 aiInstruction: q('[data-rjp-ai-instruction]').value,
@@ -1040,10 +1058,12 @@
         const capture = () => ({ draft: clone(draft), regionUi: clone(regionUi), referenceFit, fixedCanvas: { ...fixedCanvas },
             sceneCamera: clone(sceneCamera),
             selected, selectedRegions: [...selectedRegions], selectedPoints: [...selectedPoints],
+            ...(codecState ? { codecState: clone(codecState) } : {}),
             ...(hasMaterials ? { materials: materialSlots(materials) } : {}),
             ...(reference ? { referenceSize: referenceDimensions(reference) } : {}) });
         function restore(snapshot) {
             draft = clone(snapshot.draft);
+            codecState = snapshot.codecState ? clone(snapshot.codecState) : codecState;
             regionUi = normalizeRegionUi(snapshot.regionUi, draft.items.length);
             sceneCamera = cameraState(snapshot.sceneCamera);
             setSelection(snapshot.selectedRegions || [Math.min(selected, draft.items.length - 1)],
@@ -1660,8 +1680,11 @@
             if (previousFocus?.isConnected) previousFocus.focus();
         }
         function loadRaw(replace = false) {
-            const result = importLayout(raw.value, draft.width, draft.height);
+            const result = codec?.importLayout
+                ? codec.importLayout(raw.value, draft.width, draft.height, { editing: true })
+                : importLayout(raw.value, draft.width, draft.height);
             let next = result.draft;
+            if (result.codecState) codecState = result.codecState;
             const previousItems = draft.items;
             const current = editableDraft();
             const resetCamera = replace || next.width !== draft.width || next.height !== draft.height || next.items.length !== current.items.length;
@@ -1879,11 +1902,17 @@
                 if (name === 'import') q('[data-rjp-file]').click();
                 if (name === 'export') {
                     if (rawDirty) loadRaw();
-                    const exported = cameraDraft();
-                    validateDraft(exported, true, true);
-                    const url = URL.createObjectURL(new Blob([JSON.stringify(exported, null, 2)], { type: 'application/json' }));
+                    const exported = codec?.export
+                        ? codec.export(modelDraft(), { state: codecState })
+                        : cameraDraft();
+                    if (!codec?.export) validateDraft(exported, true, true);
+                    const payload = JSON.stringify(exported, null, 2);
+                    const url = URL.createObjectURL(new Blob([payload], { type: 'application/json' }));
                     const link = document.createElement('a');
-                    link.href = url; link.download = 'moss-layout.json'; link.click();
+                    link.href = url;
+                    link.download = options.exportName || (outputModel === 'ideogram46'
+                        ? 'ideogram46-layout.json' : 'moss-layout.json');
+                    link.click();
                     root.setTimeout(() => URL.revokeObjectURL(url), 1000);
                 }
                 if (name === 'copy' || name === 'apply') {
@@ -2181,7 +2210,8 @@
             event.stopImmediatePropagation?.();
         }
         function handleReferenceDrag(event) {
-            if (closed || !host.contains(event.target) || !referenceTransferAvailable(event.dataTransfer)) return;
+            if (options.referenceEnabled === false || closed || !host.contains(event.target)
+                || !referenceTransferAvailable(event.dataTransfer)) return;
             claimReferenceEvent(event);
             event.dataTransfer.dropEffect = optimizing || loadingReference || applying ? 'none' : 'copy';
             referenceDragDepth = event.type === 'dragenter' ? referenceDragDepth + 1 : Math.max(1, referenceDragDepth);
@@ -2196,7 +2226,7 @@
                 if (referenceDragDepth <= 0 && !host.contains(event.relatedTarget)) clearReferenceDrop();
             }],
             ['drop', event => {
-                if (closed || !host.contains(event.target)) return;
+                if (options.referenceEnabled === false || closed || !host.contains(event.target)) return;
                 const transfer = event.dataTransfer;
                 const slot = Number(transfer?.getData?.('application/x-simpai-moss-reference-slot'));
                 if (hasMaterials && slot >= 1 && slot <= 4) {
@@ -2220,7 +2250,7 @@
                 else status({ message: 'Choose a PNG, JPEG or WebP reference image' });
             }],
             ['paste', event => {
-                if (closed || event.defaultPrevented || !host.contains(event.target)) return;
+                if (options.referenceEnabled === false || closed || event.defaultPrevented || !host.contains(event.target)) return;
                 const file = referenceTransferFiles(event.clipboardData).find(file => /^image\//i.test(file.type)
                     || (!file.type || file.type === 'application/octet-stream') && /\.(?:png|jpe?g|webp)$/i.test(file.name));
                 if (!file) return;

@@ -2238,7 +2238,8 @@ def _build_preset_store_meta(state, copy_cached=True):
         if not preset_category and str(task_method).lower().removeprefix("scene_").startswith(("moss_image", "moss_reference")):
             preset_category = "MOSS"
         if not preset_category and str(task_method).lower().removeprefix("scene_") in {
-            "anima_aio", "anima_rgba", "anima_reference", "anima_character_reference", "anima_style_reference", "anima_pose",
+            "anima_aio", "anima_rgba", "anima_reference", "anima_character_reference", "anima_style_reference",
+            "anima_dual_character_mix_reference", "anima_pose",
         }:
             preset_category = "Anima"
 

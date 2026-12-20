@@ -1209,6 +1209,15 @@
             preset || String(params.task_method || ""),
         );
     }
+    function regionalJsonPromptTarget(params = paramsSource()) {
+        if (isMossPromptTarget(params)) return "moss";
+        const preset = String(params.__preset || params.preset || "").trim();
+        const method = String(params.task_method || "").trim().toLowerCase().replace(/^scene_/, "");
+        if (method === "ideogram46_t2i_cn") return "ideogram46";
+        if (method === "ideogram46_edit_cn") return null;
+        return /ideogram[._ -]?4[._ -]?6/i.test(preset) && !/edit/i.test(preset)
+            ? "ideogram46" : null;
+    }
 
     function positionRegionalPromptButton() {
         regionalPromptFrame = 0;
@@ -1228,7 +1237,7 @@
 
     function bindRegionalPromptButton(params = paramsSource()) {
         const field = fieldById("positive_prompt");
-        if (!field || field.readOnly || !isMossPromptTarget(params)) {
+        if (!field || field.readOnly || !regionalJsonPromptTarget(params)) {
             regionalPromptButton?.remove();
             regionalPromptField?.parentElement?.classList.remove("sai-rjp-input-host");
             regionalPromptObserver?.disconnect();
@@ -1383,8 +1392,11 @@
     function openRegionalPromptEditor(targetField = null) {
         const editor = window.SimpAIRegionalJsonPrompt;
         const field = promptField(targetField || fieldById("positive_prompt"));
-        if (!editor || !field || pending || isGenerationActive() || !isMossPromptTarget()) return;
         const params = paramsSource();
+        const regionalTarget = regionalJsonPromptTarget(params);
+        if (!editor || !field || pending || isGenerationActive() || !regionalTarget) return;
+        const codec = regionalTarget === "ideogram46" ? window.SimpAIIdeogram46JsonPrompt : null;
+        if (regionalTarget === "ideogram46" && !codec) return;
         const preset = String(params.__preset || params.preset || "");
         const user = String(params.user_did || params.__user_did || "");
         const task = String(params.task_method || "");
@@ -1398,7 +1410,8 @@
         let host = null;
         const assertContext = () => {
             const current = paramsSource();
-            if (host?.isConnected === false || isGenerationActive() || !usablePromptField(field) || !isMossPromptTarget()
+            if (host?.isConnected === false || isGenerationActive() || !usablePromptField(field)
+                    || regionalJsonPromptTarget(current) !== regionalTarget
                     || preset !== String(current.__preset || current.preset || "")
                     || user !== String(current.user_did || current.__user_did || "")
                     || task !== String(current.task_method || "")
@@ -1410,6 +1423,11 @@
             const size = currentPromptImageSize();
             host = editor.open({
                 value: original, ...size, langState: params, currentSize: currentPromptImageSize,
+                outputModel: regionalTarget,
+                outputModels: [{ value: regionalTarget, label: regionalTarget === "moss" ? "MOSS-Image" : "Ideogram4.6" }],
+                ...(codec ? {
+                    codec, exportName: "ideogram46-caption.json", agentEnabled: false, referenceEnabled: false,
+                } : {}),
                 snapshot: drafts.get(draftKey),
                 onDraftChange: snapshot => rememberRegionalDraft(drafts, draftKey, snapshot, persistent),
                 reference: regionalPromptReferences.get(draftKey),

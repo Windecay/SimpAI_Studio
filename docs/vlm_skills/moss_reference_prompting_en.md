@@ -13,7 +13,8 @@ artist tags or a character-reference trigger.
 
 Example: `1girl, solo, walking, looking back, train platform, dusk, rim lighting, medium shot`
 
-Start with an empty negative prompt. If the reference pose carries over, try a
-neutral reference or reduce Character Reference Guidance toward 1.0. A setting
-of 2.5 favors likeness. Eye color, skin tone and small accessories may still
-change; try another seed before assuming a setting preserves them.
+Start with an empty negative prompt. Character Reference Strength uses 1.0 as
+the trained default. Raise it for a closer match; lower it to about 0.5 to 0.75
+when the prompt needs to change clothing or other details. Eye color, skin tone
+and small accessories may still change; try another seed before assuming a
+setting preserves them.

@@ -12,7 +12,7 @@ import struct
 from typing import Callable
 
 MAX_HEADER = 100 * 1024 * 1024   # bytes; real adapter headers are well under 1 MB
-_cache: dict[tuple, dict] = {}   # (path, mtime_ns, size) -> {"modes", "style"}
+_cache: dict[tuple, dict] = {}   # (path, mtime_ns, size) -> {"modes", "style", "duo"}
 
 
 def read_meta(path: str) -> dict:
@@ -40,11 +40,14 @@ def _summary(meta: dict) -> dict:
     branches = meta.get("branches") or {}
     style = "style" in modes and isinstance(branches, dict) and any(
         isinstance(b, dict) and "style" in (b.get("modes") or []) for b in branches.values())
-    return {"modes": modes, "style": bool(style)}
+    duo = "duo" in modes and isinstance(branches, dict) and any(
+        isinstance(b, dict) and "duo" in (b.get("modes") or []) for b in branches.values())
+    return {"modes": modes, "style": bool(style), "duo": bool(duo)}
 
 
 def describe(names: list[str], resolve: Callable[[str], str | None]) -> dict[str, dict]:
-    """{name: {"modes": [...], "style": bool} or {"error": str}} for each adapter file name, in order."""
+    """{name: {"modes": [...], "style": bool, "duo": bool} or {"error": str}} for each adapter file name, in order.
+    style / duo: the file has a style / 2-character branch."""
     out = {}
     for name in names:
         try:

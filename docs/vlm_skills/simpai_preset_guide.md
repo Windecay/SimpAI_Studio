@@ -76,7 +76,8 @@ SimpAI UI guide skill:
 
 - `Ideogram4.6` uses the regular text-to-image controls and starts with an
   empty prompt and a 1440 × 1440 canvas. Describe the layout and quote visible
-  wording exactly as it should appear. Magic Prompt is under Models.
+  wording exactly as it should appear. The prompt row also provides a regional
+  JSON editor for object and text bboxes. Magic Prompt is under Models.
 - `Ideogram4.6 Edit` uses the main image first, then up to three non-empty
   reference slots in order. Describe what to change and what to preserve.
   The default output follows the main image dimensions. Snapback restores
@@ -115,16 +116,15 @@ SimpAI UI guide skill:
 
 - Anima-Reference generates new anime scenes from up to 3 reference images.
   Choose Character Reference for appearance, Character & Style Reference for
-  appearance and visual style, or Style Reference to take only the art style
-  while prompting the character and scene. Upload the main reference to
-  `Upload and canvas(1)`; optional `Upload prompt image(2)` and
-  `Upload prompt image(3)` show additional views of the same character (or
-  additional artworks in the same style in Style Reference mode). For two
-  different characters, put one joint image or side-by-side collage in the main
-  input and specify their count and positions. Use Prompt Tools to prepare
-  retrieved English tags plus short sentences. This is full-scene regeneration;
-  use a dedicated image-editing workflow when unchanged regions must be
-  preserved.
+  appearance and visual style, Style Reference to take only the art style while
+  prompting the character and scene, or Dual-Character Mix for SnapRef v3's
+  separate-character path. In Dual-Character Mix, `Upload and canvas(1)` is
+  character A, `Upload prompt image(2)` is a different character B, and
+  `Upload prompt image(3)` is an optional style-only reference. In the other
+  themes, the optional images remain views of the same character or artworks
+  in the same style. Use Prompt Tools to prepare retrieved English tags plus
+  short sentences. This is full-scene regeneration; use a dedicated
+  image-editing workflow when unchanged regions must be preserved.
 - Image Prompt is usually a style/reference semantic-vector input. Some model
   families hide it because they do not have the matching module.
 - For ControlNet choices, Canny / PyraCanny preserves line contours, Depth
@@ -695,19 +695,24 @@ node leaves LoRA slot 1 available.
 - Write comma-separated English tags for character count, scene, pose,
   expression, framing and lighting. Keep appearance in the reference unless
   a change was requested. Do not add image-number markers or Layout JSON.
-- Based on [bag3labo charref v2](https://github.com/bag3labo/moss-image-edit-charref-v2/tree/1ab660fd372a9317370240c146e90bf2780a3c17).
+- Based on [ArcAnima SnapRef Moss PRE1](https://github.com/ArcAnima/SnapRef).
   Studio reuses the INT8 SFT model, W4A8 encoder, and Flux2 VAE from
-  `MOSS-Image`. The shared model package 48 adds only the character-reference
-  LoRA. The author's published benchmark used BF16 weights.
-  Defaults: 672 × 896 output, 50 steps, CFG 3 and Euler with `sgm_uniform`.
-  The reference is fitted to a 448 × 448 white square.
-- Reference guidance 2.5 favors likeness; 1.0 favors following the written
-  pose and scene. Small accessories, eye color and skin tone can drift.
-  Leave the negative prompt empty initially and change the seed when needed.
-- LoRA 1 defaults to the character-reference LoRA at weight 1.0. Its weight
-  and enabled state are independent of reference guidance. Use slot 2 or
-  later for a compatible MOSS-Image style LoRA. Style transfer from a second
-  image and compatibility with arbitrary LoRAs are not supported.
+  `MOSS-Image`. The shared model package 48 adds the separate
+  `snapref_moss_v1_pre1.safetensors` adapter; it is loaded by SnapRef Moss,
+  not as a regular user LoRA.
+  Defaults: 672 × 896 output, 28 steps, CFG 4 and Euler with `simple`.
+  The resolution menu exposes the standard MOSS/SDXL size tiers, while width
+  and height can still be entered manually in 16-pixel increments.
+  SnapRef Moss prepares the reference at its trained size and can remove a
+  nontransparent background when the optional matting runtime is available.
+- Character Reference Strength 1.0 is the trained default. Raise it for a
+  closer match; lower it to about 0.5 to 0.75 when the prompt needs to change
+  clothing or other details. Small accessories, eye color and skin tone can
+  drift. Leave the negative prompt empty initially and change the seed when
+  needed.
+- The preset leaves user LoRA slots empty. Add a compatible MOSS-Image LoRA
+  only when the model's behavior is known to remain compatible with SnapRef
+  Moss. Style transfer from a second image is a separate workflow.
 
 ## MOSS-Image
 

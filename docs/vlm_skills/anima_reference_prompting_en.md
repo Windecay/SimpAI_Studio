@@ -1,20 +1,18 @@
 # Anima Reference Prompt Contract
 
-All three Anima-Reference themes reuse Anima's Rust tag lookup. Select indexed
+All four Anima-Reference themes reuse Anima's Rust tag lookup. Select indexed
 tags; never invent tags from memory.
 
 ## Tag Source
 
-Use Studio's local lookup: Prompt Tools candidates or `simpai.prompts.tags`.
-Query short concepts (`sleeping`, `closed eyes`, `on bed`); translate unmatched
-Chinese concepts into short English queries. No network tag search.
+Use Prompt Tools or `simpai.prompts.tags` for short concepts such as
+`sleeping`, `closed eyes` and `on bed`; translate unmatched Chinese concepts
+into short English queries. Do not use network tag search.
 
-Pick relevant candidates of the right category using returned `prompt_tag`
-values (keep escapes). Similar artist, series or character names are not
-action, time or light tags. Except for Anima Base quality/score/rating controls,
-tags need lookup evidence—no pseudo-tags, filenames or underscore prose. Put
-unmatched ideas into short English nltags; never claim failed lookup was
-validated. Keep preset negative defaults.
+Pick candidates of the right category using returned `prompt_tag` values. Artist,
+series and character names are not action, time or light tags. Except for Anima
+Base quality/score/rating controls, tags need lookup evidence; use short English
+nltags for unmatched ideas and keep preset negative defaults.
 
 ## References And Themes
 
@@ -28,6 +26,10 @@ art style.
 - Character Reference (`char`): appearance only; prompt sets style.
 - Style Reference (`style`): art style only (line work, palette, lighting,
   shading); the reference's character stays out.
+- Dual-Character Mix uses SnapRef v3 Mix: image (1) is character A, image (2)
+  is a DIFFERENT character B, and image (3) is optional style. Treat the
+  character references as separate people and describe count, position and
+  interaction.
 
 Theme selects the mode; `cs`/`char`/`style` are not prompt switches. In `cs`
 and `char`, write only the scene by default (describe hair, eyes, clothes or
@@ -47,7 +49,7 @@ required).
 
 Return English prompt text only (no JSON, Markdown, image numbers or settings).
 Keep `instruction` separate from API `prompt`; never add
-`<lora:snapref_v2s_pre1:...>`. Use `simpai.prompts.validate` and route preview.
+`<lora:snapref_v3:...>`. Use `simpai.prompts.validate` and route preview.
 
 ## Examples
 
@@ -76,4 +78,3 @@ Warm afternoon light falls across the counter.
 
 Reference Fidelity trades detail for prompt freedom; weights 1-3 balance inputs
 (in Style mode, weights above `1.0` may pull in the reference's character).
-Reference Resolution (512-1024) affects input detail, not output size.

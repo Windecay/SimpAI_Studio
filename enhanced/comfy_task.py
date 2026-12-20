@@ -273,6 +273,30 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
         comfy_params.update_mapping_rule("vae_model", "VAELoader:vae_model:vae_name")
     if task_method_l == "scene_moss_reference":
         comfy_params.update_mapping_rule("cfg", "SceneInput:SceneInput:cfg")
+        comfy_params.update_mapping_rule("var_number3", "SnapRefMossAdvanced:MOSS SnapRef Character Reference:strength")
+        comfy_params.update_mapping_rule("i2i_inpaint_image", "LoadImage:i2i_inpaint_image:image")
+    if task_method_l == "scene_anima_dual_character_mix_reference":
+        comfy_params.update_mapping_rule(
+            "i2i_inpaint_image", "SnapRefSimple:Anima SnapRef Dual Character Mix:reference",
+        )
+        comfy_params.update_mapping_rule(
+            "i2i_ip_image1", "SnapRefSimple:Anima SnapRef Dual Character Mix:reference_2",
+        )
+        comfy_params.update_mapping_rule(
+            "i2i_ip_image2", "SnapRefSimple:Anima SnapRef Dual Character Mix:reference_3",
+        )
+        comfy_params.update_mapping_rule(
+            "var_number3", "SnapRefSimple:Anima SnapRef Dual Character Mix:strength",
+        )
+        comfy_params.update_mapping_rule(
+            "var_number4", "SnapRefSimple:Anima SnapRef Dual Character Mix:strength_2",
+        )
+        comfy_params.update_mapping_rule(
+            "var_number5", "SnapRefSimple:Anima SnapRef Dual Character Mix:strength_3",
+        )
+        comfy_params.update_mapping_rule(
+            "var_number6", "SnapRefSimple:Anima SnapRef Dual Character Mix:fidelity",
+        )
     if (
         "scene_" in task_method_l
         or "flux3" in task_method_l
