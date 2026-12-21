@@ -410,9 +410,7 @@ def _tiny_vae_decode_frames(decoder, x0, max_frames=None, compile_preview=False)
                 picks = np.linspace(0, len(indices) - 1, max_frames).round().astype(int).tolist()
                 indices = [indices[i] for i in picks]
             frames = decoder.decode_video(x0[:1], frame_indices=indices)
-            # the temporal decoder chains memblock state, so a partial request decodes the prefix instead
-            prefix = getattr(decoder, "decodes_prefix", False) and len(indices) < x0.shape[2]
-            span = (0, len(indices) - 1) if prefix else (indices[0], indices[-1])
+            span = (indices[0], indices[-1])
         frames = None if frames is None or frames.shape[0] == 0 else frames.cpu()
     finally:
         if compiled:
@@ -582,7 +580,7 @@ class _PreviewOverrideWrapper:
         # Tiny VAE from models/vae_approx
         tiny_vae = None
         if self.tiny_vae and self.tiny_vae != "none" and load_tiny_vae_decoder is not None:
-            tiny_vae = load_tiny_vae_decoder(self.tiny_vae)
+            tiny_vae = load_tiny_vae_decoder(self.tiny_vae, max_res=self.max_resolution)
             if tiny_vae is not None and latent_shapes and len(latent_shapes[0]) >= 2:
                 channels = int(latent_shapes[0][1])
                 if channels != tiny_vae.latent_channels:

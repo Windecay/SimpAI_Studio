@@ -51,6 +51,8 @@ class TokenizerWrapper:
         Args:
             tokens (Union[str, List[str]]): The tokens to be added.
         """
+        if isinstance(tokens, str):
+            tokens = [tokens]
         num_added_tokens = self.wrapped.add_tokens(tokens, *args, **kwargs)
         assert num_added_tokens != 0, (
             f"The tokenizer already contains the token {tokens}. Please pass "
@@ -69,7 +71,7 @@ class TokenizerWrapper:
             dict: The information of the token, including its start and end
                 index in current tokenizer.
         """
-        token_ids = self.__call__(token).input_ids
+        token_ids = self(token)["input_ids"]
         start, end = token_ids[1], token_ids[-2] + 1
         return {"name": token, "start": start, "end": end}
 
@@ -375,7 +377,7 @@ class EmbeddingLayerWithFixes(nn.Module):
         start = external_embedding["start"]
         end = external_embedding["end"]
         target_ids_to_replace = [i for i in range(start, end)]
-        ext_emb = external_embedding["embedding"]
+        ext_emb = external_embedding["embedding"].to(embedding)
 
         # do not need to replace
         if not (input_ids == start).any():
@@ -409,7 +411,7 @@ class EmbeddingLayerWithFixes(nn.Module):
 
         return torch.cat(new_embedding, dim=0)
 
-    def forward(self, input_ids: torch.Tensor, external_embeddings: Optional[List[dict]] = None):
+    def forward(self, input_ids: torch.Tensor, external_embeddings: Optional[List[dict]] = None, out_dtype=None):
         """The forward function.
 
         Args:
@@ -426,10 +428,10 @@ class EmbeddingLayerWithFixes(nn.Module):
             input_ids = input_ids.unsqueeze(0)
 
         if external_embeddings is None and not self.external_embeddings:
-            return self.wrapped(input_ids)
+            return self.wrapped(input_ids, out_dtype=out_dtype)
 
         input_ids_fwd = self.replace_input_ids(input_ids)
-        inputs_embeds = self.wrapped(input_ids_fwd)
+        inputs_embeds = self.wrapped(input_ids_fwd, out_dtype=out_dtype)
 
         vecs = []
 
@@ -474,12 +476,12 @@ def add_tokens(
     initialize_embedding = []
     if initialize_tokens is not None:
         for ii in range(len(placeholder_tokens)):
-            init_id = tokenizer(initialize_tokens[ii]).input_ids[1]
+            init_id = tokenizer(initialize_tokens[ii])["input_ids"][1]
             temp_embedding = embedding_layer.weight[init_id]
             initialize_embedding.append(temp_embedding[None, ...].repeat(num_vectors_per_token, 1))
     else:
         for ii in range(len(placeholder_tokens)):
-            init_id = tokenizer("a").input_ids[1]
+            init_id = tokenizer("a")["input_ids"][1]
             temp_embedding = embedding_layer.weight[init_id]
             len_emb = temp_embedding.shape[0]
             init_weight = (torch.rand(num_vectors_per_token, len_emb) - 0.5) / 2.0

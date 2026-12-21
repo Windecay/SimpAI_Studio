@@ -419,3 +419,11 @@
 - `c21722a1c` 将前缀 K/V 与当前层权重拆开预取。两者都要从内存搬运时，卸载流可能在计算读完前复用同一块缓冲区。参考图增大了缓存，纯文本缓存完全卸载时也能复现。
 - Studio 内嵌后端将每层权重和该层所有前缀槽交给同一预取队列项，在计算回调内访问缓存。图回放由队列固定并校验整组显存页。保留 DynamicVRAM、异步卸载和现有注意力配置。后续同步上游时检查此处及 `diffusion_graph_test.py`。
 - RTX 5090、Kitchen 0.2.43、aimdo 0.6.2，使用随机权重的 5 层 BF16 Qwen 模块，将权重和 KV 的 VBAR 水位均设为 0。单参考图双流下，修复前缓存命中与常驻基准有 96,756 / 262,144 个元素不同，修复后逐元素一致。另测无图、双图、单流、关闭异步、INT8 缓存和双槽 CUDA 图回放，均与各自基准一致。未使用用户完整模型和原任务验收画质。
+
+## 2026-12-21 Studio 内嵌后端同步至 ComfyUI 0.49.0
+
+- 同步 ComfyUI2 的暂存版本 `12bf1e335`。保留 Studio 独立 Agent、GPU 调度、Memory compiler 默认开启及显式禁用、Qwen Image 2.1 K/V 预取、H3 定位关键帧、音频元数据容错和 SQLite I/O 分类。
+- 依赖声明更新为 frontend `1.62.3`、workflow templates `0.11.142`、embedded docs `0.5.20`、Kitchen `0.2.44` 和 `tokenizers>=0.22.2`（Studio 固定 `0.22.2`）；aimdo 保持 `0.6.2`。同步 Forge Neo 共用解释器的 Kitchen 版本，未实际安装依赖或启动 Studio。
+- Comfy 内置 tokenizer 已改用新接口；已适配 PowerPaint、smZNodes、Prompt Relay 和 CUT 的分词接口及特殊 token 处理。Diffusion graphs 还要求 `cudaMallocAsync`，GPU 及真实工作流待验收。
+- 独立 main_comfyd.py 仅在本机单用户监听时加载原生 Chat，使用 __standalone_chat。受管入口由 Studio 复核 local 模式或有效管理员会话，使用 __studio_chat。受管交互工作流仅支持一组 Chat Input → Generate Text → Chat，等待输入最多 15 分钟，收到消息才入队。普通模型状态节点和 Studio Agent 接口不变。
+- Studio 后端 CPU/Mock 测试 742 通过、1 跳过、5 未选；启动器、更新器和 Forge Neo 专项 63 通过（另有 33 个子测试通过）。H3 Remover 画布尺寸断言在同步前即与实现不符，本次未改动。

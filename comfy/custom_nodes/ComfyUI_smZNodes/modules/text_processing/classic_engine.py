@@ -34,7 +34,7 @@ class CLIPEmbeddingForTextualInversion(torch.nn.Module):
         batch_fixes = self.embeddings.fixes
         self.embeddings.fixes = None
 
-        inputs_embeds = self.wrapped(input_ids, out_dtype)
+        inputs_embeds = self.wrapped(input_ids, out_dtype=out_dtype)
 
         if batch_fixes is None or len(batch_fixes) == 0 or max([len(x) for x in batch_fixes]) == 0:
             return inputs_embeds
@@ -126,8 +126,7 @@ class ClassicTextProcessingEngine:
         return math.ceil(max(token_count, 1) / self.chunk_length) * self.chunk_length
 
     def tokenize(self, texts):
-        tokenized = self.tokenizer(texts, truncation=False, add_special_tokens=False)["input_ids"]
-        return tokenized
+        return [self.tokenizer(text, add_special_tokens=False)["input_ids"] for text in texts]
     
     def tokenize_with_weights(self, texts, return_word_ids=False):
         texts = [parse_and_register_embeddings(self, text) for text in texts]

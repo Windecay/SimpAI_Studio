@@ -1,6 +1,6 @@
-comfyui-frontend-package==1.61.17
-comfyui-workflow-templates==0.11.132
-comfyui-embedded-docs==0.5.19
+comfyui-frontend-package==1.62.3
+comfyui-workflow-templates==0.11.142
+comfyui-embedded-docs==0.5.20
 transformers==4.57.6 #4.42.4 #
 huggingface_hub==0.35.1
 diffusers>=0.36.0 #0.29.0
@@ -67,7 +67,7 @@ spandrel
 tqdm==4.67.3 #
 timm==1.0.7 #
 tiktoken==0.11.0
-tokenizers==0.22.1 #==0.19.1 #
+tokenizers==0.22.2
 packaging==25.0 #
 translators==6.0.4
 websocket-client
@@ -113,7 +113,7 @@ blind-watermark
 qrcode
 pyzbar
 transparent-background
-comfy-kitchen==0.2.43
+comfy-kitchen==0.2.44
 comfy-aimdo==0.6.2
 facexlib
 insightface

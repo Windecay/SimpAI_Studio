@@ -5105,41 +5105,22 @@ def update_history_link(user_did, local_access):
     )
 
 def update_comfyd_url(state):
+    from html import escape
+    from modules.comfyd_chat_auth import issue_entry_ticket
+
+    ticket = issue_entry_ticket(state)
+    if not ticket:
+        return ""
     listen_host = str(getattr(args_manager.args, "listen", "") or "127.0.0.1")
-    loopback_port = shared.sysinfo["loopback_port"]
-    webroot = args_manager.args.webroot
     listen_was_explicit = any(arg == "--listen" or arg.startswith("--listen=") for arg in sys.argv)
-    is_loopback_host = listen_host in ("127.0.0.1", "localhost", "::1")
-
-    if is_local_mode() and (not listen_was_explicit or is_loopback_host):
-        entry_url = f'http://127.0.0.1:{loopback_port}{webroot}/'
-        return f'<a href="{entry_url}" target="_blank">{entry_url}</a><div>Click and Entry embedded ComfyUI from here.</div>'
-
-    entry_url = f'http://{listen_host}:{loopback_port}{webroot}/'
-    user_did = state["user"].get_did() if "user" in state and state["user"] else None
-
-    entry_point = ""
-    entry_point_id = comfyd.get_entry_point_id()
-    if entry_point_id is not None and user_did:
-        try:
-            entry_point = shared.token.get_entry_point(user_did, entry_point_id) or ""
-            if not entry_point and hasattr(shared.token, "get_admin_did"):
-                admin_did = shared.token.get_admin_did()
-                if admin_did:
-                    entry_point = shared.token.get_entry_point(admin_did, entry_point_id) or ""
-            if not entry_point:
-                sys_did = state.get("sys_did") if isinstance(state, dict) else None
-                if sys_did and sys_did != user_did:
-                    entry_point = shared.token.get_entry_point(sys_did, entry_point_id) or ""
-        except Exception:
-            entry_point = ""
-
-    if not entry_point:
-        hour_key = datetime.now().strftime("%Y%m%d%H")
-        suffix = state.get("__session") or state.get("ua_hash") or (user_did or "guest")
-        entry_point = f"{hour_key}_{suffix}"
-
-    return f'<a href="{entry_url}?p={entry_point}" target="_blank">{entry_url}</a><div>Click and Entry embedded ComfyUI from here.</div>'
+    if is_local_mode() and (not listen_was_explicit or listen_host in ("localhost", "::1")):
+        listen_host = "127.0.0.1"
+    if ':' in listen_host and not listen_host.startswith('['):
+        listen_host = f'[{listen_host}]'
+    webroot = (args_manager.args.webroot or '').strip('/')
+    prefix = f'/{webroot}' if webroot else ''
+    entry_url = escape(f'http://{listen_host}:{shared.sysinfo["loopback_port"]}{prefix}/')
+    return f'<a href="{entry_url}?p={ticket}" target="_blank" rel="noopener noreferrer">{entry_url}</a><div>Click and Entry embedded ComfyUI from here.</div>'
    
 identity_introduce = '''
 <div style="line-height:1.55">
@@ -5377,20 +5358,13 @@ def update_after_identity_sub(state, lightweight_nav=False, skip_output_refresh=
     results += [gr.update(visible=False if 'preset_store' not in state else state['preset_store'])]
     results += [skip_update() if lightweight_nav else dataset_update(samples=get_preset_samples(user_did))]
     results += [skip_update() if skip_output_refresh else update_history_link(user_did, state["local_access"])]
-    if lightweight_nav:
-        results += [gr.update(visible=True, value=build_identity_introduce_html(state))]
-        results += [gr.update(visible=True)]
-        results += [gr.update(visible=is_admin or is_privileged_guest)]
-        results += [gr.update(visible=is_admin)]
-        results += [gr.update(visible=is_admin or is_privileged_guest)]
-        results += [gr.update(visible=is_admin or is_privileged_guest, value=update_comfyd_url(state))]
-    else:
-        results += [gr.update(visible=True, value=build_identity_introduce_html(state))]
-        results += [gr.update(visible=True)]
-        results += [gr.update(visible=is_admin or is_privileged_guest)]
-        results += [gr.update(visible=is_admin)]
-        results += [gr.update(visible=is_admin or is_privileged_guest)]
-        results += [gr.update(visible=is_admin or is_privileged_guest, value=update_comfyd_url(state))]
+    results += [gr.update(visible=True, value=build_identity_introduce_html(state))]
+    results += [gr.update(visible=True)]
+    results += [gr.update(visible=is_admin or is_privileged_guest)]
+    results += [gr.update(visible=is_admin)]
+    results += [gr.update(visible=is_admin or is_privileged_guest)]
+    comfyd_url = update_comfyd_url(state)
+    results += [gr.update(visible=bool(comfyd_url), value=comfyd_url)]
     if skip_system_params:
         results += [skip_update()]
     else:

@@ -160,7 +160,11 @@ def map_token_indices(raw_tokenizer, global_prompt, local_prompts):
     """
     prefixed_locals = [" " + lp for lp in local_prompts]
     full_prompt = global_prompt + "".join(prefixed_locals)
-    has_eos = getattr(raw_tokenizer, "add_eos", False)
+    has_eos = getattr(raw_tokenizer, "add_eos", None)
+    if has_eos is None:
+        # A lone special token may be BOS or EOS; only discount a shared suffix.
+        empty = raw_tokenizer("")["input_ids"]
+        has_eos = bool(empty) and raw_tokenizer("a")["input_ids"][-1:] == empty[-1:]
     eos_adj = 1 if has_eos else 0
 
     prev_len = len(raw_tokenizer(global_prompt)["input_ids"]) - eos_adj

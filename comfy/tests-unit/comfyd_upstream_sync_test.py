@@ -49,6 +49,7 @@ def test_private_compiler_rejects_conflicting_flags(entrypoint):
 @pytest.mark.parametrize("error,expected", [
     (RuntimeError("Could not acquire lock on database"), "in_use"),
     (sqlite3.OperationalError("database is locked"), "locked"),
+    (sqlite3.OperationalError("disk I/O error"), "disk_io"),
     (RuntimeError("Can't locate revision 0099"), "newer_revision"),
     (FileExistsError("folder is a file"), "path_blocked"),
     (PermissionError("not writable"), "not_writable"),

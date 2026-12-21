@@ -8,47 +8,34 @@ import logging
 log = logging.getLogger("comfyui-prompt-control")
 
 
-def replace_embeddings(max_token, prompt, replacements=None):
-    """Replaces embedding tensors in a token array and replaces them with increasing IDs past max_token"""
-
-    if replacements is None:
-        emb_lookup = []
-    else:
-        emb_lookup = replacements.copy()
-        max_token += len(emb_lookup)
-
-    def get_replacement(embedding):
-        for e, n in emb_lookup:
-            if torch.equal(embedding, e):
-                return n
-        return None
-
+def content_tokens(tokenizer, prompt, emb_lookup):
     tokens = []
-    for x in prompt:
-        row = []
-        for i in range(len(x)):
-            emb = x[i][0]
-            if not torch.is_tensor(emb):
-                row.append(emb)
+    positions = []
+    special = (tokenizer.start_token, tokenizer.end_token, tokenizer.pad_token)
+    for i, token in enumerate(t for row in prompt for t in row):
+        value = token[0]
+        if torch.is_tensor(value):
+            for n, embedding in enumerate(emb_lookup):
+                if torch.equal(value, embedding):
+                    break
             else:
-                n = get_replacement(emb)
-                if n is not None:
-                    row.append(n)
-                else:
-                    max_token += 1
-                    row.append(max_token)
-                    emb_lookup.append((emb, max_token))
-        tokens.append(row)
-    tokens = np.array(tokens)[:, 1:-1].reshape(-1)
-    return (tokens, emb_lookup)
+                n = len(emb_lookup)
+                emb_lookup.append(value)
+            value = -1 - n
+        elif (token[2] == 0 if len(token) > 2 else value in special):
+            continue
+        tokens.append(value)
+        positions.append(i)
+    return tokens, positions
 
 
-def unpad_prompt(pad_token, prompt):
-    res = np.trim_zeros(prompt, "b")
-    return np.trim_zeros(res - pad_token, "b") + pad_token
+def mask_token_id(tokenizer, text):
+    return tokenizer.tokenizer(text)["input_ids"][tokenizer.tokens_start]
 
 
 def get_sublists(super_list, sub_list):
+    if not sub_list:
+        return []
     positions = []
     for candidate_ind in (i for i, e in enumerate(super_list) if e == sub_list[0]):
         if super_list[candidate_ind : candidate_ind + len(sub_list)] == sub_list:
@@ -68,7 +55,7 @@ def cutoff_add_region(
     if start_from_masked is not None:
         clip_regions["start_from_masked"] = float(start_from_masked)
     if mask_token is not None:
-        clip_regions["mask_token"] = tokenizer.tokenizer(mask_token)["input_ids"][1]
+        clip_regions["mask_token"] = mask_token_id(tokenizer, mask_token)
     if weight is None:
         weight = 1.0
     else:
@@ -82,25 +69,21 @@ def cutoff_add_region(
     mask_token = clip_regions["mask_token"]
     log.info(f"CUT region {region_text=} {target_text=} {weight=} {strict_mask=} {start_from_masked=} {mask_token=}")
 
-    pad_token = tokenizer.end_token
+    emb_lookup = []
+    prompt_tokens, positions = content_tokens(tokenizer, base_tokens, emb_lookup)
+    mask_length = sum(map(len, base_tokens))
 
-    prompt_tokens, emb_lookup = replace_embeddings(pad_token, base_tokens)
+    def tokenize(text):
+        weighted = tokenizer.tokenize_with_weights(text, return_word_ids=True)
+        return content_tokens(tokenizer, weighted, emb_lookup)[0]
 
     for rt in region_text.split("\n"):
-        region_tokens = tokenizer.tokenize_with_weights(rt)
-        region_tokens, _ = replace_embeddings(pad_token, region_tokens, emb_lookup)
-        region_tokens = unpad_prompt(pad_token, region_tokens).tolist()
+        region_tokens = tokenize(rt)
+        regions = get_sublists(prompt_tokens, region_tokens)
 
-        # calc region mask
-        region_length = len(region_tokens)
-        regions = get_sublists(list(prompt_tokens), region_tokens)
-
-        region_mask = np.zeros(len(prompt_tokens))
+        region_mask = np.zeros((1, mask_length))
         for r in regions:
-            region_mask[r : r + region_length] = 1
-        region_mask = region_mask.reshape(-1, tokenizer.max_length - 2)
-        region_mask = np.pad(region_mask, pad_width=((0, 0), (1, 1)), mode="constant", constant_values=0)
-        region_mask = region_mask.reshape(1, -1)
+            region_mask[0, positions[r : r + len(region_tokens)]] = 1
         region_outputs.append(region_mask)
 
         # calc target mask
@@ -110,19 +93,14 @@ def cutoff_add_region(
             target = re.sub(r"(?<!\\)_", " ", target)
             target = re.sub(r"\\_", "_", target)
 
-            target_tokens = tokenizer.tokenize_with_weights(target)
-            target_tokens, _ = replace_embeddings(pad_token, target_tokens, emb_lookup)
-            target_tokens = unpad_prompt(pad_token, target_tokens).tolist()
+            target_tokens = tokenize(target)
 
             targets.extend([(x, len(target_tokens)) for x in get_sublists(region_tokens, target_tokens)])
         targets = [(t_start + r, t_start + t_end + r) for r in regions for t_start, t_end in targets]
 
-        targets_mask = np.zeros(len(prompt_tokens))
+        targets_mask = np.zeros((1, mask_length))
         for t_start, t_end in targets:
-            targets_mask[t_start:t_end] = 1
-        targets_mask = targets_mask.reshape(-1, tokenizer.max_length - 2)
-        targets_mask = np.pad(targets_mask, pad_width=((0, 0), (1, 1)), mode="constant", constant_values=0)
-        targets_mask = targets_mask.reshape(1, -1)
+            targets_mask[0, positions[t_start:t_end]] = 1
         target_outputs.append(targets_mask)
 
     # prepare output
@@ -139,10 +117,12 @@ def cutoff_add_region(
 
 
 def create_masked_prompt(weighted_tokens, mask, mask_token):
-    mask_ids = list(zip(*np.nonzero(mask.reshape((len(weighted_tokens), -1)))))
     new_prompt = copy.deepcopy(weighted_tokens)
-    for x, y in mask_ids:
-        new_prompt[x][y] = (mask_token,) + new_prompt[x][y][1:]
+    offset = 0
+    for row in new_prompt:
+        for i in np.flatnonzero(mask[0, offset : offset + len(row)]):
+            row[i] = (mask_token,) + row[i][1:]
+        offset += len(row)
     return new_prompt
 
 
@@ -157,7 +137,7 @@ def process_cuts(encode, extra, tokens):
         "weights": [],
         "strict_mask": 1.0,
         "start_from_masked": 1.0,
-        "mask_token": extra["tokenizer"].tokenizer("+")["input_ids"][1],
+        "mask_token": mask_token_id(extra["tokenizer"], "+"),
     }
 
     for cut in extra["cuts"]:
@@ -180,7 +160,7 @@ def encode_regions(clip_regions, encode, tokenizer):
     strict_mask = clip_regions["strict_mask"]
 
     # calc base embedding
-    base_embedding_full, pool = encode(base_weighted_tokens)
+    base_embedding_full, pool, *extra = encode(base_weighted_tokens)
 
     # Avoid numpy value error and passthrough base embeddings if no regions are set.
 
@@ -195,7 +175,7 @@ def encode_regions(clip_regions, encode, tokenizer):
     # mask base embeddings
     base_masked_prompt = create_masked_prompt(base_weighted_tokens, global_target_mask, mask_token)
     debug_tokens("base_masked", base_masked_prompt, tokenizer)
-    base_embedding_masked, _ = encode(base_masked_prompt)
+    base_embedding_masked = encode(base_masked_prompt)[0]
     base_embedding_start = base_embedding_full * (1 - start_from_masked) + base_embedding_masked * start_from_masked
     base_embedding_outer = base_embedding_full * (1 - strict_mask) + base_embedding_masked * strict_mask
 
@@ -207,7 +187,7 @@ def encode_regions(clip_regions, encode, tokenizer):
 
         region_prompt = create_masked_prompt(base_weighted_tokens, global_target_mask - target, mask_token)
         debug_tokens("region", region_prompt, tokenizer)
-        region_emb, _ = encode(region_prompt)
+        region_emb = encode(region_prompt)[0]
         region_emb -= base_embedding_start
         # NegPiP support:
         if region_emb.shape[1] == 2 * region_masking.shape[1]:
@@ -226,4 +206,4 @@ def encode_regions(clip_regions, encode, tokenizer):
 
     embeddings_final = base_embedding_start * embeddings_final_mask + base_embedding_outer * (1 - embeddings_final_mask)
     embeddings_final += region_embeddings
-    return embeddings_final, pool
+    return (embeddings_final, pool) + tuple(extra)

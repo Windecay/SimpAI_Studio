@@ -37,11 +37,12 @@ EXTRA_INDEX_URL = "https://pypi.tuna.tsinghua.edu.cn/simple"
 
 # Keep this list aligned with launch.py's startup package checks.
 RUNTIME_UPDATE_PACKAGES = (
-    ("comfyui-frontend-package", "1.61.17", None),
-    ("comfyui-workflow-templates", "0.11.132", None),
-    ("comfyui-embedded-docs", "0.5.19", None),
-    ("comfy-kitchen", "0.2.43", None),
+    ("comfyui-frontend-package", "1.62.3", None),
+    ("comfyui-workflow-templates", "0.11.142", None),
+    ("comfyui-embedded-docs", "0.5.20", None),
+    ("comfy-kitchen", "0.2.44", None),
     ("comfy-aimdo", "0.6.2", None),
+    ("tokenizers", "0.22.2", None),
     ("Pillow", None, ">=10.1.0"),
     ("av", "17.1.0", None),
     ("PyOpenGL", None, ">=3.1.8"),

@@ -7,6 +7,7 @@ import inspect
 import math
 import datetime
 import pickle
+import re
 from tqdm import tqdm
 
 import folder_paths
@@ -1366,16 +1367,15 @@ def _find_subsequence(seq, sub, lo, hi):
             out.append(i)
     return out
 
-def _prompt_token_weights(clip, text, strength, specials, name):
+def _prompt_token_weights(clip, text, strength, specials, name, encode=True):
     # parse (phrase:weight) terms, encode the clean prompt, locate each phrase's tokens in the conditioning.
     # returns (cond, [(cond position, value multiplier, logit bias)])
-    import re
     pattern = re.compile(r"\(([^():]+):(-?\d*\.?\d+)\)")
     terms = [(m.group(1).strip(), float(m.group(2))) for m in pattern.finditer(text)]
     tok = clip.tokenize(pattern.sub(lambda m: m.group(1), text))
     ids = [t[0] for t in next(iter(tok.values()))[0]]
-    cond = clip.encode_from_tokens_scheduled(tok)
-    cond_len = cond[0][0].shape[1]
+    cond = clip.encode_from_tokens_scheduled(tok) if encode else None
+    cond_len = cond[0][0].shape[1] if encode else len(ids)    # without the encode only right for tokenizers with no chat template
     visible_start = len(ids) - cond_len            # conditioning == ids[visible_start:]
     start, end = _krea2_user_content_span(ids, specials)
     if start is None:
@@ -1407,6 +1407,37 @@ def _prompt_token_weights(clip, text, strength, specials, name):
     pairs = [(cp, vf, kb) for cp, (vf, kb) in sorted(merged.items())]
     if pairs:
         logging.info(f"{name}: weighting {pairs}")
+    return cond, pairs
+
+_BLEND = re.compile(r"\[([^\[\]]*\|[^\[\]]*)\]")
+_BLEND_OPTION = re.compile(r"(.*?)(?::(-?\d*\.?\d+))?", re.S)
+
+def _blend_prompts(text):
+    # "[a|b:-2]" blends prompts: one prompt per option, the number is that prompt's attention bias
+    groups = [[_BLEND_OPTION.fullmatch(o.strip()).groups() for o in m.group(1).split("|")] for m in _BLEND.finditer(text)]
+    prompts = []
+    for i in range(max((len(g) for g in groups), default=1)):
+        picks = [g[i % len(g)] for g in groups]
+        options = iter(picks)
+        prompts.append((_BLEND.sub(lambda m: next(options)[0], text), sum(float(bias) for _, bias in picks if bias)))
+    return prompts
+
+def _blend_pairs(pairs, start, rows, bias):
+    # one blended prompt's token weights at its rows in the joined conditioning, its attention bias on all of them
+    weights = {p: (vf, kb) for p, vf, kb in pairs}
+    out = []
+    for p in (range(rows) if bias else weights):
+        vf, kb = weights.get(p, (1.0, 0.0))
+        out.append((start + p, vf, kb + bias))
+    return out
+
+def _blend_token_weights(clip, text, strength, specials, name):
+    # _prompt_token_weights for a prompt with [a|b] options: each option's prompt is encoded on its own and the rows are joined
+    cond, pairs = None, []
+    for prompt, bias in _blend_prompts(text):
+        c, token_pairs = _prompt_token_weights(clip, prompt, strength, specials, name)
+        pairs += _blend_pairs(token_pairs, cond[0][0].shape[1] if cond else 0, c[0][0].shape[1], bias)
+        cond = [[torch.cat([a, b], dim=1), d] for (a, d), (b, _) in zip(cond, c)] if cond else c
     return cond, pairs
 
 
@@ -1458,7 +1489,7 @@ class Krea2PromptWeight:
             "required": {
                 "clip": ("CLIP",),
                 "model": ("MODEL",),
-                "text": ("STRING", {"multiline": True, "default": "", "tooltip": "Prompt with per-token weights in parentheses, e.g. (word:-1) removes/represses a concept, (word:2) emphasizes it, plain text = 1.0. Works on Krea2 where ComfyUI's normal (word:weight) does nothing (the Qwen3-VL LLM encoder ignores it). weight<1 scales the token's attention VALUE (subtracts/removes at <0); weight>1 boosts how much the image ATTENDS to the token (adds more of it). Set sampler CFG to 1.0."}),
+                "text": ("STRING", {"multiline": True, "default": "", "tooltip": "Prompt with per-token weights in parentheses, e.g. (word:-1) removes/represses a concept, (word:2) emphasizes it, plain text = 1.0. Works on Krea2 where ComfyUI's normal (word:weight) does nothing (the Qwen3-VL LLM encoder ignores it). weight<1 scales the token's attention VALUE (subtracts/removes at <0); weight>1 boosts how much the image ATTENDS to the token (adds more of it). [cat|fox:-1] blends one prompt per option, the number is that option's attention bias. Set sampler CFG to 1.0."}),
                 "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05, "tooltip": "Global multiplier on the weighting effect. Effect compounds over all 28 blocks; lower if results break up, raise for a stronger effect. Removal (weight<0) is the reliable direction; emphasis (weight>1) works but is looser."}),
             },
         }
@@ -1467,11 +1498,11 @@ class Krea2PromptWeight:
     RETURN_NAMES = ("model", "conditioning")
     FUNCTION = "encode"
     CATEGORY = "KJNodes/experimental"
-    DESCRIPTION = "Per-token prompt weighting for Krea2 (K2) via attention value scaling. Use (word:-1) to remove a concept, (word:1.5) to emphasize one -- works through the Qwen3-VL encoder where normal weighting doesn't. Outputs the patched model + conditioning; set the sampler CFG to 1.0."
+    DESCRIPTION = "Per-token prompt weighting for Krea2 (K2) via attention value scaling. Use (word:-1) to remove a concept, (word:1.5) to emphasize one -- works through the Qwen3-VL encoder where normal weighting doesn't. [cat|fox] blends one prompt per option. Outputs the patched model + conditioning; set the sampler CFG to 1.0."
     EXPERIMENTAL = True
 
     def encode(self, clip, model, text, strength):
-        cond, weight_pairs = _prompt_token_weights(clip, text, strength, (_QWEN_IM_START, _QWEN_USER, _QWEN_NL, _QWEN_IM_END), "Krea2PromptWeight")
+        cond, weight_pairs = _blend_token_weights(clip, text, strength, (_QWEN_IM_START, _QWEN_USER, _QWEN_NL, _QWEN_IM_END), "Krea2PromptWeight")
         if not weight_pairs:
             return (model, cond)
 
@@ -1581,7 +1612,7 @@ class MossImagePromptWeight(io.ComfyNode):
             is_experimental=True,
             description="Per-token prompt weighting for MOSS-Image via attention value scaling, same approach as Krea2 Prompt Weight. "
                         "Use (word:-1) to remove a concept, (word:1.5) to emphasize one -- works through the Qwen3.5 encoder where "
-                        "normal weighting doesn't. Outputs the model + conditioning; wire both to the sampler. On a ComfyUI that "
+                        "normal weighting doesn't. [cat|fox] blends one prompt per option. Outputs the model + conditioning; wire both to the sampler. On a ComfyUI that "
                         "takes attention bias conditioning, emphasis rides on the conditioning and the model is only patched for "
                         "weights below 1.",
             inputs=[
@@ -1591,8 +1622,9 @@ class MossImagePromptWeight(io.ComfyNode):
                                 tooltip="Prompt with per-token weights in parentheses, e.g. (word:-1) removes/represses a concept, (word:2) "
                                         "emphasizes it, plain text = 1.0. Works on MOSS-Image where ComfyUI's normal (word:weight) does nothing "
                                         "(the Qwen3.5 LLM encoder ignores it). weight<1 scales the token's attention VALUE (subtracts/removes at "
-                                        "<0); weight>1 boosts how much the image ATTENDS to the token (adds more of it). Only positive conds are "
-                                        "weighted, negative prompts pass through untouched."),
+                                        "<0); weight>1 boosts how much the image ATTENDS to the token (adds more of it). [cat|fox:-1] blends one "
+                                        "prompt per option, the number is that option's attention bias. Only positive conds are weighted, negative "
+                                        "prompts pass through untouched."),
                 io.Float.Input("strength", default=1.0, min=0.0, max=4.0, step=0.05,
                                tooltip="Global multiplier on the weighting effect. Effect compounds over all 42 blocks; lower if results break "
                                        "up, raise for a stronger effect. Removal (weight<0) is the reliable direction; emphasis (weight>1) works "
@@ -1603,7 +1635,7 @@ class MossImagePromptWeight(io.ComfyNode):
 
     @classmethod
     def execute(cls, clip, model, text, strength) -> io.NodeOutput:
-        cond, pairs = _prompt_token_weights(clip, text, strength, _QWEN35_SPECIALS, "MossImagePromptWeight")
+        cond, pairs = _blend_token_weights(clip, text, strength, _QWEN35_SPECIALS, "MossImagePromptWeight")
         if not pairs:
             return io.NodeOutput(model, cond)
 
@@ -2697,3 +2729,91 @@ class PiDColorBiasCorrection:
         m = model.clone()
         m.set_model_sampler_post_cfg_function(pid_bias_post_cfg)
         return (m,)
+
+
+def _parse_block_indices(text):
+    # "3, 5, 10-12" -> [3, 5, 10, 11, 12]
+    out = set()
+    for a, b in re.findall(r'(\d+)\s*(?:-\s*(\d+))?', text):
+        lo, hi = sorted((int(a), int(b or a)))
+        out.update(range(lo, hi + 1))
+    return sorted(out)
+
+
+def _current_step_percent(transformer_options, t):
+    sigmas = transformer_options.get("sample_sigmas")
+    if sigmas is None or len(sigmas) < 2:
+        return None
+    s = t.reshape(-1)[0].to(sigmas)
+    matched = torch.isclose(sigmas, s).nonzero()
+    if len(matched) > 0:
+        idx = matched[0].item()
+    else:
+        crossing = ((sigmas[:-1] - s) * (sigmas[1:] - s) <= 0).nonzero()
+        idx = crossing[0].item() if len(crossing) > 0 else 0
+    return idx / (len(sigmas) - 1)
+
+
+class SkipDiTBlocksWrapper:
+    # APPLY_MODEL wrapper: injects skip patches per call so they override any other patch on the same block, only inside the step range
+    def __init__(self, keys, start_percent, end_percent):
+        self.start_percent = start_percent
+        self.end_percent = end_percent
+        self.hit = set()
+        self.warned = False
+        self.patches = {key: self._make_skip(key) for key in keys}
+
+    def _make_skip(self, key):
+        # every block replace call site reads its outputs back from the args dict it passed in, so returning it unchanged makes the block an identity
+        def skip(args, extra_args):
+            self.hit.add(key)
+            return args
+        return skip
+
+    def __call__(self, executor, x, t, c_concat, c_crossattn, control, transformer_options, **kwargs):
+        pct = _current_step_percent(transformer_options, t)
+        if pct is not None and not (self.start_percent <= pct <= self.end_percent):
+            return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
+
+        patches_replace = transformer_options.get("patches_replace", {})
+        dit = {**patches_replace.get("dit", {}), **self.patches}
+        transformer_options = {**transformer_options, "patches_replace": {**patches_replace, "dit": dit}}
+        self.hit.clear()
+        out = executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
+        missing = [k for k in self.patches if k not in self.hit]
+        if missing and not self.warned:
+            self.warned = True
+            logging.warning(f"SkipDiTBlocksKJ: blocks {missing} were never reached, the model has no such blocks or doesn't support DiT block replace patches")
+        return out
+
+
+class SkipDiTBlocksKJ(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="SkipDiTBlocksKJ",
+            display_name="Skip DiT Blocks KJ",
+            category="KJNodes/experimental",
+            description="Skips selected transformer blocks entirely, their compute is not run. Works on models that support ComfyUI's DiT block replace patches (Flux, Chroma, Wan, LTX, Qwen-Image, HunyuanVideo, SD3, Kandinsky5 and others), "
+                        "models without it (e.g. Lumina/Z-Image, Flux3, Krea2, HiDream) are unaffected and a warning is logged. Applies to both cond and uncond.",
+            is_experimental=True,
+            inputs=[
+                io.Model.Input("model"),
+                io.String.Input("double_blocks", default="", tooltip="Block indices to skip, comma separated, ranges allowed: '10, 12, 20-25'. This is the main block list for single-stack models like Wan, LTX and Qwen-Image."),
+                io.String.Input("single_blocks", default="", tooltip="Single-stream block indices for Flux/Chroma/HunyuanVideo, and the main block list for Qwen-Image 2.1, MOSS-Image and FIBO 2."),
+                io.Float.Input("start_percent", default=0.0, min=0.0, max=1.0, step=0.01, tooltip="Step-based sampling progress at which skipping starts."),
+                io.Float.Input("end_percent", default=1.0, min=0.0, max=1.0, step=0.01, tooltip="Step-based sampling progress at which skipping ends."),
+            ],
+            outputs=[
+                io.Model.Output(display_name="model"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, model, double_blocks, single_blocks, start_percent=0.0, end_percent=1.0) -> io.NodeOutput:
+        keys = [("double_block", i) for i in _parse_block_indices(double_blocks)] + [("single_block", i) for i in _parse_block_indices(single_blocks)]
+        if not keys:
+            return io.NodeOutput(model)
+        m = model.clone()
+        m.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.APPLY_MODEL, "skip_dit_blocks_kj", SkipDiTBlocksWrapper(keys, start_percent, end_percent))
+        return io.NodeOutput(m)

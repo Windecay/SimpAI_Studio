@@ -826,6 +826,9 @@ def refresh_comfyd_model_catalog():
 @_comfyd_synchronized
 def reset_simpleai_args():
     global args_comfyd
+    if not args_manager.args.disable_backend:
+        from modules.comfyd_chat_auth import ensure_chat_auth
+        ensure_chat_auth()
     _get_comfyd_supervisor().clear_runtime_variables()
     shared.sysinfo.update(dict(
         torch_version=torch_version,

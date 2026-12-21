@@ -396,11 +396,20 @@ async def prompt_worker_loop(q, server_instance, asset_manager, e):
         if extra_data.pop("simpai_return_gpu", False) is True:
             return_gpu = True
         for k in sensitive:
-            extra_data[k] = sensitive[k]
+            if k != '_studio_chat':
+                extra_data[k] = sensitive[k]
 
         try:
             try:
-                run = await e.execute_async(item[2], prompt_id, extra_data, item[4])
+                if '_studio_chat' in sensitive:
+                    from app.managed_chat import turn
+                    token = turn.set(sensitive['_studio_chat'])
+                    try:
+                        run = await e.execute_async(item[2], prompt_id, extra_data, item[4])
+                    finally:
+                        turn.reset(token)
+                else:
+                    run = await e.execute_async(item[2], prompt_id, extra_data, item[4])
             finally:
                 # Studio owns the GPU reservation. Offload before publishing
                 # history, never while a sibling run still uses these models.
@@ -689,6 +698,9 @@ def start_comfyui(asyncio_loop=None):
         asyncio_loop = asyncio.new_event_loop()
         asyncio.set_event_loop(asyncio_loop)
     prompt_server = server.PromptServer(asyncio_loop, asset_manager)
+    if os.environ.get('SIMPAI_CHAT_AUTH_PORT') and os.environ.get('SIMPAI_CHAT_AUTH_SECRET'):
+        from app.managed_chat import ManagedChat
+        prompt_server.managed_chat = ManagedChat(prompt_server)
 
     if args.enable_manager and not args.disable_manager_ui:
         comfyui_manager.start()
@@ -698,6 +710,9 @@ def start_comfyui(asyncio_loop=None):
         init_custom_nodes=(not args.disable_all_custom_nodes) or len(args.whitelist_custom_nodes) > 0,
         init_api_nodes=not args.disable_partner_nodes
     ))
+    if getattr(prompt_server, 'managed_chat', None):
+        chat_module = os.path.join(os.path.dirname(nodes.__file__), 'comfy_extras', 'nodes_chat.py')
+        asyncio_loop.run_until_complete(nodes.load_custom_node(chat_module, module_parent='comfy_extras'))
     disabled_nodes = governance.load_disabled_nodes(args.disabled_nodes_config) if args.disabled_nodes_config else set()
     governance.apply_disabled_nodes(disabled_nodes)
 

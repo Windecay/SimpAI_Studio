@@ -17,6 +17,17 @@ def test_diffusion_graphs_cli():
     assert parser.parse_args(["--fast", "diffusion_graphs"]).fast == [PerformanceFeature.DiffusionGraphs]
 
 
+@pytest.mark.parametrize("fast,backend,expected", [
+    ([PerformanceFeature.DiffusionGraphs], "cudaMallocAsync", True),
+    ([PerformanceFeature.DiffusionGraphs], "native", False),
+    ([], "cudaMallocAsync", False),
+])
+def test_diffusion_graphs_require_cuda_malloc(monkeypatch, fast, backend, expected):
+    monkeypatch.setattr(comfy.model_prefetch.args, "fast", fast)
+    monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: backend)
+    assert comfy.model_prefetch.diffusion_graphs_enabled() is expected
+
+
 @pytest.mark.parametrize("kind", ["qwen21", "krea2"])
 def test_graph_path_preserves_tiny_cpu_forward(monkeypatch, kind):
     monkeypatch.setattr(comfy.model_management, "in_training", True)
@@ -40,7 +51,16 @@ def test_graph_path_preserves_tiny_cpu_forward(monkeypatch, kind):
     candidate = cls(**kwargs, **common)
     candidate.load_state_dict(state)
     candidate.diffusion_graphs = True
-    torch.testing.assert_close(candidate(*inputs), reference(*inputs), rtol=0, atol=0)
+    if kind == "qwen21":
+        candidate.reset_prefix_cache(True)
+        assert not candidate.can_cache_prefix({})
+    output = candidate(*inputs)
+    torch.testing.assert_close(output, reference(*inputs), rtol=0, atol=0)
+    output.square().mean().backward()
+    if kind == "qwen21":
+        assert candidate.transformer_blocks[0].attn.to_k.weight.grad is not None
+    else:
+        assert candidate.blocks[0].attn.wq.weight.grad is not None
 
 
 @pytest.mark.parametrize("ready", [None, False, True])
@@ -68,11 +88,12 @@ def test_qwen_records_only_ready_positive_cache(monkeypatch, ready, negative, gr
     assert events == (["begin", "end"] if not negative and ready is not False else [])
 
 
-@pytest.mark.parametrize("graphs", [False, True])
-@pytest.mark.parametrize("replay", [False, True])
-@pytest.mark.parametrize("cached", [False, True])
-def test_qwen_cache_pins_surround_prefetch_and_replay(monkeypatch, graphs, replay, cached):
-    monkeypatch.setattr(comfy.model_management, "in_training", True)
+@pytest.mark.parametrize("graphs,cached,replay", [
+    (False, False, False), (False, True, False),
+    (True, False, False), (True, True, False), (True, True, True),
+])
+@pytest.mark.parametrize("slot_count", [1, 2])
+def test_qwen_prefetch_owns_all_prefix_slots_through_replay(monkeypatch, graphs, cached, replay, slot_count):
     model = QwenImage21Transformer2DModel(
         in_channels=4, out_channels=4, num_layers=2, attention_head_dim=16,
         num_attention_heads=2, context_in_dim=8, mlp_ratio=2, axes_dims_rope=(4, 6, 6),
@@ -83,6 +104,7 @@ def test_qwen_cache_pins_surround_prefetch_and_replay(monkeypatch, graphs, repla
     model.prefix_cache_enabled = True
     events = []
     active = []
+    slots = [[torch.nn.Module() for _ in model.transformer_blocks] for _ in range(slot_count)]
 
     class Cache:
         def __init__(self, slots):
@@ -94,11 +116,10 @@ def test_qwen_cache_pins_surround_prefetch_and_replay(monkeypatch, graphs, repla
         @contextmanager
         def layer(self, i, device, write):
             assert write == (not cached)
-            assert not active
-            active.append(i)
-            events.append(("pin", i))
+            assert active == [i]
+            events.append(("access", i))
             yield
-            events.append(("unpin", active.pop()))
+            events.append(("release", i))
 
         def take(self, i, device, dtype, batch_size):
             assert active == [i]
@@ -113,8 +134,8 @@ def test_qwen_cache_pins_surround_prefetch_and_replay(monkeypatch, graphs, repla
             events.append("finish")
 
     def queue(units, *args):
-        assert units == list(model.transformer_blocks)
-        return None
+        assert units == list(zip(model.transformer_blocks, *slots, strict=True))
+        return iter(units)
 
     def pop(queue, device, module, dtype=None, core=None, enable_graph=False, malloc_scope=None):
         assert malloc_scope == "block"
@@ -123,25 +144,32 @@ def test_qwen_cache_pins_surround_prefetch_and_replay(monkeypatch, graphs, repla
             events.append("drain")
         else:
             i = list(model.transformer_blocks).index(module)
-            assert active == [i]
+            assert next(queue)[0] is module
             assert enable_graph == (graphs and cached)
-            events.append(("pop", i))
-            if not replay or not cached:
+            active.append(i)
+            events.append(("pin", i))
+            if replay:
+                events.append(("replay", i))
+            else:
                 core()
+            events.append(("unpin", active.pop()))
 
     monkeypatch.setattr(qwen, "PrefixCache", Cache)
     monkeypatch.setattr(comfy.model_prefetch, "make_prefetch_queue", queue)
     monkeypatch.setattr(comfy.model_prefetch, "prefetch_queue_pop", pop)
-    x = torch.randn(1, 4, 2, 2)
-    model._forward(x, torch.ones(1), torch.randn(1, 3, 8),
-                   prefix_cache={x.device: [[SimpleNamespace(), SimpleNamespace()]]})
+    x = torch.randn(slot_count, 4, 2, 2)
+    model._forward(x, torch.ones(slot_count), torch.randn(slot_count, 2, 8),
+                   ref_latents=[x[:, :, :1, :1]], image_slots=[1], prefix_cache={x.device: slots})
     expected = []
     for i in range(2):
-        expected.extend([("pin", i), ("pop", i)])
-        if not cached:
-            expected.append(("put", i))
-        if not replay or not cached:
-            expected.append(("take", i))
+        expected.append(("pin", i))
+        if replay:
+            expected.append(("replay", i))
+        else:
+            expected.append(("access", i))
+            if not cached:
+                expected.append(("put", i))
+            expected.extend([("take", i), ("release", i)])
         expected.append(("unpin", i))
     expected.append("drain")
     if not cached:
@@ -150,7 +178,9 @@ def test_qwen_cache_pins_surround_prefetch_and_replay(monkeypatch, graphs, repla
 
 
 @pytest.mark.parametrize("graphs", [False, True])
-def test_krea_records_preparation_in_both_modes(monkeypatch, graphs):
+@pytest.mark.parametrize("training,patches", [(False, {}), (False, {"attn1_patch": [object()]}), (True, {})])
+def test_krea_records_only_unpatched_inference(monkeypatch, graphs, training, patches):
+    monkeypatch.setattr(comfy.model_management, "in_training", training)
     events = []
 
     @contextmanager
@@ -165,8 +195,8 @@ def test_krea_records_preparation_in_both_modes(monkeypatch, graphs):
     model.diffusion_graphs = graphs
     x = torch.empty(1, 4, 2, 2)
     model._forward = lambda *args, **kwargs: events.append("forward") or x
-    assert model(x, torch.ones(1), torch.empty(1, 3, 8)) is x
-    assert events == ["begin", "forward", "end"]
+    assert model(x, torch.ones(1), torch.empty(1, 3, 8), transformer_options={"patches": patches}) is x
+    assert events == (["forward"] if training or patches else ["begin", "forward", "end"])
 
 
 def test_blas_warmup_uses_requested_device(monkeypatch):

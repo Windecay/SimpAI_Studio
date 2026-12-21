@@ -13912,11 +13912,12 @@ with shared.gradio_root:
             is_admin = shared.token.is_admin(user_did)
             is_privileged_guest = is_guest and is_local_mode()
             admin_visible = is_admin or is_privileged_guest
+            comfyd_url = topbar.update_comfyd_url(state_params)
             return [
                 gr_update(visible=admin_visible),
                 gr_update(visible=is_admin),
                 gr_update(visible=admin_visible),
-                gr_update(visible=admin_visible, value=topbar.update_comfyd_url(state_params)),
+                gr_update(visible=bool(comfyd_url), value=comfyd_url),
                 topbar.update_topbar_js_params(state_params, include_canvas_catalogs=False)[0],
             ]
         except Exception as e:
@@ -13925,7 +13926,7 @@ with shared.gradio_root:
                 skip_component_update(),
                 skip_component_update(),
                 skip_component_update(),
-                skip_component_update(),
+                gr_update(visible=False, value=""),
                 skip_component_update(),
             ]
 

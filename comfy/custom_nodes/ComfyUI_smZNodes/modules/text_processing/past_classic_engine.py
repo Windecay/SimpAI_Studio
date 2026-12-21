@@ -57,11 +57,9 @@ def process_text_old(self, texts):
                     i += embedding_length_in_tokens
 
             if len(remade_tokens) > maxlen - 2:
-                vocab = {v: k for k, v in self.tokenizer.get_vocab().items()}
                 ovf = remade_tokens[maxlen - 2:]
-                overflowing_words = [vocab.get(int(x), "") for x in ovf]
-                overflowing_text = self.tokenizer.convert_tokens_to_string(''.join(overflowing_words))
-                logging.warning(f"\033[33mWarning:\033[0m too many input tokens; some ({len(overflowing_words)}) have been truncated:\n{overflowing_text}\n")
+                overflowing_text = self.tokenizer.decode(ovf)
+                logging.warning(f"\033[33mWarning:\033[0m too many input tokens; some ({len(ovf)}) have been truncated:\n{overflowing_text}\n")
 
             token_count = len(remade_tokens)
             remade_tokens = remade_tokens + [id_end] * (maxlen - 2 - len(remade_tokens))

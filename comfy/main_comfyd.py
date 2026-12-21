@@ -1241,7 +1241,8 @@ def database_failure_message(error, db_url):
     elif kind == "disk_io":
         failure = kind
         what = f"SQLite could not access the asset database '{location}' ({detail})."
-        fix = "Check for processes holding its database, WAL or SHM files and check the storage device. Keep all three files together."
+        fix = ("Check for processes holding its database, WAL or SHM files and check the storage device. Keep all three files together."
+               " / 请检查数据库、WAL 或 SHM 文件是否被占用，并检查存储设备；不要分开这三个文件。")
     elif kind in ("read_only", "unable_to_open") or isinstance(error, OSError):
         failure = "not_writable"
         what = f"ComfyUI can't create, open or write the asset database '{location}' ({detail})."
@@ -1319,6 +1320,9 @@ def start_comfyui(asyncio_loop=None, *, gpu_host=None):
         init_custom_nodes=(not args.disable_all_custom_nodes) or len(args.whitelist_custom_nodes) > 0,
         init_api_nodes=not args.disable_partner_nodes
     ))
+    if not args.multi_user and all(host in ("127.0.0.1", "::1", "localhost") for host in args.listen.split(",")):
+        chat_module = os.path.join(os.path.dirname(nodes.__file__), "comfy_extras", "nodes_chat.py")
+        asyncio_loop.run_until_complete(nodes.load_custom_node(chat_module, module_parent="comfy_extras"))
     disabled_nodes = governance.load_disabled_nodes(args.disabled_nodes_config) if args.disabled_nodes_config else set()
     governance.apply_disabled_nodes(disabled_nodes)
 

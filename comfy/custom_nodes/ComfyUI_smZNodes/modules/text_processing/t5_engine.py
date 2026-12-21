@@ -51,8 +51,7 @@ class T5TextProcessingEngine:
         
 
     def tokenize(self, texts):
-        tokenized = self.tokenizer(texts, truncation=False, add_special_tokens=False)["input_ids"]
-        return tokenized
+        return [self.tokenizer(text, add_special_tokens=False)["input_ids"] for text in texts]
 
     def encode_with_transformers(self, tokens):
         try:

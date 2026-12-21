@@ -445,9 +445,18 @@ class PromptServer():
 
         @routes.get('/ws')
         async def websocket_handler(request):
+            sid = request.rel_url.query.get('clientId', '')
+            managed = getattr(self, 'managed_chat', None)
+            chat_session = None
+            if managed and request.cookies.get(managed.cookie):
+                try:
+                    chat_session = await managed.require(request)
+                except web.HTTPForbidden:
+                    chat_session = None
+            if managed:
+                managed.claim_socket(sid, chat_session)
             ws = web.WebSocketResponse()
             await ws.prepare(request)
-            sid = request.rel_url.query.get('clientId', '')
             if _COMFY_DEBUG:
                 _dbg(
                     "ws connect begin clientId={} remote={} ua={}".format(
@@ -470,7 +479,11 @@ class PromptServer():
             self.sockets[sid] = ws
             # Store metadata separately
             self.sockets_metadata[sid] = {"feature_flags": {}}
+            if chat_session:
+                self.sockets_metadata[sid]['chat_session'] = chat_session
             self._start_ws_sender(sid, ws)
+            if managed and chat_session:
+                managed.on_socket_connected(sid, chat_session)
 
             try:
                 if _COMFY_DEBUG:
@@ -556,6 +569,8 @@ class PromptServer():
                     response.headers["Expires"] = "0"
                     return response
 
+            if getattr(self, 'managed_chat', None):
+                return await self.managed_chat.index(request)
             key_point = request.query.get("p")
             allow_loopback_bypass = is_loopback(request.remote)
             if _COMFY_DEBUG:
@@ -1218,6 +1233,8 @@ class PromptServer():
 
             running, queued = self.prompt_queue.get_current_queue_volatile()
             history = self.prompt_queue.get_history()
+            if getattr(self, 'managed_chat', None):
+                history = await self.managed_chat.visible_history(request, history)
 
             running = _remove_sensitive_from_queue(running)
             queued = _remove_sensitive_from_queue(queued)
@@ -1256,6 +1273,8 @@ class PromptServer():
 
             running, queued = self.prompt_queue.get_current_queue_volatile()
             history = self.prompt_queue.get_history(prompt_id=job_id)
+            if getattr(self, 'managed_chat', None):
+                history = await self.managed_chat.visible_history(request, history)
 
             running = _remove_sensitive_from_queue(running)
             queued = _remove_sensitive_from_queue(queued)
@@ -1311,7 +1330,8 @@ class PromptServer():
                     status=400
                 )
 
-            cancelled = _cancel_job_by_id(job_id)
+            managed = getattr(self, 'managed_chat', None)
+            cancelled = bool(managed and await managed.cancel(request, job_id)) or _cancel_job_by_id(job_id)
             return web.json_response({"cancelled": cancelled})
 
         @routes.post("/api/jobs/cancel")
@@ -1364,8 +1384,9 @@ class PromptServer():
             # that has finished or never existed is a no-op rather than a reason
             # to fail the whole batch.
             cancelled = False
+            managed = getattr(self, 'managed_chat', None)
             for jid in job_ids:
-                if _cancel_job_by_id(jid):
+                if (managed and await managed.cancel(request, jid)) or _cancel_job_by_id(jid):
                     cancelled = True
 
             return web.json_response({"cancelled": cancelled})
@@ -1382,12 +1403,18 @@ class PromptServer():
             else:
                 offset = -1
 
-            return web.json_response(self.prompt_queue.get_history(max_items=max_items, offset=offset))
+            history = self.prompt_queue.get_history(max_items=max_items, offset=offset)
+            if getattr(self, 'managed_chat', None):
+                history = await self.managed_chat.visible_history(request, history)
+            return web.json_response(history)
 
         @routes.get("/history/{prompt_id}")
         async def get_history_prompt_id(request):
             prompt_id = request.match_info.get("prompt_id", None)
-            return web.json_response(self.prompt_queue.get_history(prompt_id=prompt_id))
+            history = self.prompt_queue.get_history(prompt_id=prompt_id)
+            if getattr(self, 'managed_chat', None):
+                history = await self.managed_chat.visible_history(request, history)
+            return web.json_response(history)
 
         @routes.get("/queue")
         async def get_queue(request):
@@ -1452,6 +1479,17 @@ class PromptServer():
                     partial_execution_targets = json_data["partial_execution_targets"]
 
                 self.node_replace_manager.apply_replacements(prompt)
+                managed = getattr(self, 'managed_chat', None)
+                chat_session = None
+                if managed and isinstance(prompt, dict) and any(
+                    isinstance(node, dict) and node.get('class_type') in ('Chat', 'ChatInput') for node in prompt.values()
+                ):
+                    sid = json_data.get('client_id')
+                    if not isinstance(sid, str) or not sid:
+                        raise web.HTTPBadRequest(text='Chat requires a browser client')
+                    chat_session = await managed.require(request, sid)
+                if managed and prompt_id in managed.pending:
+                    raise web.HTTPConflict(text='Chat input pending')
 
                 existing_prompt = self.prompt_queue.get_prompt_item(prompt_id)
                 if existing_prompt is not None:
@@ -1488,7 +1526,7 @@ class PromptServer():
                     if client_id not in self.sockets and len(self.sockets) == 1:
                         old_sid = next(iter(self.sockets.keys()))
                         ws = self.sockets.get(old_sid)
-                        if ws is not None:
+                        if ws is not None and not self.sockets_metadata.get(old_sid, {}).get('chat_session'):
                             self._rekey_ws(old_sid, client_id, ws)
                             if _COMFY_DEBUG:
                                 _dbg(
@@ -1531,6 +1569,8 @@ class PromptServer():
                             sensitive[sensitive_val] = extra_data.pop(sensitive_val)
                     extra_data["create_time"] = int(time.time() * 1000)  # timestamp in milliseconds
                     queue_item = (number, prompt_id, prompt, extra_data, outputs_to_execute, sensitive)
+                    if chat_session and managed.prepare(queue_item, chat_session, request):
+                        return web.json_response({'prompt_id': prompt_id, 'number': number, 'node_errors': valid[3]})
                     existing_prompt = self.prompt_queue.put_if_absent(queue_item)
                     if existing_prompt is not None:
                         if existing_prompt[2] != prompt:
@@ -1594,6 +1634,9 @@ class PromptServer():
 
             # Check if a specific prompt_id was provided for targeted interruption
             prompt_id = json_data.get('prompt_id')
+            managed = getattr(self, 'managed_chat', None)
+            if managed and prompt_id and await managed.cancel(request, prompt_id):
+                return web.Response(status=200)
             if prompt_id:
                 currently_running, _ = self.prompt_queue.get_current_queue()
 
@@ -1972,6 +2015,12 @@ class PromptServer():
     def _get_send_targets(self, sid, event):
         if sid is None:
             return list(self.sockets.items())
+        if isinstance(sid, tuple):
+            _, raw_sid, ws, session = sid
+            if (self.sockets.get(raw_sid) is ws
+                    and self.sockets_metadata.get(raw_sid, {}).get('chat_session') == session):
+                return [(raw_sid, ws)]
+            return []
 
         ws = self.sockets.get(sid)
         if ws is not None:
@@ -2022,6 +2071,17 @@ class PromptServer():
                 # prompt may already have finished and dropped its metadata.
                 data = (data[0], {**self.workflow_metadata.get(data[1]["prompt_id"], {}), **data[1]})
 
+        if getattr(self, 'managed_chat', None) and sid is not None:
+            from app.managed_chat import turn
+            current = turn.get()
+            session = self.sockets_metadata.get(sid, {}).get('chat_session')
+            if current or session or str(event).startswith('chat.'):
+                if not session or (current and session != current[0][0]):
+                    return
+                ws = self.sockets.get(sid)
+                if ws is None:
+                    return
+                sid = ('managed', sid, ws, session)
         self.loop.call_soon_threadsafe(
             self.messages.put_nowait, (event, data, sid))
 
