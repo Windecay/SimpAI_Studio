@@ -1,9 +1,11 @@
 """Package-aware mirror selection for Studio's dependency installation entries."""
 
+import csv
 import json
 import os
 import queue
 import re
+import shutil
 import signal
 import ssl
 import subprocess
@@ -29,7 +31,7 @@ from packaging.utils import (
     parse_sdist_filename,
     parse_wheel_filename,
 )
-from packaging.version import Version
+from packaging.version import InvalidVersion, Version
 
 
 HUAWEI_INDEX_URL = "https://repo.huaweicloud.com/repository/pypi/simple"
@@ -415,6 +417,150 @@ def _run_pip(command, *, env, cwd, emit, download_timeout, window, minimum_speed
         process.stdout.close()
 
 
+def _dist_info_identity(dist_info):
+    metadata = dist_info / "METADATA"
+    name = version = None
+    if metadata.is_file():
+        try:
+            with metadata.open(encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if line.startswith("Name:") and name is None:
+                        name = line.split(":", 1)[1].strip()
+                    elif line.startswith("Version:") and version is None:
+                        version = line.split(":", 1)[1].strip()
+                    if name and version:
+                        break
+        except OSError:
+            return None
+    if not name or not version:
+        stem = dist_info.name[:-len(".dist-info")]
+        parts = stem.rsplit("-", 1)
+        if len(parts) != 2:
+            return None
+        name, version = parts
+    return canonicalize_name(name), version
+
+
+def _record_paths(dist_info):
+    record = dist_info / "RECORD"
+    if not record.is_file():
+        return []
+    paths = []
+    try:
+        with record.open(encoding="utf-8", errors="replace", newline="") as handle:
+            for row in csv.reader(handle):
+                if row and row[0]:
+                    paths.append(row[0].replace("\\", "/"))
+    except OSError:
+        return []
+    return paths
+
+
+def _resolve_target_path(target, relative):
+    try:
+        resolved = (target / relative).resolve()
+        target_root = target.resolve()
+    except (OSError, RuntimeError):
+        return None
+    allowed_roots = [target_root]
+    env_root = target_root.parent.parent
+    for name in ("Scripts", "bin"):
+        scripts_root = env_root / name
+        if scripts_root.is_dir():
+            try:
+                allowed_roots.append(scripts_root.resolve())
+            except OSError:
+                pass
+    for root in allowed_roots:
+        try:
+            resolved.relative_to(root)
+            return resolved
+        except ValueError:
+            continue
+    return None
+
+
+def _version_key(version):
+    try:
+        return (1, Version(version))
+    except InvalidVersion:
+        return (0, version)
+
+
+def cleanup_target_distributions(target, *, emit=None):
+    """Remove stale duplicate distributions left behind by pip --target installs."""
+    target_path = Path(target)
+    if not target_path.is_dir():
+        return 0
+    groups = {}
+    for dist_info in sorted(target_path.glob("*.dist-info")):
+        if not dist_info.is_dir():
+            continue
+        identity = _dist_info_identity(dist_info)
+        if identity is None:
+            continue
+        name, version = identity
+        groups.setdefault(name, []).append((version, dist_info))
+    kept_dirs = []
+    stale = []
+    for name, entries in groups.items():
+        if len(entries) == 1:
+            kept_dirs.append(entries[0][1])
+            continue
+        entries.sort(key=lambda item: _version_key(item[0]))
+        kept_dirs.append(entries[-1][1])
+        for version, dist_info in entries[:-1]:
+            stale.append((name, version, dist_info))
+    if not stale:
+        return 0
+    target_root = target_path.resolve()
+    kept_dir_roots = {path.resolve() for path in kept_dirs}
+    kept_files = set()
+    for dist_info in kept_dirs:
+        for relative in _record_paths(dist_info):
+            resolved = _resolve_target_path(target_path, relative)
+            if resolved is not None:
+                kept_files.add(resolved)
+    removed = 0
+    for name, version, dist_info in stale:
+        dist_info_root = dist_info.resolve()
+        candidates = set()
+        for relative in _record_paths(dist_info):
+            first_part = relative.split("/", 1)[0]
+            if first_part.endswith((".dist-info", ".egg-info")):
+                continue
+            resolved = _resolve_target_path(target_path, relative)
+            if resolved is not None:
+                candidates.add(resolved)
+            if "/bin/" in "/" + relative or "/Scripts/" in "/" + relative or relative.lower().endswith(".exe"):
+                legacy = target_path / "bin" / Path(relative).name
+                try:
+                    legacy = legacy.resolve()
+                    legacy.relative_to(target_root)
+                    candidates.add(legacy)
+                except (OSError, ValueError):
+                    pass
+        for path in candidates:
+            if not path.is_file() or path in kept_files:
+                continue
+            if path == dist_info_root or dist_info_root in path.parents:
+                continue
+            if any(path == kept or kept in path.parents for kept in kept_dir_roots):
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        try:
+            shutil.rmtree(dist_info)
+            removed += 1
+        except OSError:
+            pass
+    if removed and emit is not None:
+        emit(f"已清理 {removed} 个旧包元数据 / Removed {removed} stale package metadata")
+    return removed
+
+
 def install_with_routing(
     pip_args, *, primary_url, extra_url, python=sys.executable,
     python_args=("-s",), env=None, cwd=None, target=None,
@@ -469,6 +615,8 @@ def install_with_routing(
             emit(f"{source.label}: 无法启动 pip / Unable to start pip: {exc}")
             return False
         if result.returncode == 0:
+            if target:
+                cleanup_target_distributions(target, emit=emit)
             return True
         emit(f"{source.label}: {result.error}")
         if result.installing:

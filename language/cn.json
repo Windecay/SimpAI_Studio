@@ -633,6 +633,7 @@
   "Turntable FPS": "转台帧率",
   "Turntable Video CRF": "转台视频压缩质量",
   "Idol Image to 3D": "Idol 单图转 3D",
+  "Direct3D-V3 1.1 Image to 3D": "Direct3D-V3 1.1 单图转 3D",
   "Source Image": "源图片",
   "Upload a source image to generate a 3D model.": "请上传源图片，再生成 3D 模型。",
   "Output Size": "输出尺寸",

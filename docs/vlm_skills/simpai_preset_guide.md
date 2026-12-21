@@ -445,6 +445,21 @@ node leaves LoRA slot 1 available.
   in steps of 16. Higher values can recover finer surface details and require
   more memory and time during GLB extraction.
 
+## Direct3D-V3 1.1 Image to 3D
+
+- Add `Direct3D-V3` from the preset store's 3D category. Upload one clear
+  image of a complete object or character to `主体图片(1)`. No prompt is needed.
+- The preset removes the background automatically, prepares a coarse mesh
+  with Hunyuan3D 2.1, and refines the surface in the 512 and 1024 stages of
+  Direct3D-V3 1.1. Surface detail must be visible in the input; details painted
+  on the object may not become geometry.
+- Generate in the Studio main interface. The output is an untextured GLB
+  mesh. Use the cube icon in the preview to inspect and download it, or
+  find it under 3D Models in the media library.
+- Install the Direct3D-V3 1.1 package in Launcher, or download the files
+  listed as missing by Studio. The preset is discoverable in the Agent
+  catalog; mesh generation itself uses the Studio main interface.
+
 ## MiniMax H3 Preset Family
 
 - MiniMax H3 native-audio video generation, reference-image editing,

@@ -24,6 +24,13 @@
       "sections": ["Idol Image to 3D"]
     },
     {
+      "key": "direct3d_v3",
+      "title": {"en": "Direct3D-V3 1.1 Image to 3D", "cn": "Direct3D-V3 1.1 单图转 3D"},
+      "priority": 970,
+      "keywords": ["direct3d-v3", "direct3d v3", "direct3d", "3d mesh refinement", "3d网格细化", "3d 网格细化"],
+      "sections": ["Direct3D-V3 1.1 Image to 3D"]
+    },
+    {
       "key": "kandinsky_sr",
       "title": {"en": "Kandinsky Upscale", "cn": "Kandinsky 放大"},
       "priority": 965,

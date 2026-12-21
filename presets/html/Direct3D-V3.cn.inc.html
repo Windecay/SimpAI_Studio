@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Direct3D-V3 1.1 单图转 3D</title>
+  <style>body{margin:0;font:12px/1.6 sans-serif;color:#1f2937}p{margin:0}</style>
+</head>
+<body>
+  <p>在「主体图片(1)」上传一张主体完整、遮挡较少的参考图。预置会自动去背景，用 Hunyuan3D 2.1 生成粗网格，再用 Direct3D-V3 1.1 以 512 → 1024 两级细化，输出不带贴图的 GLB 几何网格。生成后点预览区的立方体查看或下载模型。</p>
+  <script>
+    if (new URLSearchParams(location.search).get('__theme') === 'dark') document.body.style.color = '#f9fafb';
+  </script>
+</body>
+</html>

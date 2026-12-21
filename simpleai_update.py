@@ -322,6 +322,13 @@ def _portable_site_packages() -> Path | None:
     return site_packages if site_packages.is_dir() else None
 
 
+def _portable_python() -> Path | None:
+    if not sys.platform.startswith("win"):
+        return None
+    python = PACKAGE_ROOT / "python_embeded" / "python.exe"
+    return python if python.is_file() else None
+
+
 @lru_cache(maxsize=1)
 def _load_package_index_router():
     module_path = STUDIO_ROOT / "modules" / "package_index_router.py"
@@ -333,12 +340,43 @@ def _load_package_index_router():
     return module.install_with_routing
 
 
+@lru_cache(maxsize=1)
+def _load_package_index_cleanup():
+    module_path = STUDIO_ROOT / "modules" / "package_index_router.py"
+    spec = importlib.util.spec_from_file_location("simpai_package_index_router_cleanup", module_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load package index router: {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.cleanup_target_distributions
+
+
+def cleanup_portable_site_packages() -> int:
+    site_packages = _portable_site_packages()
+    if site_packages is None:
+        return 0
+    cleanup = _load_package_index_cleanup()
+    removed = cleanup(site_packages, emit=print)
+    if removed:
+        importlib.invalidate_caches()
+    return removed
+
+
 def pip_install_with_retry(pip_args: list[str], *, description: str) -> bool:
     install_with_routing = _load_package_index_router()
+    portable_python = _portable_python()
+    pip_python = sys.executable
+    if portable_python is not None:
+        try:
+            same_python = Path(sys.executable).resolve() == portable_python.resolve()
+        except OSError:
+            same_python = False
+        if not same_python:
+            pip_python = str(portable_python)
 
     return install_with_routing(
         pip_args, primary_url=DEFAULT_INDEX_URL, extra_url=EXTRA_INDEX_URL,
-        cwd=str(STUDIO_ROOT), env=_make_pip_env(), target=_portable_site_packages(),
+        python=pip_python, cwd=str(STUDIO_ROOT), env=_make_pip_env(),
         description=description,
     )
 
@@ -378,6 +416,7 @@ def is_nvidia_cuda_runtime() -> bool:
 
 def update_runtime_packages() -> int:
     print_header("更新启动依赖 / Update runtime dependencies")
+    cleanup_portable_site_packages()
     failed_packages: list[str] = []
 
     for pkg_name, pkg_version, version_specifier in RUNTIME_UPDATE_PACKAGES:
@@ -445,6 +484,7 @@ def refresh_root_requirements() -> int:
         )
         return 2
 
+    cleanup_portable_site_packages()
     success = pip_install_with_retry(
         ["install", "-U", "-r", str(ROOT_REQUIREMENTS_FILE)],
         description="刷新项目根 requirements.txt / Refresh root requirements.txt",

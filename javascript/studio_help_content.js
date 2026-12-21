@@ -3275,6 +3275,26 @@
         }
       ]
     },
+    "Direct3D-V3": {
+      "intro": {
+        "en": "Turn a single image into an untextured GLB mesh. Hunyuan3D 2.1 builds the coarse shape; Direct3D-V3 1.1 refines it at 512 and 1024.",
+        "cn": "将单张图片转成不带贴图的 GLB 网格。Hunyuan3D 2.1 生成粗网格，Direct3D-V3 1.1 以 512 → 1024 两级细化。"
+      },
+      "inputs": {
+        "en": "Upload one image with a clear, unobstructed subject. The preset removes the background automatically.",
+        "cn": "在「主体图片(1)」上传一张主体完整、遮挡较少的图片。预置会自动去除背景。"
+      },
+      "steps": [
+        {
+          "en": "Add Direct3D-V3 under 3D in the preset store. Install the model package in Launcher or use Studio's missing-model prompt.",
+          "cn": "在预置商店的 3D 分类添加 Direct3D-V3。可通过启动器下载模型包，或按 Studio 的缺模型提示下载。"
+        },
+        {
+          "en": "Generate, then use the cube in the preview to inspect or download the GLB. Saved meshes are available in the media library under 3D Models.",
+          "cn": "生成后点击预览区的立方体查看或下载 GLB。也可以在作品库的「3D 模型」筛选中找到已保存的网格。"
+        }
+      ]
+    },
     "Ideogram4.6": {
       "intro": {
         "en": "Generate images from a prompt using the regular text-to-image controls. Ideogram is suitable for lettering and layout.",

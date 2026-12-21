@@ -144,6 +144,9 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
     if task_method_l == "scene_idol" and default_params.get("var_number7") in (None, 0):
         # Older inputs may carry the hidden control's zero. Use the workflow default.
         default_params.pop("var_number7", None)
+    if task_method_l == "scene_direct3d_v3":
+        # Comfy reports cumulative sampler progress across the three fixed passes.
+        total_steps = 30 + 15 + 15
     if task_method_l == "scene_unlimited_svg":
         if default_params.get("var_number") is not None:
             default_params["var_number"] = int(default_params["var_number"])
