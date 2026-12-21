@@ -3277,12 +3277,12 @@
     },
     "Direct3D-V3": {
       "intro": {
-        "en": "Turn a single image into an untextured GLB mesh. Hunyuan3D 2.1 builds the coarse shape; Direct3D-V3 1.1 refines it at 512 and 1024.",
-        "cn": "将单张图片转成不带贴图的 GLB 网格。Hunyuan3D 2.1 生成粗网格，Direct3D-V3 1.1 以 512 → 1024 两级细化。"
+        "en": "Turn one to six views into an untextured GLB mesh. Hunyuan3D 2.1 builds the coarse shape from the front; Direct3D-V3 1.1 uses all supplied views for 512 and 1024 refinement.",
+        "cn": "用一至六张视图生成无贴图的 GLB 网格。Hunyuan3D 2.1 根据正面生成粗网格，Direct3D-V3 1.1 用已上传的视图以 512 → 1024 两级细化。"
       },
       "inputs": {
-        "en": "Upload one image with a clear, unobstructed subject. The preset removes the background automatically.",
-        "cn": "在「主体图片(1)」上传一张主体完整、遮挡较少的图片。预置会自动去除背景。"
+        "en": "Upload a front view. Left, right, back, top, and bottom views are optional. Use the same subject, pose, and lighting across views. The preset removes the backgrounds automatically; additional views increase generation time.",
+        "cn": "正面图必填，左、右、背、顶、底视图可选。各图应为同一主体，姿态和光照一致。预置自动去背景，额外视图会增加生成时间。"
       },
       "steps": [
         {

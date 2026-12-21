@@ -4,7 +4,7 @@
     "_meta": {"title": "SceneInput"},
     "inputs": {
       "prompt": "", "additional_prompt": "",
-      "ip_image": "None", "ip_image1": "None", "ip_image2": "None", "ip_image3": "None",
+      "ip_image": "None", "ip_image1": "None", "ip_image2": "None", "ip_image3": "None", "ip_image4": "None",
       "inpaint_image": "None", "inpaint_mask": "None",
       "width": 512, "height": 512, "cfg": 1.0, "steps": 15,
       "var_number": 0, "var_number2": 0, "var_number3": 0, "var_number4": 0,

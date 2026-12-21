@@ -13273,6 +13273,42 @@ html.simpai-preset-nav-active #scene_resolution_override_accordion > * {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
 }
 
+/* Lay out the five Direct3D views together without moving the upload widgets. */
+#scene_input_images.sai-direct3d-view-grid {
+    container: direct3d-views / inline-size;
+    display: grid !important;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 8px !important;
+}
+
+.sai-direct3d-view-grid > :is(#scene_input_images_row_1, #scene_input_images_row_2):not([hidden]) {
+    display: contents !important;
+}
+
+.sai-direct3d-view-grid > :is(#scene_input_images_row_1, #scene_input_images_row_2) > :where(.block) {
+    grid-column: span 4;
+    min-width: 0 !important;
+    --simpai-upload-media-height: 152px;
+}
+
+.sai-direct3d-view-grid #scene_input_image4 {
+    grid-column: 3 / span 4;
+}
+
+.sai-direct3d-view-grid #scene_input_image5 {
+    grid-column: 7 / span 4;
+}
+
+@container direct3d-views (max-width: 440px) {
+    .sai-direct3d-view-grid > :is(#scene_input_images_row_1, #scene_input_images_row_2) > :where(.block) {
+        grid-column: span 6;
+    }
+
+    .sai-direct3d-view-grid #scene_input_image5 {
+        grid-column: 4 / span 6;
+    }
+}
+
 #scene_input_image1.sai-gaussian-studio-output-slot {
     border-color: rgba(148, 163, 184, 0.30) !important;
     border-style: dashed !important;

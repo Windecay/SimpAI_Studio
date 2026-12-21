@@ -2899,7 +2899,7 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
         if scene_canvas_image is None:
             message = {
                 "idol": "Upload a source image to generate a 3D model.",
-                "direct3d_v3": "Upload a source image to generate a 3D model.",
+                "direct3d_v3": "Upload a front view to generate a 3D model.",
                 "moss_reference": "Upload a character reference image.",
                 ideogram46.EDIT: ideogram46.MAIN_IMAGE_REQUIRED,
             }.get(scene_method)

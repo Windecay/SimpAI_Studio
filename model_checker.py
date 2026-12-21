@@ -4459,8 +4459,8 @@ packages = {'base_package': {'id': 1,
  },
  'direct3d_v3_package': {
      'id': 64,
-     'name': '[64]Direct3D-V3 1.1 单图转 3D 预置包',
-     'note': 'Hunyuan3D 2.1 生成粗网格，Direct3D-V3 1.1 BF16 以 512 → 1024 两级细化，输出 GLB 几何网格。',
+     'name': '[64]Direct3D-V3 1.1 图片转 3D 预置包',
+     'note': '用正面图生成粗网格，可增加左、右、背、顶、底视图参与两级细化，输出 GLB 几何网格。',
      'files': [
          'checkpoints,hunyuan_3d_v2.1.safetensors,7365943290,5f21e98a6cb99b13b5e224abaee33929570fff7af2b6a0060001559a04ba9d72,https://modelscope.cn/models/Comfy-Org/hunyuan3D_2.1_repackaged/resolve/master/hunyuan_3d_v2.1.safetensors,https://huggingface.co/Comfy-Org/hunyuan3D_2.1_repackaged/resolve/main/hunyuan_3d_v2.1.safetensors',
          'diffusion_models,direct3d_v3_1.1_512_bf16.safetensors,3041896250,3a68b77e940f4a682e91f7ae588cfd82e51d9fcd9311c81bac0a5dffe4f185d4,https://modelscope.cn/models/Comfy-Org/Direct3D-V3/resolve/master/diffusion_models/direct3d_v3_1.1_512_bf16.safetensors,https://huggingface.co/Comfy-Org/Direct3D-V3/resolve/main/diffusion_models/direct3d_v3_1.1_512_bf16.safetensors',

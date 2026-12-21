@@ -447,15 +447,19 @@ node leaves LoRA slot 1 available.
 
 ## Direct3D-V3 1.1 Image to 3D
 
-- Add `Direct3D-V3` from the preset store's 3D category. Upload one clear
-  image of a complete object or character to `主体图片(1)`. No prompt is needed.
-- The preset removes the background automatically, prepares a coarse mesh
-  with Hunyuan3D 2.1, and refines the surface in the 512 and 1024 stages of
-  Direct3D-V3 1.1. Surface detail must be visible in the input; details painted
-  on the object may not become geometry.
+- Add `Direct3D-V3` from the preset store's 3D category. A clear front view is
+  required. Left, right, back, top, and bottom are optional direction slots.
+  Use images of the same subject, pose, and lighting. No prompt is needed.
+- The preset removes backgrounds automatically, prepares a coarse mesh from
+  the front view with Hunyuan3D 2.1, and uses all supplied views at both
+  Direct3D-V3 1.1 refinement stages. Extra views increase generation time.
+  Details painted on the object may not become geometry.
 - Generate in the Studio main interface. The output is an untextured GLB
   mesh. Use the cube icon in the preview to inspect and download it, or
   find it under 3D Models in the media library.
+- In Advanced Parameters, set the three step counts independently, adjust
+  coarse mesh and refinement CFG, or choose a GLB target face count. The
+  face count is in thousands; 1000 means one million faces.
 - Install the Direct3D-V3 1.1 package in Launcher, or download the files
   listed as missing by Studio. The preset is discoverable in the Agent
   catalog; mesh generation itself uses the Studio main interface.

@@ -25,9 +25,9 @@
     },
     {
       "key": "direct3d_v3",
-      "title": {"en": "Direct3D-V3 1.1 Image to 3D", "cn": "Direct3D-V3 1.1 单图转 3D"},
+      "title": {"en": "Direct3D-V3 1.1 Image to 3D", "cn": "Direct3D-V3 1.1 图片转 3D"},
       "priority": 970,
-      "keywords": ["direct3d-v3", "direct3d v3", "direct3d", "3d mesh refinement", "3d网格细化", "3d 网格细化"],
+      "keywords": ["direct3d-v3", "direct3d v3", "direct3d", "3d mesh refinement", "3d网格细化", "3d 网格细化", "multi-view 3d", "多视图建模", "多视图转3d"],
       "sections": ["Direct3D-V3 1.1 Image to 3D"]
     },
     {

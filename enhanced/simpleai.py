@@ -266,7 +266,7 @@ class ComfyTaskParams(_NativeComfyTaskParams):
         self._user_did = user_did
 
     def convert2comfy(self, flow_name):
-        return apply_stack_inputs(self._convert2comfy(flow_name), self.get_params())
+        return self._finalize_prompt(flow_name, self._convert2comfy(flow_name), self.get_params())
 
     def convert2comfy_cached(self, flow_name, cache):
         params = self.get_params()
@@ -276,11 +276,19 @@ class ComfyTaskParams(_NativeComfyTaskParams):
             changed = {key: value for key, value in params.items() if key not in previous or previous[key] != value}
             if previous.keys() <= params.keys() and changed.keys() <= mapping.keys():
                 prompt, _info = _apply_workflow_mapping(template, changed, mapping)
-                return apply_stack_inputs(prompt, params)
+                return self._finalize_prompt(flow_name, prompt, params)
         template = self._convert2comfy(flow_name)
         mapping = self.get_key_mapped(json.dumps(template, ensure_ascii=False))
+        # Run-specific graph changes are applied after reading the cache.
         cache[flow_name] = (template, mapping, params)
-        return apply_stack_inputs(copy.deepcopy(template), params)
+        return self._finalize_prompt(flow_name, copy.deepcopy(template), params)
+
+    @staticmethod
+    def _finalize_prompt(flow_name, prompt, params):
+        if flow_name == "scene_direct3d_v3":
+            from modules.direct3d_v3 import apply_sampling_settings, apply_view_inputs
+            prompt = apply_sampling_settings(apply_view_inputs(prompt), params)
+        return apply_stack_inputs(prompt, params)
 
     def _convert2comfy(self, flow_name):
         native_error = None

@@ -5786,6 +5786,10 @@ function reconcileSceneVisibilityForPreset(system_params) {
         const shouldHide = !isScene || controls.every((name) => hidden.has(name));
         setForcedHidden(id, shouldHide);
     }
+    const sceneTaskMethod = system_params.__scene_task_method || getSceneTaskMethodFromState(
+        system_params,
+        system_params.__scene_theme || system_params.scene_theme || "",
+    );
     const sceneInputImages = gradioApp().getElementById("scene_input_images") || document.getElementById("scene_input_images");
     if (sceneInputImages) {
         const visibleImageCount = isScene
@@ -5794,6 +5798,7 @@ function reconcileSceneVisibilityForPreset(system_params) {
         sceneInputImages.dataset.simpleaiVisibleCount = String(visibleImageCount);
         sceneInputImages.classList.toggle("scene-input-images-single", visibleImageCount === 1);
         sceneInputImages.classList.toggle("scene-input-images-pair", visibleImageCount >= 2);
+        sceneInputImages.classList.toggle("sai-direct3d-view-grid", isScene && sceneTaskMethod === "direct3d_v3");
     }
     syncSceneCanvasMaskMode(system_params);
     syncSceneUploadImageLabels(isScene, hidden);
@@ -5801,10 +5806,6 @@ function reconcileSceneVisibilityForPreset(system_params) {
         const shouldHide = !isScene || controls.every((name) => hidden.has(name));
         setForcedHidden(id, shouldHide);
     }
-    const sceneTaskMethod = system_params.__scene_task_method || getSceneTaskMethodFromState(
-        system_params,
-        system_params.__scene_theme || system_params.scene_theme || "",
-    );
     const h3OutpaintControls = sceneTaskMethod === "minimax_h3_outpaint_cn";
     setForcedHidden(
         "scene_h3_outpaint_parameters",
@@ -7219,10 +7220,12 @@ function syncSceneMediaSlotLabels(state) {
         scene_reference_video: "Reference Video (Upload)",
         scene_reference_video2: "Additional Reference Video (Upload)",
         scene_canvas_image: "Upload and canvas(1)",
-        scene_input_image1: "Upload prompt image(2)",
     };
+    for (let index = 1; index <= 8; index += 1) {
+        defaults[`scene_input_image${index}`] = `Upload prompt image(${index + 1})`;
+    }
     Object.entries(defaults).forEach(([id, fallback]) => {
-        const customImageSlot = id === "scene_canvas_image" || id === "scene_input_image1";
+        const customImageSlot = id.startsWith("scene_input_image") || id === "scene_canvas_image";
         const root = document.getElementById(id === "scene_canvas_image" ? "scene_canvas" : id);
         if (customImageSlot && !labels[id] && !root?.hasAttribute("data-sai-scene-slot-label")) return;
         const label = root?.querySelector('[data-testid="block-label"], .label-wrap, label');

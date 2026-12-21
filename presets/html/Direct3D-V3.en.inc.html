@@ -6,7 +6,8 @@
   <style>body{margin:0;font:12px/1.6 sans-serif;color:#1f2937}p{margin:0}</style>
 </head>
 <body>
-  <p>Upload one image with a clear, unobstructed subject. The preset removes the background, builds a coarse mesh with Hunyuan3D 2.1, and refines it at 512 and 1024 with Direct3D-V3 1.1. The result is an untextured GLB mesh. Use the cube in the preview to inspect or download it.</p>
+  <p>Upload a clear front view. You may add left, right, back, top, and bottom views of the same subject in the same pose and lighting. The preset removes the backgrounds, builds a coarse mesh from the front view, and uses all supplied views for 512 and 1024 refinement. Extra views take more time. Use the cube in the preview to inspect or download the untextured GLB mesh.</p>
+  <p>Advanced Parameters lets you set steps for each of the three stages, CFG for the coarse mesh and refinement, and the GLB target face count. Faces are counted in thousands: 1000 means one million faces. Export does not add faces to meshes already below the target.</p>
   <script>
     if (new URLSearchParams(location.search).get('__theme') === 'dark') document.body.style.color = '#f9fafb';
   </script>
