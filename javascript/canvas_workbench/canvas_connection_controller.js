@@ -150,6 +150,15 @@
             const from = nodeCall('getNode', null, fromId);
             const to = nodeCall('getNode', null, target?.toId);
             if (!from || !to || !target || from.id === to.id) return false;
+            if (from.character_card) {
+                const port = connectState?.from === fromId ? connectState.characterPort : '';
+                if (target.kind === 'upload') {
+                    const kind = window.SimpAICanvasWorkbenchConnectionMedia.getUploadSlotMediaKind(target.slot);
+                    if (port === 'character') return /^MiniMax-H3\(R2V\)$/i.test(to.preset?.name || to.title)
+                        && ['audio', 'image'].includes(kind);
+                    if (port && port !== kind) return false;
+                } else if (target.kind !== 'text' || (port && port !== 'text')) return false;
+            }
             if (target.kind === 'upload') return (to.type === 'preset' || to.type === 'classic')
                 && (mediaCall('canNodeConnectToUploadSlot', from, target.slot)
                     || mediaCall('canPresetOutputConnectToUploadSlot', from, target.slot));
@@ -205,7 +214,8 @@
 
         function connectSourceToTarget(fromId, target, options) {
             if (!fromId || !target || !isConnectionTargetCompatible(fromId, target)) return false;
-            const opts = options || {};
+            const opts = connectState?.characterPort === 'character'
+                ? { ...options, wholeCharacter: true } : options || {};
             let name;
             let args = [fromId, target.toId, target.slot, opts];
             switch (target.kind) {
@@ -341,14 +351,17 @@
             uiCall('hideHoverPreview', undefined);
             uiCall('closePreviewSelectMenu', undefined);
             uiCall('setSuppressWheelUntil', undefined, getPerformanceNow() + 420);
+            const port = node.character_card && evt.target?.closest?.('[data-character-output]');
+            const origin = port && nodeCall('getHandleCenterWorldPoint', null, port);
             selectionCall('selectNode', undefined, node.id);
             connectState = {
                 from: node.id,
-                requireDrag: ['preset', 'classic'].includes(node.type),
+                characterPort: port?.dataset?.characterOutput,
+                requireDrag: !!port || ['preset', 'classic'].includes(node.type),
                 startClientX: evt.clientX,
                 startClientY: evt.clientY,
                 moved: false,
-                fromPoint: nodeCall('getOutputPoint', undefined, node),
+                fromPoint: origin || nodeCall('getOutputPoint', undefined, node),
                 currentPoint: clientToWorld(evt.clientX, evt.clientY)
             };
             updateTempEdge();
@@ -419,11 +432,12 @@
             const connected = !!(snapTarget && connectSourceToTarget(connectState.from, snapTarget));
             const menuWorld = clientToWorld(evt.clientX, evt.clientY);
             const pendingFromId = connectState.from;
+            const characterPort = connectState.characterPort;
             connectState = null;
             clearConnectionTargetHighlights();
             renderCall('renderTempEdge', undefined, null);
             removeConnectionListeners();
-            if (tappedOutput) return;
+            if (tappedOutput || (characterPort && !connected)) return;
             if (connected) renderCall('renderAll', undefined);
             else {
                 actionCall('setPendingConnection', undefined, pendingFromId, menuWorld);

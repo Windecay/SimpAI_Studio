@@ -1,6 +1,9 @@
 (function () {
     'use strict';
 
+    const uploadSource = (node, slot) => node?.character_card
+        ? window.SimpAICanvasWorkbenchConnectionMedia.resolveUploadSource(node, slot) : node;
+
     const TERMINAL_STATES = new Set(['finished', 'failed', 'canceled', 'skipped']);
 
     function createCanvasPresetRunRuntimeController(context) {
@@ -926,7 +929,7 @@
             const assetSources = {};
             const sourceSerializer = typeof serializer === 'function' ? serializer : serializeAssetSourceForRun;
             (Array.isArray(uploadEdges) ? uploadEdges : []).forEach((edge) => {
-                const source = getNode(edge?.from);
+                const source = uploadSource(getNode(edge?.from), edge?.slot);
                 if (source && edge?.slot) assetSources[edge.slot] = sourceSerializer(source);
             });
             return assetSources;

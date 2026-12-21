@@ -431,7 +431,7 @@ def is_mtp_component_filename(filename):
 
 def is_ple_component_filename(filename):
     stem = os.path.splitext(os.path.basename(str(filename or "")))[0].lower()
-    return bool(re.search(r"(?:^|[-_.])ple(?:$|[-_.])", stem))
+    return bool(re.search(r"(?:^|[-_.])(?:ple|ngram)(?:$|[-_.])", stem))
 
 
 def gguf_split_paths(path):
@@ -734,6 +734,13 @@ def _strata_second_choices(path, root):
     return [Path(p).relative_to(base).as_posix() for p in matches if Path(p).is_relative_to(base)]
 
 
+def _strata_ple_choices(path, root):
+    from modules.strata_components import ple_tables
+    matches = ple_tables(path)
+    base = Path(root).resolve()
+    return [Path(p).relative_to(base).as_posix() for p in matches if Path(p).is_relative_to(base)]
+
+
 def _curated_item(version, config, llm_roots, text_encoder_roots):
     backend = str(config.get("backend") or ("llamacpp" if config.get("is_llamacpp") else "transformers"))
     source_catalog = str(config.get("source_catalog") or ("LLM" if backend == "llamacpp" else "llms"))
@@ -808,8 +815,11 @@ def _curated_item(version, config, llm_roots, text_encoder_roots):
             if len(parts) == 2 and [n for n, path in checked.items() if not path] == [Path(parts[1]).name]:
                 base = Path(parts[0]).parents[len(Path(config["model_file"]).parts) - 1]
                 choices = _strata_second_choices(parts[0], base)
+                ple_choices = _strata_ple_choices(parts[0], base)
                 if choices:
                     runtime_config["strata_second_choices"] = choices
+                if ple_choices:
+                    runtime_config["strata_ple_choices"] = ple_choices
     return {
         "id": version,
         "label": label,
@@ -962,10 +972,14 @@ def _scan_gguf_items(llm_roots, claimed_paths):
             if (detected["handler"] == "Qwen4" and metadata.get("general.architecture") == "qwen4exp"
                     and (len(shard_paths) == 1 or not installed)):
                 matches = _strata_second_choices(absolute_path, root)
-                if matches is not None:
+                ple_matches = _strata_ple_choices(absolute_path, root)
+                if matches is not None or ple_matches:
                     # Only Strata can supply another name to the native loader.
                     installed = False
-                    config["strata_second_choices"] = matches
+                    if matches is not None:
+                        config["strata_second_choices"] = matches
+                    if ple_matches:
+                        config["strata_ple_choices"] = ple_matches
             label = f"{detected['family']} · {os.path.basename(relative_path)}"
             rows.append({
                 "id": version_id,
@@ -1113,7 +1127,11 @@ def build_model_catalog(
             if strata_installed:
                 for row in [*curated_ggufs, *gguf_items]:
                     choices = row["runtime_config"].get("strata_second_choices", [])
-                    if (not row["installed"] and len(choices) != 1) or row["architecture"] not in ("Qwen3.8", "Qwen4"):
+                    ple_choices = row["runtime_config"].get("strata_ple_choices", [])
+                    selected = ple_choices[0] if len(ple_choices) == 1 else (
+                        choices[0] if len(choices) == 1 else None
+                    )
+                    if (not row["installed"] and selected is None) or row["architecture"] not in ("Qwen3.8", "Qwen4"):
                         continue
                     meta = _cached_gguf_metadata(row["resolved_files"][0])
                     if meta.get("general.architecture") != "qwen4exp":
@@ -1124,10 +1142,14 @@ def build_model_catalog(
                         cfg["mmproj_file"] = f"{cfg['model']}/{cfg['mmproj_file']}"
                         cfg.pop("model_urls", None)
                         variant.update(downloadable=False, recommended=False)
-                    if choices:
-                        cfg["ple_file"] = choices[0]
+                    if len(ple_choices) == 1:
+                        cfg["ple_file"] = ple_choices[0]
+                    elif len(choices) == 1:
+                        cfg["strata_shard2_file"] = choices[0]
                         cfg.pop("model_sizes", None)
-                        variant["expected_files"] = [cfg["model_file"], choices[0]]
+                    if selected:
+                        cfg.pop("model_sizes", None)
+                        variant["expected_files"] = [cfg["model_file"], selected]
                         if cfg.get("mmproj_file"):
                             variant["expected_files"].append(cfg["mmproj_file"])
                         root = Path(row["resolved_files"][0]).parents[len(Path(cfg["model_file"]).parts) - 1]
@@ -1136,7 +1158,8 @@ def build_model_catalog(
                     cfg.update(backend="strata", is_llamacpp=False, strata_family=row["architecture"],
                                n_ctx=min(STRATA_RUNTIME_CONTEXT_DEFAULT, row["context_window"]),
                                strata_shards=[p for p in variant["expected_files"]
-                                              if p not in (cfg["model_file"], cfg.get("mmproj_file"), cfg.get("ple_file"))])
+                                              if p not in (cfg["model_file"], cfg.get("mmproj_file"),
+                                                           cfg.get("ple_file"), cfg.get("strata_shard2_file"))])
                     variant.update(id=strata_runtime.PREFIX + cfg["model_file"], aliases=[], group="Strata",
                                    backend="strata", display_label=_display_label("Strata", row["label"]))
                     items.append(variant)

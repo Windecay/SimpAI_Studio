@@ -1,6 +1,9 @@
 (function () {
     'use strict';
 
+    const resolveSlotNode = (node, slot) => node?.character_card
+        ? window.SimpAICanvasWorkbenchConnectionMedia.resolveUploadSource(node, slot) : node;
+
     function createCanvasPresetNodeRenderer(context) {
         const scope = context || {};
         const sourceObject = (name) => {
@@ -598,7 +601,7 @@
             const R_OUTPAINT = CLASSIC_OUTPAINT_DIRS || ['Left', 'Right', 'Top', 'Bottom'];
             const inputSlotsHtml = (mode === 'ip') ? Array.from({ length: ipSlots }, (_, i) => {
                 const slotKey = `ip_image_${i}`;
-                const boundNode = node.upload_slots?.[slotKey] ? getNode(node.upload_slots[slotKey]) : null;
+                const boundNode = node.upload_slots?.[slotKey] ? resolveSlotNode(getNode(node.upload_slots[slotKey]), slotKey) : null;
                 const ipType = params[`ip_type_${i}`] || R_IP_TYPES[0];
                 const ipStop = params[`ip_stop_${i}`] ?? 0.5;
                 const ipWeight = params[`ip_weight_${i}`] ?? 1.0;
@@ -768,7 +771,7 @@ ${renderMiniMaxH3StoryboardPresetController(node)}
 <div class="sai-preset-slots">
 ${uploadSlots.map((slotInfo, index) => {
             const slot = slotInfo.key;
-            const boundNode = slots[slot] ? getNode(slots[slot]) : null;
+            const boundNode = slots[slot] ? resolveSlotNode(getNode(slots[slot]), slot) : null;
             const orderHint = getSlotOrderHint(slot, node);
             return `<div class="sai-preset-slot${collapsedKeepClass(node, 'upload', slot)}" data-slot-row="${slot}" title="${escapeHtml(slotPortTitle(slot))}">
   <button type="button" class="sai-node-handle sai-node-handle-in" data-handle-in="${slot}" data-slot-index="${index}" title="${escapeHtml(slotPortButtonTitle(slot))}"></button>

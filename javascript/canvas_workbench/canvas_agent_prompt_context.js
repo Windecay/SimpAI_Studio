@@ -47,6 +47,11 @@
             return presetCall('normalizePresetName', String(value || '').trim(), value);
         }
 
+        function getUploadNode(edge) {
+            const node = getNode(edge?.from);
+            return node?.character_card ? window.SimpAICanvasWorkbenchConnectionMedia.resolveUploadSource(node, edge.slot) : node;
+        }
+
         function getNode(id) {
             return nodeCall('getNode', null, id);
         }
@@ -87,7 +92,7 @@
             if (node) {
                 uploadEdges.forEach((edge) => {
                     const kind = presetCall('getUploadSlotMediaKind', '', edge?.slot || '');
-                    const sourceNode = getNode(edge?.from);
+                    const sourceNode = getUploadNode(edge);
                     const asset = sourceNode?.type === 'result' ? getSelectedResultAsset(sourceNode) : sourceNode?.asset;
                     if (!assetIsAvailable(asset)) return;
                     if (kind === 'image') imageIds.add(edge.from);
@@ -147,7 +152,7 @@
                 uploadEdges.forEach((edge) => {
                     const kind = presetCall('getUploadSlotMediaKind', '', edge?.slot || '');
                     if (!['image', 'video', 'audio'].includes(kind)) return;
-                    addDescriptor(kind, edge?.slot || '', getNode(edge?.from));
+                    addDescriptor(kind, edge?.slot || '', getUploadNode(edge));
                 });
             } else {
                 const refs = referenceCall('normalizeCanvasAgentReferences', []);

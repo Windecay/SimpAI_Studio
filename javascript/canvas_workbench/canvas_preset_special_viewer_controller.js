@@ -1,6 +1,9 @@
 (function () {
     'use strict';
 
+    const uploadSource = (node, slot) => node?.character_card
+        ? window.SimpAICanvasWorkbenchConnectionMedia.resolveUploadSource(node, slot) : node;
+
     function createCanvasPresetSpecialViewerController(context) {
         const scope = context?.presetSpecialViewerSource || context || {};
         const domSource = scope.domSource || {};
@@ -57,7 +60,7 @@
             const slots = node?.upload_slots || {};
             const preferredSlots = ['scene_canvas_image', 'scene_input_image1', 'scene_input_image2', 'scene_input_image3', 'scene_input_image4', 'scene_input_image5', 'scene_input_image6', 'scene_input_image7', 'scene_input_image8'];
             for (const slot of preferredSlots) {
-                const source = getNode(slots[slot]);
+                const source = uploadSource(getNode(slots[slot]), slot);
                 if (!source) continue;
                 const asset = source.type === 'result' ? getSelectedResultAsset(source) : source.asset;
                 const src = safeAssetDisplaySrc(asset, asset?.thumb || asset?.preview_url || asset?.data_url || '');
@@ -140,7 +143,7 @@
                 const slot = slotInfo.key;
                 const row = nodeEl.querySelector(`[data-slot-row="${cssEscape(slot)}"]`);
                 if (!row) return;
-                const boundNode = node.upload_slots?.[slot] ? getNode(node.upload_slots[slot]) : null;
+                const boundNode = node.upload_slots?.[slot] ? uploadSource(getNode(node.upload_slots[slot]), slot) : null;
                 const label = row.querySelector('b');
                 if (label) label.textContent = boundNode ? (boundNode.title || boundNode.id) : notConnectedText();
             });

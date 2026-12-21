@@ -61,6 +61,7 @@
 
         function renderNodeHtml(node, options) {
             if (nodeEffectiveRenderMode(node, options) === 'overview') return renderNodeOverviewHtml(node);
+            if (node.type === 'character_card' || node.source?.kind === 'character_card') return renderCharacterCardNodeHtml(node);
             if (node.type === 'config') return renderConfigNodeHtml(node);
             if (node.type === 'classic') return renderClassicNodeHtml(node);
             if (node.type === 'preset') return renderPresetNodeHtml(node);
@@ -92,6 +93,48 @@
             return renderImageNodeHtml(node);
         }
 
+        function renderCharacterCardNodeHtml(node) {
+            const card = node.character_card;
+            const disabled = isNodeLocked(node) ? 'disabled' : '';
+            const media = kind => (node.card_media || []).filter(asset => asset.mime?.startsWith(kind + '/'));
+            const current = kind => media(kind)[node.card_selection?.[kind] || 0];
+            const src = asset => escapeHtml(safeAssetDisplaySrc(asset, asset.preview_url || ''));
+            const portrait = current('image'), sound = current('audio');
+            const port = (kind, label) => `<label>${label}<button type="button" class="sai-node-handle sai-node-handle-out"
+                data-handle-out="${kind}" data-character-output="${kind}" title="${label} · ${t('Drag to connect','拖动连接')}" ${disabled}></button></label>`;
+            const selector = kind => {
+                const asset = current(kind);
+                const n = media(kind).length;
+                const arrow = step => n > 1 ? `<button type="button" data-node-action="character-cycle:${kind}:${step}" ${disabled}>${step < 0 ? '‹' : '›'}</button>` : '';
+                return `<div class="sai-card-file">${arrow(-1)}<span>${escapeHtml(asset.name || card.name)}</span>${n > 1 ? ((node.card_selection?.[kind] || 0)+1)+'/'+n : ''}${arrow(1)}</div>`;
+            };
+            return `<div class="sai-node-head"><span class="sai-node-kind">${t('Character','角色卡')}</span>
+                <span class="sai-node-title">${escapeHtml(node.title)}</span>${renderNodeStateBadges(node)}
+                <button type="button" data-node-action="delete" title="${t('Delete','删除')}">×</button></div>
+                <div class="sai-character-panel">
+                    <div class="sai-card-tools"><div>
+                        <button type="button" data-node-action="pick-character" ${disabled}><i class="fa-solid fa-address-card"></i> ${card ? t('Change character','更换角色卡') : t('Choose character','选择角色卡')}</button>
+                        ${card ? `<button type="button" data-node-action="character-h3" ${disabled}>＋ ${t('H3 Reference','H3 全能参考')}</button>` : ''}
+                    </div>
+                    ${card ? `<div class="sai-card-ports">
+                        ${port('character',t('Full card · H3','整卡 · H3'))}
+                        ${portrait ? port('image',t('Character portrait','立绘')) : ''}
+                        ${sound ? port('audio',t('Audio','音频')) : ''}
+                        ${port('text',t('Character description','描述'))}
+                    </div>` : ''}</div>
+                    ${!card ? `<button type="button" class="sai-card-empty" data-node-action="pick-character" ${disabled}><i class="fa-regular fa-address-card"></i>${t('Open character library','打开角色卡库')}</button>` : `
+                    ${portrait ? `${selector('image')}<img class="sai-card-portrait" draggable="false" src="${src(portrait)}" alt="${escapeHtml(card.name)}">` : ''}
+                    ${sound ? `<div class="sai-card-player">
+                        ${selector('audio')}
+                        <audio preload="metadata" src="${src(sound)}"></audio>
+                        <div class="sai-card-wave"><div></div><input type="range" min="0" max="1000" value="0" aria-label="${t('Seek','音频进度')}"></div>
+                        <div class="sai-card-transport"><time>0:00</time>
+                        <button type="button" aria-label="${t('Play or pause','播放或暂停')}"><i class="fa-solid fa-play"></i></button>
+                        <time>–:––</time></div></div>` : ''}
+                    <section><strong>${t('Character description','角色描述')}</strong><div>${escapeHtml([card.appearance,card.voice_description].filter(Boolean).join('\n') || '—')}</div></section>`}
+                </div>`;
+        }
+
         function renderNodeOverviewHtml(node) {
             const kind = overviewNodeKindLabel(node);
             const asset = overviewNodeAsset(node);
@@ -119,6 +162,7 @@ ${outputKind ? renderOverviewPort({ kind: outputKind, title: overviewOutputTitle
         }
 
         function overviewNodeKindLabel(node) {
+            if (node.type === 'character_card') return t('Character', '角色卡');
             if (isQwenTtsNode(node)) return 'TTS';
             if (node.type === 'config') return configLabelForKind(node.config_kind);
             if (node.type === 'classic') return t('Classic', '经典');

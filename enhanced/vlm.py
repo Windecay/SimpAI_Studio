@@ -1234,6 +1234,7 @@ class VLM:
             return [rel for _, rel, path in curated_gguf_files(config_data, config.paths_LLM) if not path]
         if backend == "strata":
             return [name for name in [config_data["model_file"], *config_data["strata_shards"],
+                                      config_data.get("strata_shard2_file"),
                                       config_data.get("mmproj_file"), config_data.get("ple_file")]
                     if name and not find_model_in_dirs(config.paths_LLM, name)]
         if backend == "comfy_textgen":

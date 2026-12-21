@@ -214,7 +214,7 @@ def kinds(jobs, chat, sources):
 
 def vision_parts(jobs, chat, sources, types):
     import io
-    from modules.standalone_jobs import samples, webp, video_frames
+    from modules.standalone_jobs import samples, video_review_images, webp
     from PIL import Image
     # Reserve at least one slot for every visual attachment, up to four in total.
     remaining = 4 - sum(kind != "audio" for kind in types)
@@ -231,14 +231,20 @@ def vision_parts(jobs, chat, sources, types):
             else:
                 urls = [image_url(*resolve(jobs, chat, source))]
         else:
-            frames = (video_frames(jobs.references.get(chat, source["local"], content=True)[0])
-                      if "local" in source else samples(*resolve(jobs, chat, source)))
+            raw = (jobs.references.get(chat, source["local"], content=True)[0]
+                   if "local" in source else
+                   resolve(jobs, chat, source)[0].asset(
+                       resolve(jobs, chat, source)[1]["asset_id"])[0])
+            sheets = [sheet for sheet, _ in video_review_images(raw, max(1, min(remaining, 4)))]
             try:
-                urls = [webp(frame, 960) for frame in frames][:remaining + 1]
+                urls = [webp(sheet, 1600) for sheet in sheets]
             except (ValueError, OSError, ImportError):
                 urls = []
-            remaining -= max(0, len(urls) - 1)
-            yield {"type": "text", "text": f"Reference {i}: {len(urls)} sampled video frames, in time order. No audio."}
+            remaining -= len(urls)
+            yield {"type": "text", "text": (
+                f"Reference {i}: adaptive chronological video samples across {len(urls)} "
+                "time-ordered contact sheets. No audio."
+            )}
         for url in urls:
             yield {"type": "image_url", "image_url": {"url": url}}
 

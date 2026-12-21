@@ -179,6 +179,19 @@
             }));
         }
 
+        function buildCharacterCardNode(world, options) {
+            const opts = options || {};
+            const position = world || { x: 0, y: 0 };
+            const size = defaultNodeSize('character_card');
+            return {
+                id: uid('character_card'), type: 'character_card',
+                x: Math.round(Number(position.x || 0)), y: Math.round(Number(position.y || 0)),
+                w: Number(opts.w || size.w || 260), h: Number(opts.h || size.h || 320),
+                title: opts.title || t('Character Card Reference', '角色卡参考'),
+                character_card: null, card_media: [], source: { kind: 'character_card' }
+            };
+        }
+
         function buildNoteNode(world, options) {
             const opts = options || {};
             const position = world || { x: 0, y: 0 };
@@ -300,6 +313,7 @@
         }
 
         return {
+            buildCharacterCardNode,
             buildWildcardsHelperNode,
             buildWildcardsHelperStatePatch,
             buildMediaBrowserNode,

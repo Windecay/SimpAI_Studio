@@ -194,16 +194,18 @@ def session(config, roots, *, n_ctx, mtp=None, keep=True, cancelled=None, contro
         model = _resolve(roots, config["model_file"])
         projector = _resolve(roots, config.get("mmproj_file"))
         ple = _resolve(roots, config.get("ple_file"))
+        selected_shard2 = _resolve(roots, config.get("strata_shard2_file"))
         draft = _resolve(roots, config.get("mtp_file")) if mtp and config.get("strata_family") == "Qwen4" else None
         policy = "auto" if mtp is None else "mtp" if mtp else "off"
         vector = strata_vectors.available(model, control_vector)
         enabled = bool(control_vector)
-        spec = dict(model_path=model, projector=projector, shard2=ple, mtp=draft,
+        spec = dict(model_path=model, projector=projector, shard2=selected_shard2,
+                    ple_gguf=ple, mtp=draft,
                     drafting=policy, context_size=n_ctx)
         if vector:
             spec["vector"] = vector
         files = tuple((p, os.stat(p).st_mtime_ns, os.stat(p).st_size)
-                      for p in (model, projector, ple, draft, *(_resolve(roots, name)
+                      for p in (model, projector, selected_shard2, ple, draft, *(_resolve(roots, name)
                                 for name in config.get("strata_shards", ()))) if p)
         identity = files, n_ctx, policy, vector
         if strata_shared.enabled():

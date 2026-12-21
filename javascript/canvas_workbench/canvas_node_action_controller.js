@@ -29,6 +29,9 @@
             if (['xy_matrix', 'xyz_matrix'].includes(node?.type) && call('handleXyzMatrixAction', node, action, evt)) return;
             if (node?.type === 'result' && call('handleResultInspectorAction', node, action, actionElement, evt)) return;
             if (call('handleTimelineAction', action, node, actionElement)) return;
+            if (action === 'pick-character') return call('pickCharacter', node);
+            if (action === 'character-h3') return call('applyCharacterH3', node);
+            if (String(action).startsWith('character-cycle:')) return call('cycleCharacterMedia', node, ...action.split(':').slice(1));
             if (action === 'toggle-collapse') {
                 const targetIds = selectedNodeIds().has(node.id) ? call('getSelectedNodeIdList') : [node.id];
                 setSelectedNodeId(node.id);

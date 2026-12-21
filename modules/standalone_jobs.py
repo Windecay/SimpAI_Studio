@@ -124,7 +124,7 @@ class Journal:
 
 
 def samples(studio, asset):
-    """Bound video review to three actual frames; never give a model a file path."""
+    """Decode an image or the full bounded adaptive video sample set."""
     from PIL import Image, ImageOps
     raw, mime = studio.asset(asset["asset_id"])
     if mime != asset["mime"]:
@@ -139,26 +139,40 @@ def samples(studio, asset):
 
 
 def video_frames(raw):
-    from PIL import Image
-    if raw:
-        # Native video codecs and their imports can stall the entire embedded
-        # interpreter. Keep the Agent HTTP server and its GPU queue responsive.
-        with tempfile.TemporaryDirectory() as directory:
-            path = os.path.join(directory, "output.mp4")
-            with open(path, "xb") as stream:
-                stream.write(raw)
-            decoder = os.path.join(os.path.dirname(__file__), "standalone_video_frames.py")
-            try:
-                subprocess.run([sys.executable, "-I", "-B", decoder, path], timeout=25, check=True,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            except subprocess.SubprocessError as exc:
-                raise ValueError("video frame extraction failed") from exc
-            for index in range(3):
-                frame = os.path.join(directory, f"{index}.webp")
-                if os.path.isfile(frame):
-                    with Image.open(frame) as image:
-                        yield image.convert("RGB")
+    from modules.standalone_video_sampling import sample
+    frames, _ = sample(raw)
+    yield from frames
+
+
+def video_review_images(raw, max_images=4):
+    """Build chronological contact sheets for visual review without exposing paths."""
+    from modules.prompt_actions import _build_contact_sheet
+    from modules.standalone_video_sampling import sample
+    import numpy as np
+    frames, metadata = sample(raw)
+    timestamps = metadata.get("timestamps") or []
+    if not frames:
+        return []
+    groups = min(max(1, int(max_images)), len(frames))
+    result = []
+    for index in range(groups):
+        start = (len(frames) * index) // groups
+        end = (len(frames) * (index + 1)) // groups
+        if end <= start:
+            continue
+        segment_frames = frames[start:end]
+        segment_times = timestamps[start:end]
+        keep = min(8, len(segment_frames))
+        selected = [round(value) for value in np.linspace(0, len(segment_frames) - 1, keep)]
+        sheet = _build_contact_sheet(
+            [segment_frames[pos] for pos in selected],
+            [segment_times[pos] for pos in selected],
+        )
+        if sheet is not None:
+            from PIL import Image
+            result.append((Image.fromarray(sheet).convert("RGB"),
+                           [segment_times[pos] for pos in selected]))
+    return result
 
 
 def webp_bytes(image, size):
@@ -198,7 +212,7 @@ class Jobs:
         if not agent.remote and options.get("tuning"):
             profile["tuning"] = options["tuning"]
         if not agent.remote:
-            for key in ("shard2", "mtp", "dflash2"):
+            for key in ("shard2", "ple_gguf", "mtp", "dflash2"):
                 if options.get(key):
                     profile[key] = options[key]
             if options.get("manual_projector"):
@@ -1983,7 +1997,12 @@ class Jobs:
                 if asset["mime"].startswith("audio/"):
                     continue
                 try:
-                    for image in samples(studio, asset):
+                    if asset["mime"].startswith("video/"):
+                        raw, mime = studio.asset(asset["asset_id"])
+                        visual_frames = [image for image, _ in video_review_images(raw, 4)]
+                    else:
+                        visual_frames = list(samples(studio, asset))
+                    for image in visual_frames:
                         dimensions.append(f"{image.width}x{image.height}")
                         frames.append({"type": "image_url", "image_url": {"url": webp(image, 960)}})
                         if len(frames) == 4:

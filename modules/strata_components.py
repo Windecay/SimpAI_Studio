@@ -7,10 +7,12 @@ from modules import vlm_model_catalog as catalog
 
 
 PLE = "per_layer_token_embd.weight"
+PLE_BLOCK_BYTES = {2: 18, 3: 20, 6: 22, 7: 24, 8: 34, 20: 18, 30: 64}
 COMPONENT_ERRORS = {
     "vector_incompatible", "vector_unavailable", "vector_conflict",
     "missing_shard", "ambiguous_shard", "invalid_shard", "missing_projector",
     "missing_mtp", "invalid_mtp", "missing_dflash", "invalid_dflash", "unsupported_dflash",
+    "unsupported_ple",
 }
 
 
@@ -29,7 +31,7 @@ def index(path):
         return {}, {}
 
 
-def _matches(first, second, *, manual=False):
+def _matches_split(first, second, *, manual=False):
     meta, tensors = first
     other, extra = index(second)
     total = meta.get("split.tensors.count")
@@ -47,8 +49,31 @@ def _matches(first, second, *, manual=False):
     if not table or table["shape"] != [128, 160003584]:
         return False
     # Bytes per 32 elements for the PLE formats accepted by Strata's GGUF loader.
-    block = {2: 18, 6: 22, 7: 24, 8: 34, 20: 18, 30: 64}.get(table["type"])
+    block = PLE_BLOCK_BYTES.get(table["type"])
     return bool(block and table["n_bytes"] >= 128 * 160003584 // 32 * block)
+
+
+def _matches_ple(first, second):
+    """Return whether ``second`` is a standalone Qwen4 PLE/n-gram table.
+
+    External tables such as ``Qwen4-35B-A3B-ngram-BF16.gguf`` intentionally do
+    not carry the split.no/split.count metadata of a normal ``-00002-of-00002``
+    shard.  They are still valid when the PLE tensor itself has the Qwen4
+    geometry and a format understood by the Strata loader.
+    """
+    meta, _ = first
+    other, extra = index(second)
+    if other.get("general.architecture") not in (None, "qwen4exp"):
+        return False
+    table = extra.get(PLE)
+    if not table or table["shape"] != [128, 160003584]:
+        return False
+    block = PLE_BLOCK_BYTES.get(table["type"])
+    if not block or table["n_bytes"] < 128 * 160003584 // 32 * block:
+        return False
+    # A PLE sidecar must not also contain model tensors.  This catches a
+    # different full model that happens to expose a similarly shaped tensor.
+    return not (set(extra) - {PLE}) and meta.get("general.architecture") == "qwen4exp"
 
 
 def second_shards(model, selected=None):
@@ -73,7 +98,7 @@ def second_shards(model, selected=None):
         if not path.is_file():
             raise ValueError("missing_shard")
         if (path.suffix.lower() != ".gguf" or path == model or path.name == model.name
-                or not _matches(first, path, manual=True)):
+                or not _matches_split(first, path, manual=True)):
             raise ValueError("invalid_shard")
         return [str(path)]
     matches = set()
@@ -87,7 +112,39 @@ def second_shards(model, selected=None):
             if (header.get("general.architecture") not in (None, "qwen4exp")
                     or header.get("split.no", 1) != 1):
                 continue
-            if _matches(first, path):
+            if _matches_split(first, path):
+                matches.add(str(path.resolve()))
+    return sorted(matches, key=str.casefold)
+
+
+def ple_tables(model, selected=None):
+    """Find external PLE/n-gram tables for a Qwen4 model.
+
+    This is deliberately separate from :func:`second_shards`: callers must
+    never pass a BF16/Engram table through the standard split-shard path.
+    """
+    model = Path(model)
+    first = index(model)
+    meta = first[0]
+    if (meta.get("general.architecture") != "qwen4exp"
+            or meta.get("qwen4exp.embedding_length") != 2048):
+        if selected:
+            raise ValueError("invalid_ple")
+        return []
+    if selected:
+        path = Path(selected).resolve()
+        if not path.is_file():
+            raise ValueError("missing_ple")
+        if (path.suffix.lower() != ".gguf" or path == model
+                or not _matches_ple(first, path)):
+            raise ValueError("invalid_ple")
+        return [str(path)]
+    matches = set()
+    for folder in (model.parent, model.parent / "ngram", model.parent / "ple"):
+        for path in folder.glob("*.gguf"):
+            if path == model or not path.is_file() or path.with_name(path.name + ".part").exists():
+                continue
+            if _matches_ple(first, path):
                 matches.add(str(path.resolve()))
     return sorted(matches, key=str.casefold)
 
@@ -96,6 +153,8 @@ def model_files(spec):
     """All consumers must use the actual second path instead of the inferred filename."""
     if spec.get("shard2"):
         return [spec["model_path"], spec["shard2"]]
+    if spec.get("ple_gguf"):
+        return [spec["model_path"]]
     return catalog.gguf_split_paths(spec["model_path"])
 
 
@@ -109,6 +168,10 @@ def weight_files(spec):
             paths.extend(str(path / name) for name in ("dense.bin", "dense.txt", "experts.bin", "draft_vocab.bin"))
         else:
             paths.append(str(path))
+    if spec.get("ple_gguf") and str(Path(spec["ple_gguf"]).resolve()) not in {
+        str(Path(path).resolve()) for path in paths
+    }:
+        paths.append(spec["ple_gguf"])
     return paths
 
 

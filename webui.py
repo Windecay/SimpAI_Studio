@@ -15226,6 +15226,7 @@ def _canvas_workbench_standalone_html(request: Request):
         webpath("css/fa_all.min_6.5.2.css"),
         webpath("css/font_awesome_fix.css"),
         webpath("css/tag_cart.css"),
+        webpath("css/visual_prompt_editor.css"),
         webpath("css/infinite_canvas_workbench.css"),
     ]
     script_paths = [
@@ -15247,6 +15248,7 @@ def _canvas_workbench_standalone_html(request: Request):
         webpath("javascript/papaparse.min_5.4.1.js"),
         webpath("javascript/sortable.min_1.15.2f.js"),
         webpath("javascript/tag_cart.js"),
+        webpath("javascript/visual_prompt_editor.js"),
         webpath("javascript/pose_studio_editor.js"),
         webpath("javascript/gaussian_studio_editor.js"),
         webpath("javascript/liveportrait_expression_editor.js"),

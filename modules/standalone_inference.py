@@ -1,5 +1,6 @@
 """Local Agent model discovery and construction, shared by both scheduling modes."""
 import hashlib
+import inspect
 import json
 from pathlib import Path
 
@@ -52,8 +53,10 @@ def models(roots):
     for row in catalog._scan_gguf_items(roots, set()):
         cfg = row["runtime_config"]
         choices = cfg.get("strata_second_choices")
+        ple_choices = cfg.get("strata_ple_choices")
         if not row["installed"] and choices is None:
-            continue
+            if not ple_choices:
+                continue
         path = Path(row["resolved_files"][0]).resolve()
         meta = catalog._cached_gguf_metadata(str(path))
         if not meta.get("general.architecture") or catalog.is_ple_component_filename(path):
@@ -68,6 +71,7 @@ def models(roots):
         parts = catalog.gguf_split_paths(path)
         if choices is None and len(parts) == 2:
             seconds = [parts[1]]
+        ples = [str(root / p) for p in ple_choices or ()]
         projector = next((p for p in row["resolved_files"] if catalog.is_visual_component_filename(p)), "")
         builtin = choices is None and path.name.casefold() == qwen4_unbound.FIRST.casefold()
         if builtin:
@@ -83,7 +87,9 @@ def models(roots):
                           family=row["architecture"], context=capacity(meta), builtin=builtin,
                           engines=engines, projector=projector, mtp=builtin or bool(mtp), mtp_path=mtp,
                           control_vector=strata_vectors.available(path) if "strata" in engines else "",
-                          shard2_choices=seconds, needs_shard2=choices is not None and len(seconds) != 1,
+                          shard2_choices=seconds, ple_gguf_choices=ples,
+                          needs_shard2=choices is not None and len(seconds) != 1 and len(ples) != 1,
+                          needs_ple_gguf=bool(ple_choices) and len(ples) != 1,
                           dflash2_choices=packs))
     items.sort(key=lambda row: not row["builtin"])
     return items
@@ -134,7 +140,7 @@ def model_spec(options, ctx):
     engine = options.get("engine", "strata")
     if engine not in ("strata", "llamacpp"):
         raise ValueError("engine")
-    if engine != "strata" and options.get("control_vector"):
+    if engine != "strata" and (options.get("control_vector") or options.get("ple_gguf")):
         raise ValueError("vector_incompatible")
     model = Path(options["model"]).resolve(strict=True)
     if (not model.is_file() or model.suffix.lower() != ".gguf" or catalog.is_visual_component_filename(model)
@@ -147,13 +153,56 @@ def model_spec(options, ctx):
     if meta.get("general.architecture") == "controlvector":
         raise ValueError("model_component")
     shard2 = None
-    if engine == "strata" and (options.get("shard2") or meta.get("general.architecture") == "qwen4exp"):
-        matches = components.second_shards(model, options.get("shard2"))
-        if matches is not None:
+    ple_gguf = None
+    if engine == "strata" and (options.get("shard2") or options.get("ple_gguf")
+                               or meta.get("general.architecture") == "qwen4exp"):
+        selected_shard = options.get("shard2")
+        selected_ple = options.get("ple_gguf")
+        if selected_shard and selected_ple:
+            raise ValueError("invalid_shard")
+        if selected_shard:
+            if not Path(selected_shard).is_file():
+                raise ValueError("missing_shard")
+            try:
+                matches = components.second_shards(model, selected_shard)
+            except ValueError:
+                matches = None
+                selected_ple = selected_shard
+            if matches is not None:
+                shard2 = matches[0]
+            else:
+                try:
+                    ple_gguf = components.ple_tables(model, selected_ple)
+                except ValueError as exc:
+                    raise ValueError("invalid_shard") from exc
+                if len(ple_gguf) != 1:
+                    raise ValueError("invalid_shard")
+                ple_gguf = ple_gguf[0]
+        elif selected_ple:
+            matches = components.ple_tables(model, selected_ple)
             if len(matches) != 1:
-                raise ValueError("ambiguous_shard" if matches else "missing_shard")
-            shard2 = matches[0]
-    if not shard2 and not all(Path(p).is_file() for p in parts):
+                raise ValueError("invalid_ple")
+            ple_gguf = matches[0]
+        else:
+            matches = components.second_shards(model)
+            if matches is not None:
+                if len(matches) != 1:
+                    # A single external table is a useful fallback when no
+                    # standard split shard was found.
+                    ple_matches = components.ple_tables(model)
+                    if len(matches) == 0 and len(ple_matches) == 1:
+                        ple_gguf = ple_matches[0]
+                    else:
+                        raise ValueError("ambiguous_shard" if matches else "missing_shard")
+                else:
+                    shard2 = matches[0]
+            elif not all(Path(p).is_file() for p in parts):
+                ple_matches = components.ple_tables(model)
+                if len(ple_matches) == 1:
+                    ple_gguf = ple_matches[0]
+                elif len(ple_matches) > 1:
+                    raise ValueError("ambiguous_ple")
+    if not shard2 and not ple_gguf and not all(Path(p).is_file() for p in parts):
         raise ValueError("missing_shard")
     limit = capacity(meta)
     if limit and ctx > limit:
@@ -193,7 +242,7 @@ def model_spec(options, ctx):
             width = components.index(model)[0].get("qwen4exp.embedding_length")
             if mtp.is_file() and catalog._cached_gguf_metadata(mtp).get("general.architecture") == "controlvector":
                 raise ValueError("invalid_mtp")
-            if (mtp == model or str(mtp) == shard2 or
+            if (mtp == model or str(mtp) in (shard2, ple_gguf) or
                     not (mtp.is_dir() and width != 2048 or mtp.is_file() and width != 2560 and mtp.suffix.lower() == ".gguf")):
                 raise ValueError("invalid_mtp")
             policy, mtp = "mtp", str(mtp)
@@ -204,7 +253,7 @@ def model_spec(options, ctx):
                 raise ValueError("invalid_mtp")
         if policy == "dflash2":
             spec["dflash2"] = components.dflash_pack(model, options.get("dflash2"))
-        spec.update(shard2=shard2, drafting=policy, mtp=mtp)
+        spec.update(shard2=shard2, ple_gguf=ple_gguf, drafting=policy, mtp=mtp)
     return spec
 
 
@@ -269,13 +318,22 @@ def create_client(spec, *, snapshots=False, cache_dir=None):
     factory = Strata
     dflash2 = params.pop("dflash2", None)
     vector = params.pop("vector", None)
+    ple_gguf = params.pop("ple_gguf", None)
+    if ple_gguf:
+        try:
+            supports_ple = "ple_gguf" in inspect.signature(Strata).parameters
+        except (TypeError, ValueError):
+            supports_ple = False
+        if not supports_ple:
+            raise ValueError("unsupported_ple")
+        params["ple_gguf"] = ple_gguf
     if vector:
         strata_vectors.selection(vector, strata_vectors.family(params["model_path"]))
     if params.get("drafting") == "dflash2":
         if not dflash2 or params.get("mtp"):
             raise ValueError("missing_dflash")
         params["drafting"] = "off"  # Never pack the embedded MTP alongside DFlash2.
-    if settings.keys() - {"vision_gpu"} or dflash2 or vector:
+    if settings.keys() - {"vision_gpu"} or dflash2 or vector or ple_gguf:
         # 1.0.1 starts the native server AFTER prepare() returns. The temporary
         # config is private to this client; never change site-packages or the pack.
         if not hasattr(Strata, "_directory") or not hasattr(Strata, "prepare"):

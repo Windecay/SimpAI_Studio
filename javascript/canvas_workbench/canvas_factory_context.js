@@ -113,7 +113,7 @@
             'buildTextNodeStatePatch', 'buildTranslationStatePatch', 'buildTextMergeStatePatch',
             'buildWd14StatePatch', 'buildTagCartStatePatch', 'buildTagCartSizePatch'
         ]);
-        expose('auxNode', 'null', ['buildWildcardsHelperNode', 'buildMediaBrowserNode', 'buildNoteNode']);
+        expose('auxNode', 'null', ['buildWildcardsHelperNode', 'buildMediaBrowserNode', 'buildCharacterCardNode', 'buildNoteNode']);
         expose('auxNode', 'object', [
             'buildWildcardsHelperStatePatch', 'buildMediaBrowserStatePatch', 'buildNoteStatePatch'
         ]);

@@ -91,7 +91,11 @@
         function renderNodeInspector(node) {
             if (!node) return '';
             let html = '';
-            if (node.type === 'classic') html = renderNodeKind('classic', node);
+            if (node.type === 'character_card' || node.source?.kind === 'character_card') {
+                html = `<h3>${t('Audiovisual character','视听角色卡')}</h3><p>${escapeHtml(node.title)}</p>
+                    <p>${t('Drag a port directly to an input. Connect the full card to an H3 Reference image or audio input.', '将立绘、音频或描述端口直接连到对应输入。整卡端口可连到 H3 全能参考的图片或音频输入。')}</p>`;
+            }
+            else if (node.type === 'classic') html = renderNodeKind('classic', node);
             else if (node.type === 'config') html = renderConfigInspector(node);
             else if (node.type === 'preset') html = renderNodeKind('preset', node);
             else if (node.type === 'result') html = renderNodeKind('result', node);

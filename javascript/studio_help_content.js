@@ -3403,17 +3403,27 @@
     },
     "MOSS-Reference": {
       "intro": {
-        "en": "Generate a new scene for one anime character. The reference supplies the face, hair, and outfit; the prompt sets the pose, framing, and setting. No separate style-reference mode.",
-        "cn": "用一张二次元角色图生成新场景。角色的脸、发型和服装来自参考图，动作、构图与背景由提示词决定。没有单独的画风参考模式。"
+        "en": "Use SnapRef Moss to draw one anime character in a new scene. The reference guides the face, hair and outfit; comma-separated English tags describe the pose, framing and setting. There is no separate style-reference mode.",
+        "cn": "用 SnapRef Moss 将参考图里的角色画到新场景。参考图提供脸、发型和服装；用逗号分隔的英文标签描述动作、构图和背景。没有单独的画风参考模式。"
       },
       "inputs": {
-        "en": "Use a single character against a plain white background, preferably in a neutral pose. No mask or second image is needed. The workflow fits the reference into a 448 × 448 white square.",
-        "cn": "建议上传白底、自然站姿的单人图，无需蒙版或第二张图。工作流会等比缩放并用白底填到 448×448。"
+        "en": "Upload one picture to Character Reference Image, preferably a single character in a neutral pose on white. No mask or second image is needed. Large references are scaled down proportionally to about 0.5 megapixels; small images are not enlarged. Set the output size separately.",
+        "cn": "在“角色参考图”上传一张单人图，建议白底、自然站姿，无需蒙版或第二张图。较大的参考图会等比缩小到约 50 万像素，小图不放大。成图尺寸单独设置。"
       },
       "keyPoint": {
-        "en": "LoRA 1 defaults to the character-reference LoRA at weight 1.0. Use slot 2 or later for compatible style LoRAs. Write comma-separated English tags for the new scene. Reference guidance is separate: 2.5 favors likeness, and 1.0 gives the prompt more freedom. Check the eyes, accessories, and requested pose.",
-        "cn": "角色参考 LoRA 默认在第 1 位，权重为 1.0；画风 LoRA 从第 2 位起添加。用逗号分隔的英文标签描述新场景。角色参考引导单独调节：2.5 偏向角色相似度，1.0 更容易跟随提示词。注意检查眼睛、配饰和所要求的动作。"
-      }
+        "en": "Character Reference Strength defaults to 1.0 (range: 0 to 2). Raise it for a closer likeness, or try 0.5 to 0.75 when changing clothes. The workflow loads the SnapRef Moss adapter without using a LoRA slot. Compatible style LoRAs can use slot 1 or the LoRA Stack.",
+        "cn": "“角色参考强度”默认 1.0，范围 0～2。提高强度会更贴近参考图；想换装可先试 0.5～0.75。工作流自动加载 SnapRef Moss 适配器，不占 LoRA 槽；兼容的画风 LoRA 可用第 1 槽或 LoRA 堆栈。"
+      },
+      "notes": [
+        {
+          "en": "The default output is 672 × 896. Choose a preset size or enter the width and height in 16-pixel increments.",
+          "cn": "默认成图为 672 × 896。可选择预设尺寸，也可按 16 像素步长手动设置宽高。"
+        },
+        {
+          "en": "With the optional matting component available, SnapRef Moss can separate the character from the background. Otherwise the reference background can influence the result. Check the eyes, accessories and requested pose after generation.",
+          "cn": "抠图组件可用时，SnapRef Moss 可从背景中分离人物；否则参考图的背景也可能影响成图。生成后注意检查眼睛、配饰和动作。"
+        }
+      ]
     },
     "Kandinsky-ImageSR": {
       "intro": {

@@ -21,6 +21,7 @@
         const buildProjectNodeAppendPatch = (...args) => call(projectSource, 'buildProjectNodeAppendPatch', {}, ...args);
         const buildWildcardsHelperNode = (...args) => call(factorySource, 'buildWildcardsHelperNode', null, ...args);
         const buildMediaBrowserNode = (...args) => call(factorySource, 'buildMediaBrowserNode', null, ...args);
+        const buildCharacterCardNode = (...args) => call(factorySource, 'buildCharacterCardNode', null, ...args);
         const buildNoteNode = (...args) => call(factorySource, 'buildNoteNode', null, ...args);
         const buildTranslationNode = (...args) => call(factorySource, 'buildTranslationNode', null, ...args);
         const buildTagCartNode = (...args) => call(factorySource, 'buildTagCartNode', null, ...args);
@@ -81,6 +82,18 @@
             mutate({ inspector: true });
             refreshMediaBrowserNode(node).catch((err) => warn('[SimpAI Canvas] media browser node refresh failed', err));
             showToast(t('Media Browser node added.', '已添加媒体浏览器节点。'));
+            return node;
+        }
+
+        function addCharacterCardNode(world, options) {
+            const opts = options || {};
+            if (opts.history !== false) pushHistory('Add character card reference node');
+            const node = buildCharacterCardNode(world, opts);
+            placeNodeAvoidingOverlap(node, world || viewportCenterWorld());
+            Object.assign(getProject(), buildProjectNodeAppendPatch(getProject(), node));
+            selectAuxNode(node.id, true);
+            mutate({ inspector: true });
+            showToast(t('Character Card reference node added.', '已添加角色卡参考节点。'));
             return node;
         }
 
@@ -279,7 +292,7 @@
             return selector;
         }
 
-        return { addWildcardsHelperNode, addMediaBrowserNode, addNoteNode, addTranslationNode, addTagCartNode,
+        return { addWildcardsHelperNode, addMediaBrowserNode, addCharacterCardNode, addNoteNode, addTranslationNode, addTagCartNode,
             addClassicNode, addPresetNode, addStyleSelectorNode,
             ensureStyleSelectorForPreset,
             addWd14Node, addVlmNode, addMaskNode, addTextNode, addTextMergeNode, addManualOutputNode };

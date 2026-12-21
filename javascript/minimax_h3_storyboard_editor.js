@@ -458,6 +458,11 @@
         const text = String(raw || '').trim();
         const compact = text.toLowerCase().replace(/[^a-z0-9]+/g, '');
         if (compact.includes('ref2va') || compact.includes('reference') || compact.includes('ref2v') || compact.includes('r2v') || compact.includes('r2c') || compact.includes('minimaxh3avatar') || compact.includes('minimaxh3motion')) return MODE_REF2VA;
+        // Standalone Studio presets often expose only their display name or
+        // task method here. Treat H3 reference/edit families as reference mode
+        // so a character card can contribute its portrait instead of being
+        // rejected as an unsupported text-only input.
+        if (compact.includes('minimaxh3') && /(?:edit|swap|remover|outpaint|transition|loop|upscale|region|pose)/.test(compact)) return MODE_REF2VA;
         if (compact.includes('fl2va') || compact.includes('firstlast')) return MODE_FL2VA;
         if (compact.includes('l2va') || compact.includes('lastframe')) return MODE_L2VA;
         if (compact.includes('frameanchor')) return inventory.image_count >= 2 ? MODE_FL2VA : MODE_I2VA;
@@ -2538,7 +2543,15 @@
         const director = directorPromptContext();
         const options = currentSceneOptions(source);
         const hidden = director ? new Set() : sceneHiddenSlots(source);
-        const limits = options.mode === MODE_T2VA ? { image: 0, audio: 0 }
+        // Character cards are reference media.  R2C is normalized to Ref2VA by
+        // the H3 editor, so it must keep the full identity-image capacity too.
+        // L2VA also accepts one optional identity image when a card is inserted.
+        const state = languageState(source);
+        const presetHint = [state.__preset, state.preset, state.__scene_task_method, state.task_method]
+            .filter(Boolean).join(' ').toLowerCase();
+        const imageEditPreset = /qwen(?:2\.1|21)|image.?edit|qwenedit|flux2.?kleinedit|krea2.?imageedit/.test(presetHint);
+        const limits = imageEditPreset ? { image: 9, audio: 0 }
+            : options.mode === MODE_T2VA ? { image: 0, audio: 0 }
             : options.mode === MODE_REF2VA ? { image: 9, audio: 3 }
                 : { image: options.mode === MODE_FL2VA ? 2 : 1, audio: 0 };
         const images = ['scene_canvas_image', ...Array.from({ length: 8 }, (_, index) => `scene_input_image${index + 1}`)];

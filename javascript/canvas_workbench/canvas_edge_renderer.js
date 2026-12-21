@@ -157,8 +157,11 @@
             return getHandleWorldPoint(selector, nodeId);
         }
 
-        function getOutputPoint(node) {
-            const selector = '[data-node-id="' + escapeSelectorValue(node.id) + '"] [data-handle-out]';
+        function getOutputPoint(node, edge) {
+            const port = edge && node.character_card && (edge.character_port || (edge.type === 'text'
+                ? 'text' : window.SimpAICanvasWorkbenchConnectionMedia.getUploadSlotMediaKind(edge.slot)));
+            const selector = '[data-node-id="' + escapeSelectorValue(node.id) + '"] ' +
+                (port ? '[data-character-output="' + escapeSelectorValue(port) + '"]' : '[data-handle-out]');
             const measured = getHandleWorldPoint(selector, node.id);
             if (measured) return measured;
             const size = call(nodeSource, 'defaultNodeSize', { w: 0 }, node.type) || { w: 0 };
@@ -471,7 +474,7 @@
                 if (!fromNode || !toNode) continue;
                 if (!call(geometrySource, 'shouldRenderEdgeInViewport', false, edge, fromNode, toNode, renderWindow)) continue;
                 visibleEdgeCount += 1;
-                const from = getCachedOutputPoint(fromNode, pointCache);
+                const from = fromNode.character_card ? getOutputPoint(fromNode, edge) : getCachedOutputPoint(fromNode, pointCache);
                 const to = getCachedInputPoint(toNode, edge.slot, edge.type, pointCache);
                 if (useCanvasEdges) {
                     canvasEdgeRecords.push(createEdgeCanvasRecord(edge, from, to));
@@ -575,7 +578,7 @@
                     missingVisibleEdge = true;
                     break;
                 }
-                const from = getCachedOutputPoint(fromNode, pointCache);
+                const from = fromNode.character_card ? getOutputPoint(fromNode, edge) : getCachedOutputPoint(fromNode, pointCache);
                 const to = getCachedInputPoint(toNode, edge.slot, edge.type, pointCache);
                 path.setAttribute('d', call(geometrySource, 'curvePath', '', from, to));
                 updated += 1;

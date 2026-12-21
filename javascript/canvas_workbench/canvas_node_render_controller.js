@@ -224,7 +224,7 @@
                 nodeEl.classList.toggle('is-locked', isNodeLocked(node));
                 nodeEl.classList.toggle('is-ignored', isNodeIgnored(node));
                 nodeEl.classList.toggle('is-collapsed', isNodeCollapsed(node));
-                nodeEl.classList.toggle('is-image-frameless', isImageNodeFrameless(node));
+                nodeEl.classList.toggle('is-image-frameless', node.source?.kind !== 'character_card' && isImageNodeFrameless(node));
                 nodeEl.classList.toggle('is-running', isNodeVisuallyRunning(node));
                 nodeEl.classList.toggle('is-scheduler-blocked', isNodeSchedulerBlocked(node));
                 nodeEl.classList.toggle('is-scheduler-waiting', isNodeSchedulerWaiting(node));

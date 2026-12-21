@@ -1,5 +1,6 @@
 """Short-lived decoder for the standalone Agent. No service or model imports."""
 from pathlib import Path
+import json
 import sys
 
 
@@ -21,5 +22,24 @@ def extract(path):
         video.release()
 
 
+def extract_adaptive(path):
+    """Run the shared Studio sampler in a disposable decoder process."""
+    from PIL import Image
+    from modules.video_prompt_sampling import sample_video
+
+    frames, metadata = sample_video(path)
+    if not frames or len(frames) != len(metadata.get("timestamps", [])):
+        raise ValueError(metadata.get("error") or "No video frames could be decoded")
+    for index, frame in enumerate(frames):
+        Image.fromarray(frame).save(path.with_name(f"sample-{index}.webp"),
+                                    format="WEBP", quality=83)
+    path.with_name("sampling.json").write_text(json.dumps(metadata), encoding="utf-8")
+
+
 if __name__ == "__main__":
-    extract(Path(sys.argv[1]))
+    if len(sys.argv) == 3 and sys.argv[2] == "adaptive":
+        # Isolated Python does not put the Studio repository on sys.path.
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        extract_adaptive(Path(sys.argv[1]))
+    else:
+        extract(Path(sys.argv[1]))

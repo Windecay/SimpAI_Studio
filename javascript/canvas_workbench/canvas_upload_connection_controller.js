@@ -31,12 +31,12 @@
         const allowedSlots = node => visibleSlots(node).map(item => item.key);
         const isLocked = node => !!call(nodeSource, 'isNodeLocked', false, node);
 
-        function writeUploadConnection(fromId, to, slot, producerId) {
+        function writeUploadConnection(fromId, to, slot, producerId, characterPort) {
             call(edgeSource, 'filterProjectEdges', undefined,
                 edge => !(edge.type === 'upload' && edge.to === to.id && edge.slot === slot));
             if (producerId) call(edgeSource, 'ensureGenerateEdge', undefined, producerId, fromId);
             call(edgeSource, 'appendProjectEdge', undefined,
-                call(edgeSource, 'buildCanvasEdge', null, 'upload', { from: fromId, to: to.id, slot }));
+                call(edgeSource, 'buildCanvasEdge', null, 'upload', { from: fromId, to: to.id, slot, ...(characterPort ? { character_port: characterPort } : {}) }));
             call(slotSource, 'applyPresetUploadSlotPatch', undefined, to, slot, fromId);
         }
 
@@ -88,7 +88,7 @@
                 return;
             }
             if (!options || !options.silent) call(historySource, 'pushHistory', undefined, 'Connect upload edge');
-            writeUploadConnection(fromId, to, slot);
+            writeUploadConnection(fromId, to, slot, null, options?.characterPort);
             call(slotSource, 'syncResolutionConfigForPresetInputs', undefined, to);
             call(selectionSource, 'selectConnectionNode', undefined, toId);
             call(renderSource, 'refreshPresetSpecialNodeDom', undefined, to, { syncViewer: true });

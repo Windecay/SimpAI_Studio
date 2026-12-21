@@ -46,8 +46,6 @@
         function isMiniMaxH3PresetNode(node) {
             if (!node || node.type !== 'preset') return false;
             const schema = call('getPresetSchema', {}, node) || {};
-            const hidden = Array.isArray(schema.disvisible) ? schema.disvisible : String(schema.disvisible || '').split(',').map((item) => item.trim());
-            if (hidden.includes('minimax_h3_storyboard_control')) return false;
             if (String(node.runtime?.engine_type || schema.engine_type || '').toLowerCase() === 'image') return false;
             const taskMethod = String(call('getPresetThemeInfo', {}, node)?.task_method || node.runtime?.task_method || '').toLowerCase();
             if (/minimax_h3_(?:r2i|upscale|region)(?:_|$)/.test(taskMethod)) return false;

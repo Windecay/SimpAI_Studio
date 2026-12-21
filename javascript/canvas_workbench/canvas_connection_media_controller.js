@@ -1,6 +1,22 @@
 (function () {
     'use strict';
 
+    function getUploadSlotMediaKind(slotKey) {
+        const key = String(slotKey || '').toLowerCase();
+        if (key.includes('audio')) return 'audio';
+        if (key.includes('video')) return 'video';
+        return 'image';
+    }
+
+    // A card is one graph node. Project its selected output only at the consumer boundary.
+    function resolveUploadSource(node, slot) {
+        if (!node?.character_card) return node;
+        const kind = getUploadSlotMediaKind(slot);
+        const media = (node.card_media || []).filter(item => item.mime?.startsWith(kind + '/'));
+        const asset = media[node.card_selection?.[kind] || 0];
+        return asset ? { ...node, type: kind, asset } : null;
+    }
+
     function createCanvasConnectionMediaController(context) {
         const scope = context?.connectionMediaSource || context || {};
         const batchSource = scope.batchSource || {};
@@ -9,12 +25,6 @@
         const call = (sourceObject, name, fallback, ...args) => typeof sourceObject?.[name] === 'function'
             ? sourceObject[name](...args)
             : fallback;
-        function getUploadSlotMediaKind(slotKey) {
-            const key = String(slotKey || '').toLowerCase();
-            if (key.includes('audio')) return 'audio';
-            if (key.includes('video')) return 'video';
-            return 'image';
-        }
         const batchAnyCanConnectToSlot = (node, slotKey) => !!call(
             batchSource,
             'batchAnyCanConnectToSlot',
@@ -31,6 +41,7 @@
 
         function canNodeConnectToUploadSlot(node, slotKey) {
             const kind = getUploadSlotMediaKind(slotKey);
+            if (node?.character_card) return !!resolveUploadSource(node, slotKey);
             if (node?.type === 'batch_any') return batchAnyCanConnectToSlot(node, slotKey);
             const asset = node?.type === 'result' ? getSelectedResultAsset(node) : node?.asset;
             const mime = String(asset?.mime || '').toLowerCase();
@@ -94,6 +105,6 @@
     window.SimpAICanvasWorkbenchConnectionMedia = Object.assign(
         {},
         window.SimpAICanvasWorkbenchConnectionMedia || {},
-        { createCanvasConnectionMediaController }
+        { createCanvasConnectionMediaController, resolveUploadSource, getUploadSlotMediaKind }
     );
 })();

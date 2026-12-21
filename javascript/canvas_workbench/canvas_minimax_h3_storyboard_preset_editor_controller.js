@@ -78,6 +78,8 @@
             const project = call(projectSource, 'getProject', {});
             const api = call(editorSource, 'getVisualPromptApi', null);
             const mode = call(nodeSource, 'h3StoryboardModeForPreset', 'T2VA', target);
+            // Ref2VA includes MiniMax-H3(R2C): character cards may contribute
+            // up to nine identity images and three standalone audio references.
             const limits = mode === 'T2VA' ? { image: 0, audio: 0 }
                 : mode === 'Ref2VA' ? { image: 9, audio: 3 }
                     : { image: mode === 'FL2VA' ? 2 : 1, audio: 0 };

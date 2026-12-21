@@ -1,5 +1,5 @@
-html:has(body > .sai-vpe-backdrop), body:has(> .sai-vpe-backdrop) { overflow: hidden !important; overscroll-behavior: none; }
-html:has(body > .sai-vpe-backdrop) { scrollbar-gutter: stable; }
+html:has(.sai-vpe-backdrop), body:has(.sai-vpe-backdrop) { overflow: hidden !important; overscroll-behavior: none; }
+html:has(.sai-vpe-backdrop) { scrollbar-gutter: stable; }
 .sai-vpe-backdrop { position: fixed; inset: 0; z-index: 2147483500; background: color-mix(in srgb, var(--background-fill-secondary) 75%, transparent); display: grid; place-items: center; padding: 16px; color: var(--body-text-color); accent-color: var(--button-primary-background-fill); font: 14px/1.5 var(--font, sans-serif); letter-spacing: 0; overflow: auto; overscroll-behavior: contain; }
 .sai-vpe-backdrop * { box-sizing: border-box; }
 .sai-vpe-backdrop [hidden] { display: none !important; }
@@ -135,4 +135,81 @@ html:has(body > .sai-vpe-backdrop) { scrollbar-gutter: stable; }
     .sai-vpe-detail { width: 100%; border-left: 0; border-top: 1px solid var(--border-color-primary); }
     .sai-vpe-dialog footer { padding: 8px; align-items: flex-start; }
     .sai-vpe-dialog footer .sai-vpe-actions { flex-shrink: 0; }
+}
+
+.sai-vpe-backdrop.is-canvas-character-library {
+    --background-fill-primary: var(--sai-canvas-panel);
+    --background-fill-secondary: var(--sai-canvas-surface);
+    --body-text-color: var(--sai-canvas-text);
+    --body-text-color-subdued: var(--sai-canvas-muted);
+    --border-color-primary: var(--sai-canvas-border);
+    --input-background-fill: var(--sai-canvas-viewport);
+    --button-primary-background-fill: var(--sai-canvas-accent);
+    --button-primary-border-color: var(--sai-canvas-accent);
+    --button-primary-text-color: var(--sai-canvas-on-accent);
+    --button-secondary-background-fill: var(--sai-canvas-surface);
+    --button-secondary-text-color: var(--sai-canvas-text);
+    --block-background-fill: var(--sai-canvas-surface);
+    z-index: 2147483647;
+    padding: 12px;
+    color: var(--sai-canvas-text);
+    background: var(--sai-canvas-bg);
+}
+.sai-vpe-backdrop.is-canvas-character-library .sai-vpe-dialog {
+    width: min(1520px, 100%);
+    height: min(900px, 96dvh);
+}
+.sai-vpe-backdrop.is-canvas-character-library .sai-vpe-body {
+    display: grid;
+    grid-template-columns: minmax(270px, 320px) minmax(0, 1fr);
+    overflow: hidden;
+}
+.sai-vpe-backdrop.is-canvas-character-library .sai-vpe-library {
+    width: auto;
+    min-height: 0;
+    border-right: 1px solid var(--border-color-primary);
+    border-bottom: 0;
+}
+.sai-vpe-backdrop.is-canvas-character-library .sai-vpe-main {
+    display: none;
+}
+.sai-vpe-backdrop.is-canvas-character-library .sai-vpe-detail {
+    width: auto;
+    min-height: 0;
+    border-top: 0;
+    border-left: 1px solid var(--border-color-primary);
+}
+.sai-vpe-backdrop.is-canvas-character-library .sai-vpe-dialog footer {
+    min-height: 58px;
+    padding: 10px 16px;
+    align-items: center;
+}
+.sai-vpe-library-empty {
+    min-height: 100%;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 14px;
+}
+.sai-vpe-library-empty > i {
+    color: var(--body-text-color-subdued);
+    font-size: 28px;
+}
+@media (max-width: 800px) {
+    .sai-vpe-backdrop.is-canvas-character-library .sai-vpe-body {
+        display: flex;
+        flex-direction: column;
+        overflow-y: auto;
+    }
+    .sai-vpe-backdrop.is-canvas-character-library .sai-vpe-library {
+        flex: none;
+        max-height: 38dvh;
+        border-right: 0;
+        border-bottom: 1px solid var(--border-color-primary);
+    }
+    .sai-vpe-backdrop.is-canvas-character-library .sai-vpe-detail {
+        flex: 1 0 auto;
+        border-left: 0;
+        border-top: 1px solid var(--border-color-primary);
+    }
 }

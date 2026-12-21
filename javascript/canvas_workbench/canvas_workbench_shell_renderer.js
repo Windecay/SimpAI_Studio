@@ -127,6 +127,7 @@
     ${sideButton('add-wildcards-helper', 'fa-dice', t('Add Wildcards Helper node', '添加通配符小助手节点'))}
     ${sideButton('add-translation', 'fa-language', t('Add translation node', '添加翻译节点'))}
     ${sideButton('add-tag-cart', 'sai-tag-cart-glyph', t('Add Tag Cart node', '添加标签选择器节点'))}
+    ${sideButton('add-character-card', 'fa-address-card', t('Add Character Card reference node', '添加角色卡参考节点'))}
     ${sideButton('add-wd14', 'sai-wd14-glyph', t('Add WD14 node', '添加 WD14 节点'))}
     ${sideButton('add-vlm', 'sai-vlm-glyph', t('Add VLM node', '添加 VLM 节点'))}
     ${sideButton('add-qwen-tts', 'fa-microphone-lines', t('Add Qwen TTS node', '添加 Qwen TTS 节点'))}
@@ -142,6 +143,7 @@
     ${sideButton('add-group', 'fa-object-group', t('Add area group', '添加区域分组'))}
     </div></details>
     ${sideButton('import-files', 'fa-folder-open', t('Import image / video / audio', '导入图像 / 视频 / 音频'))}
+    ${sideButton('open-character-library', 'fa-address-card', t('Open Character Card library', '打开角色卡库'))}
     ${sideButton('media-browser', 'fa-photo-film', t('Media browser', '媒体浏览器'))}
     <span class="sai-leftbar-separator" aria-hidden="true"></span>
     <details class="sai-canvas-tool-menu" name="sai-canvas-tools"><summary title="${menuTitle(t('More tools', '更多工具'))}" aria-label="${menuTitle(t('More tools', '更多工具'))}"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></summary><div class="sai-canvas-tool-panel"><strong>${escapeHtml(t('Canvas utilities', '画布工具栏'))}</strong>

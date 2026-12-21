@@ -22,6 +22,8 @@
             refreshPresetCatalog: catalogSource,
             addPresetNode: nodeSource,
             addMediaBrowserNode: nodeSource,
+            addCharacterCardNode: nodeSource,
+            openCharacterLibrary: nodeSource,
             addBatchAnyNode: nodeSource,
             importSelectedTransferAt: importSource,
             openImageFilePicker: importSource,
@@ -123,6 +125,8 @@
                     icon: 'fa-eye',
                     search: 'vision media image video mask compare timeline vlm wd14 视觉 媒体 图片 视频 遮罩 蒙版 对比 时间线',
                     children: [
+                        { label: t('Add Character Card reference node', '添加角色卡参考节点'), icon: 'fa-address-card', search: 'character card reference portrait identity 角色卡 角色参考图 身份参考', action: () => call('addCharacterCardNode', null, targetWorld) },
+                        { label: t('Open Character Card library', '打开角色卡库'), icon: 'fa-address-card', search: 'character card character library reference portrait 角色卡 角色库 角色参考图', action: () => call('openCharacterLibrary', null, targetWorld) },
                         { label: t('Add WD14 node', '添加 WD14 节点'), icon: 'sai-wd14-glyph', search: 'wd14 tagger interrogate image tags reverse prompt 添加 反推 打标 标签 图片', action: () => call('addWd14Node', null, targetWorld) },
                         { label: t('Add VLM node', '添加 VLM 节点'), icon: 'sai-vlm-glyph', search: 'vlm vision language model chat multimodal 添加 视觉模型 多模态 聊天', action: () => call('addVlmNode', null, targetWorld) },
                         { label: t('Add Advanced Masking node', '添加高级遮罩节点'), icon: 'fa-wand-magic-sparkles', search: 'advanced masking mask segment cutout 添加 高级遮罩 蒙版 抠图 分割', action: () => call('addMaskNode', null, targetWorld) },

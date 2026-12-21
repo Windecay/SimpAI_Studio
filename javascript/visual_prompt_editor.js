@@ -484,10 +484,12 @@
         let pendingUpload = null;
         const previousFocus = document.activeElement;
         const host = document.createElement('div');
-        host.className = 'sai-vpe-backdrop';
+        host.className = `sai-vpe-backdrop${options.canvasMode ? ' is-canvas-character-library' : ''}`;
         const button = (action, icon, label) => `<button type="button" data-vpe-action="${action}" title="${escape(label)}" aria-label="${escape(label)}"><i class="fa-solid fa-${icon}"></i></button>`;
-        host.innerHTML = `<section class="sai-vpe-dialog" role="dialog" aria-modal="true" aria-label="${escape(t('Characters & prompts', '角色与提示词'))}">
-<header><strong>${escape(t('Characters & prompts', '角色与提示词'))}</strong><div class="sai-vpe-actions">${root.SimpAIStudioHelp?.button('character_cards') || ''}${button('undo', 'rotate-left', t('Undo', '撤销'))}${button('redo', 'rotate-right', t('Redo', '重做'))}${button('close', 'xmark', t('Close', '关闭'))}</div></header>
+        const dialogTitle = options.canvasMode ? t('Audiovisual character library', '视听角色卡库')
+            : t('Characters & prompts', '角色与提示词');
+        host.innerHTML = `<section class="sai-vpe-dialog" role="dialog" aria-modal="true" aria-label="${escape(dialogTitle)}">
+<header><strong>${escape(dialogTitle)}</strong><div class="sai-vpe-actions">${options.canvasMode ? '' : root.SimpAIStudioHelp?.button('character_cards') || ''}${options.canvasMode ? '' : button('undo', 'rotate-left', t('Undo', '撤销'))}${options.canvasMode ? '' : button('redo', 'rotate-right', t('Redo', '重做'))}${button('close', 'xmark', t('Close', '关闭'))}</div></header>
 <div class="sai-vpe-body"><aside class="sai-vpe-library">
 <div class="sai-vpe-actions"><strong>${escape(t('Character library', '角色库'))}</strong>${button('new', 'plus', t('New audiovisual character', '新建视听角色'))}${button('refresh', 'arrows-rotate', t('Refresh', '刷新'))}</div>
 <div class="sai-vpe-actions"><button type="button" data-vpe-action="import-card">${escape(tr('Import character'))}</button><button type="button" data-vpe-action="recovery">${escape(t('Backups & recovery', '备份与恢复'))}</button></div>
@@ -501,7 +503,9 @@
 </section>
 <input type="search" data-vpe-search aria-label="${escape(t('Search characters', '搜索角色'))}" placeholder="${escape(t('Search characters', '搜索角色'))}">
 <div data-vpe-cards class="sai-vpe-cards"></div>
+${options.canvasMode ? '' : `
 <strong>${escape(t('Current references', '当前参考素材'))}</strong><div data-vpe-refs class="sai-vpe-refs"></div>
+`}
 </aside><main class="sai-vpe-main">${targets.length ? `<label class="sai-vpe-target">${escape(t('Editing', '编辑位置'))}<select data-vpe-target>${targets.map(target => `<option value="${escape(target.id)}"${target.id === targetId ? ' selected' : ''}>${escape(target.label)}</option>`).join('')}</select></label>` : ''}<div class="sai-vpe-mode" role="group" aria-label="${escape(t('Editing mode', '编辑模式'))}"><button type="button" data-vpe-mode="visual" aria-pressed="true">${escape(t('Visual', '可视化'))}</button><button type="button" data-vpe-mode="raw" aria-pressed="false">${escape(t('Source', '原文'))}</button></div>
 <section data-vpe-import-review class="sai-vpe-import-review" hidden></section>
 <div class="sai-vpe-rich" data-vpe-rich contenteditable="true" role="textbox" aria-multiline="true" aria-label="${escape(t('Prompt', '提示词'))}" spellcheck="false"></div>
@@ -509,7 +513,7 @@
 <div data-vpe-mentions class="sai-vpe-mentions" role="listbox" hidden></div>
 <div data-vpe-bindings class="sai-vpe-bindings"></div>
 </main><aside class="sai-vpe-detail" data-vpe-detail hidden></aside></div>
-<footer><span data-vpe-status role="status" aria-live="polite"></span><div class="sai-vpe-actions"><button type="button" data-vpe-action="close">${escape(t('Cancel', '取消'))}</button><button type="button" data-vpe-action="apply" class="is-primary"><i class="fa-solid fa-check"></i> ${escape(targets.length ? t('Apply to storyboard', '写回分镜表') : t('Apply', '应用'))}</button></div></footer></section>`;
+<footer><span data-vpe-status role="status" aria-live="polite"></span><div class="sai-vpe-actions">${options.canvasMode ? '' : `<button type="button" data-vpe-action="close">${escape(t('Cancel', '取消'))}</button>`}${options.onCanvasApply ? `<button type="button" data-vpe-action="canvas-apply" class="is-primary" disabled><i class="fa-solid fa-panorama"></i> ${escape(t('Add to canvas', '添加到画布'))}</button>` : ''}${options.canvasMode ? '' : `<button type="button" data-vpe-action="apply" class="is-primary"><i class="fa-solid fa-check"></i> ${escape(targets.length ? t('Apply to storyboard', '写回分镜表') : t('Apply', '应用'))}</button>`}</div></footer></section>`;
         const query = selector => host.querySelector(selector);
         const mediaPreviews = createMediaPreviewController(host, state);
         const rich = query('[data-vpe-rich]'), raw = query('[data-vpe-raw-editor]');
@@ -630,8 +634,10 @@
             rich.innerHTML = renderPrompt(value, refs, bindings.map(binding => cards.find(card => card.id === binding.card.id) || binding.card), state);
             raw.value = value;
             if (caret !== undefined) restoreCaret(caret);
-            query('[data-vpe-action="undo"]').disabled = !history.length;
-            query('[data-vpe-action="redo"]').disabled = !redo.length;
+            const undoButton = query('[data-vpe-action="undo"]');
+            const redoButton = query('[data-vpe-action="redo"]');
+            if (undoButton) undoButton.disabled = !history.length;
+            if (redoButton) redoButton.disabled = !redo.length;
             query('[data-vpe-bindings]').innerHTML = bindings.map((binding, index) =>
                 `<div class="sai-vpe-binding"><div class="sai-vpe-binding-title"><strong>${escape(binding.card.name)}</strong><small>${escape(binding.speaker_id)}</small><button type="button" data-vpe-unbind="${index}" title="${escape(t('Remove binding', '移除绑定'))}" aria-label="${escape(t('Remove binding', '移除绑定'))}"><i class="fa-solid fa-xmark"></i></button></div>${['Picture', 'Audio'].map(kind => {
                     const assigned = binding.references.filter(ref => ref.token.startsWith(`<${kind} `));
@@ -708,7 +714,7 @@
 <small>${escape(card.category === 'roleplay' ? t('Roleplay', '角色扮演') : t('Audiovisual', '视听创作'))} · ${escape(card.folder_name || tr('Ungrouped'))}${voice ? ` · ${escape(t('Voice ready', '已有音色'))}` : ''}</small>
 <p class="sai-vpe-card-description">${escape(card.appearance || card.voice_description || t('No description', '暂无描述'))}</p>
 ${voice ? mediaHtml(voice) : ''}
-<button type="button" class="sai-vpe-use" data-vpe-card="${escape(card.id)}"><i class="fa-solid fa-plus"></i> ${escape(t('Use character', '使用角色'))}</button></article>`;
+<button type="button" class="sai-vpe-use" data-vpe-card="${escape(card.id)}"><i class="fa-solid fa-${options.canvasMode ? 'pen' : 'plus'}"></i> ${escape(options.canvasMode ? t('Edit character', '编辑角色') : t('Use character', '使用角色'))}</button></article>`;
             }).join('') || `<p>${escape(tr(filter ? 'No characters match this search.' : 'No characters in this folder and category.'))}</p><button type="button" data-vpe-action="show-all">${escape(tr('Show all characters'))}</button>`;
             updateUseControls();
             mediaPreviews.sync();
@@ -760,13 +766,18 @@ ${preview.missing_media.length ? `<p role="alert">${escape(tr('Missing media wil
                 }
                 if (element.matches('.sai-vpe-use[data-vpe-card]')) {
                     const pending = element.dataset.vpeCard === usingCard;
-                    element.innerHTML = `<i class="fa-solid fa-${pending ? 'spinner fa-spin' : 'plus'}"></i> ${escape(pending ? t('Adding...', '正在使用...') : t('Use character', '使用角色'))}`;
+                    const icon = pending ? 'spinner fa-spin' : options.canvasMode ? 'pen' : 'plus';
+                    const label = pending ? t('Adding...', '正在打开...')
+                        : options.canvasMode ? t('Edit character', '编辑角色') : t('Use character', '使用角色');
+                    element.innerHTML = `<i class="fa-solid fa-${icon}"></i> ${escape(label)}`;
                 }
             });
             rich.contentEditable = usingCard || voiceJob || imageJob ? 'false' : 'true';
             if (!usingCard && !voiceJob && !imageJob) {
-                query('[data-vpe-action="undo"]').disabled = !history.length;
-                query('[data-vpe-action="redo"]').disabled = !redo.length;
+                const undoButton = query('[data-vpe-action="undo"]');
+                const redoButton = query('[data-vpe-action="redo"]');
+                if (undoButton) undoButton.disabled = !history.length;
+                if (redoButton) redoButton.disabled = !redo.length;
             }
         }
         const editorIsCurrent = () => host.isConnected && active?.host === host;
@@ -784,8 +795,13 @@ ${preview.missing_media.length ? `<p role="alert">${escape(tr('Missing media wil
             }
             if (!isCurrent()) return false;
             cards = result.characters; storage = result.storage || null; folders = result.folders || [];
+            if (options.canvasMode && !draft && cards.length) {
+                draft = clone(cards[0]);
+                dirty = false;
+            }
             renderFolders();
             renderCards(); renderStorage(); renderReferences(); renderText();
+            if (options.canvasMode) renderDetail();
             if (storage?.unreadable_files?.length || storage?.recoverable?.length
                     || storage?.migration_conflicts?.length || storage?.migration_unreadable?.length) query('[data-vpe-storage]').hidden = false;
             return true;
@@ -876,15 +892,21 @@ ${ref.trim_source_asset_id ? button(`restore-audio:${index}`, 'rotate-left', t('
         function renderDetail() {
             const detail = query('[data-vpe-detail]');
             const voiceExpanded = detail.querySelector('[data-vpe-voice-section]')?.open;
-            detail.hidden = !draft;
-            if (!draft) { detail.innerHTML = ''; mediaPreviews.sync(); return; }
+            detail.hidden = !draft && !options.canvasMode;
+            if (!draft) {
+                detail.innerHTML = options.canvasMode
+                    ? `<div class="sai-vpe-library-empty"><i class="fa-regular fa-address-card" aria-hidden="true"></i><button type="button" data-vpe-action="new" class="is-primary">${escape(t('New audiovisual character', '新建视听角色'))}</button></div>`
+                    : '';
+                mediaPreviews.sync();
+                return;
+            }
             const imported = draft.category === 'roleplay';
             const imageMode = characterImageMode(draft);
             const sourceImage = characterImageSource(draft);
             const imageRefs = (draft.media || []).filter(ref => ref.mime?.startsWith('image/'));
             draft.voice = voiceDefaults(draft.voice, state);
             detail.innerHTML = `<div class="sai-vpe-actions"><strong>${escape(t('Edit character', '编辑角色'))}</strong>${button('save-card', 'floppy-disk', imported ? t('Save audiovisual copy', '保存为视听副本') : t('Save character', '保存角色'))}${!imported && draft.id ? button('export-card', 'download', t('Export complete backup', '导出完整备份')) + button('delete-card', 'trash', t('Delete character', '删除角色')) : ''}${button('close-detail', 'xmark', t('Close character settings', '收起角色设置'))}</div>
-<button type="button" class="is-primary sai-vpe-use" data-vpe-action="insert-character"><i class="fa-solid fa-plus"></i> ${escape(t('Use character', '使用角色'))}</button>
+${options.canvasMode ? '' : `<button type="button" class="is-primary sai-vpe-use" data-vpe-action="insert-character"><i class="fa-solid fa-plus"></i> ${escape(t('Use character', '使用角色'))}</button>`}
 <div class="sai-vpe-actions"><strong>${escape(t('Portrait & voice', '角色图片与声音'))}</strong>${button('upload', 'file-arrow-up', t('Upload image or audio', '上传图片或音频'))}<input type="file" data-vpe-upload accept="image/png,image/jpeg,image/webp,audio/wav,audio/mpeg,audio/ogg,audio/flac,audio/mp4" hidden></div>
 ${draftMediaHtml()}
 <label>${escape(t('Name', '名称'))}<input data-vpe-field="name" value="${escape(draft.name)}" maxlength="200"></label>
@@ -924,6 +946,8 @@ ${options.onAttachMedia ? `<button type="button" data-vpe-action="attach-media">
             renderImagePresets();
             if (!imagePresetsLoaded) loadImagePresets();
             mediaPreviews.sync();
+            const canvasApply = query('[data-vpe-action="canvas-apply"]');
+            if (canvasApply) canvasApply.disabled = !draft.name?.trim();
         }
         function lockVoiceControls() {
             host.querySelectorAll('button,input,textarea,select').forEach(element => {
@@ -1370,6 +1394,18 @@ ${options.onAttachMedia ? `<button type="button" data-vpe-action="attach-media">
                 // The outer action runner temporarily sets busy; closing here is intentional.
                 busy = false; close(true);
             }
+            if (action === 'canvas-apply') {
+                if (!draft?.name?.trim()) {
+                    status(t('Select or create a character first.', '请先选择或创建角色。'));
+                    return;
+                }
+                if (dirty && !await saveDraft()) return;
+                const result = await options.onCanvasApply?.(clone(draft));
+                if (result === false) return;
+                dirty = false;
+                busy = false;
+                close(true);
+            }
         }
         async function run(action, reportImage = false, cardId = '') {
             if (busy) return;
@@ -1407,6 +1443,7 @@ ${options.onAttachMedia ? `<button type="button" data-vpe-action="attach-media">
         }
         host.addEventListener('wheel', event => event.stopPropagation(), { passive: true });
         host.addEventListener('pointerdown', event => {
+            event.stopPropagation();
             if (rich.contains(document.activeElement) || document.activeElement === raw) savedSelection = selection();
             if (event.target.closest('[data-vpe-insert],[data-vpe-card],[data-vpe-edit]')) event.preventDefault();
         });
@@ -1429,7 +1466,7 @@ ${options.onAttachMedia ? `<button type="button" data-vpe-action="attach-media">
             if (target.dataset.vpeAction === 'close') { close(); return; }
             if (target.dataset.vpeInsert) { insert(target.dataset.vpeInsert + ' '); return; }
             if (target.dataset.vpeCard) {
-                run(() => selectCharacter(target.dataset.vpeCard), false, target.dataset.vpeCard);
+                run(() => selectCharacter(target.dataset.vpeCard, !!options.canvasMode), false, target.dataset.vpeCard);
                 return;
             }
             if (target.dataset.vpeEdit) {
@@ -1457,6 +1494,10 @@ ${options.onAttachMedia ? `<button type="button" data-vpe-action="attach-media">
         });
         host.addEventListener('input', event => {
             if (event.target.dataset.vpeField) { draft[event.target.dataset.vpeField] = event.target.value; dirty = true; }
+            if (event.target.dataset.vpeField === 'name') {
+                const canvasApply = query('[data-vpe-action="canvas-apply"]');
+                if (canvasApply) canvasApply.disabled = !event.target.value.trim();
+            }
             if (event.target.dataset.vpeVoiceField) {
                 const key = event.target.dataset.vpeVoiceField;
                 draft.voice[key] = key === 'seed' ? Number(event.target.value) : event.target.value;
@@ -1466,8 +1507,10 @@ ${options.onAttachMedia ? `<button type="button" data-vpe-action="attach-media">
             if (event.target === raw || event.target === rich) {
                 value = event.target === raw ? raw.value : serializeDom(rich);
                 if (!composing) { savedSelection = selection(); record(); updateMentions(); }
-                query('[data-vpe-action="undo"]').disabled = !history.length;
-                query('[data-vpe-action="redo"]').disabled = !redo.length;
+                const undoButton = query('[data-vpe-action="undo"]');
+                const redoButton = query('[data-vpe-action="redo"]');
+                if (undoButton) undoButton.disabled = !history.length;
+                if (redoButton) redoButton.disabled = !redo.length;
             }
         });
         rich.addEventListener('compositionstart', () => { composing = true; });
@@ -1591,7 +1634,9 @@ ${options.onAttachMedia ? `<button type="button" data-vpe-action="attach-media">
             }
         });
         function renderReferences() {
-            query('[data-vpe-refs]').innerHTML = refs.map(ref => {
+            const mount = query('[data-vpe-refs]');
+            if (!mount) return;
+            mount.innerHTML = refs.map(ref => {
                 const asset = cards.flatMap(card => card.media || []).find(asset => matchingAsset(ref, asset));
                 const preview = { ...ref, waveform: asset?.waveform || ref.waveform,
                     duration: asset?.duration || ref.duration, name: asset?.name || ref.name };
@@ -1599,7 +1644,8 @@ ${options.onAttachMedia ? `<button type="button" data-vpe-action="attach-media">
             }).join('') || `<p>${escape(t('No uploaded references', '暂无已上传参考素材'))}</p>`;
             mediaPreviews.sync();
         }
-        document.body.appendChild(host);
+        const mountRoot = options.mountRoot?.appendChild ? options.mountRoot : document.body;
+        mountRoot.appendChild(host);
         active = { host, close };
         renderReferences(); renderText(); restoreCaret(value.length);
         refreshLibrary();

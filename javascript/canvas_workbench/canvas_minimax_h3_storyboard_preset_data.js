@@ -1,6 +1,9 @@
 (function () {
     'use strict';
 
+    const uploadSource = (node, slot) => node?.character_card
+        ? window.SimpAICanvasWorkbenchConnectionMedia.resolveUploadSource(node, slot) : node;
+
     function createCanvasMiniMaxH3StoryboardPresetData(context) {
         const scope = context?.miniMaxH3StoryboardPresetDataSource || context || {};
         const nodeSource = scope.nodeSource || {};
@@ -22,6 +25,40 @@
         const getSelectedResultAsset = node => call(nodeSource, 'getSelectedResultAsset', null, node);
         const getStoryboardEditor = () => call(editorSource, 'getStoryboardEditor', null);
 
+        function syncCharacterBindings(node, previous, presets) {
+            const editor = getStoryboardEditor();
+            for (const preset of presets) {
+                const state = preset.h3_storyboard;
+                const changed = [];
+                for (const binding of state.character_bindings) {
+                    if (binding.card?.id !== previous.id) continue;
+                    const refs = (binding.references || []).filter(ref => preset.upload_slots[ref.slot] === node.id);
+                    if (!refs.length) continue;
+                    binding.card = node.character_card;
+                    for (const ref of refs) {
+                        const asset = uploadSource(node, ref.slot)?.asset;
+                        if (!asset) continue;
+                        for (const shot of state.shots || []) {
+                            if (shot.dialogue_speaker_id === previous.id || shot.dialogue_speaker_id === node.character_card.id) {
+                                shot.dialogue_speaker_id = node.character_card.id;
+                                if (shot.dialogue_audio_asset_id === ref.asset_id) shot.dialogue_audio_asset_id = asset.asset_id;
+                            }
+                        }
+                        ref.identity = ref.asset_id = asset.asset_id;
+                    }
+                    changed.push(binding);
+                }
+                if (!changed.length) continue;
+                const original = preset.params.prompt || '';
+                const prompt = editor.definePromptCharacters(original, changed, {__lang:call(runtimeSource, 'runtimeUiLang', '')}, true);
+                const defaultBody = 'detailed_description: ' + previous.name;
+                preset.params.prompt = prompt.endsWith(defaultBody)
+                    ? prompt.slice(0, -defaultBody.length) + 'detailed_description: ' + node.character_card.name : prompt;
+                state.subject_definitions = editor.parsePrompt(preset.params.prompt, {mode:'Ref2VA'}).subject_definitions;
+                if (state.prompt_snapshot === original) state.prompt_snapshot = preset.params.prompt;
+            }
+        }
+
         function h3StoryboardVlmReferencesForPreset(node) {
             const counts = { image: 0, video: 0, audio: 0 };
             const tokenNames = { image: 'Picture', video: 'Video', audio: 'Audio' };
@@ -31,7 +68,7 @@
                 .sort((left, right) => slotOrder.indexOf(left?.slot || '') - slotOrder.indexOf(right?.slot || ''))
                 .map(edge => {
                     const kind = getUploadSlotMediaKind(edge?.slot || '');
-                    const sourceNode = getNode(edge?.from);
+                    const sourceNode = uploadSource(getNode(edge?.from), edge?.slot);
                     const asset = sourceNode?.type === 'result' ? getSelectedResultAsset(sourceNode) : sourceNode?.asset;
                     if (!sourceNode || !asset || !tokenNames[kind]) return null;
                     counts[kind] += 1;
@@ -121,7 +158,7 @@
                 .forEach(edge => {
                     const kind = getUploadSlotMediaKind(edge?.slot || '');
                     if (!refs[kind]) return;
-                    const sourceNode = getNode(edge?.from);
+                    const sourceNode = uploadSource(getNode(edge?.from), edge?.slot);
                     const asset = sourceNode?.type === 'result' ? getSelectedResultAsset(sourceNode) : sourceNode?.asset;
                     const assetIsAvailable = !!asset && !!(
                         asset.data_url
@@ -209,6 +246,7 @@
         }
 
         return {
+            syncCharacterBindings,
             h3StoryboardVlmReferencesForPreset,
             h3StoryboardVlmReferenceSummary,
             h3StoryboardMotionPictureIndex,

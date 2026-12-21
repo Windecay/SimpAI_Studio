@@ -111,6 +111,12 @@
                 case 'add-tag-cart':
                     nodeCall('addTagCartNode', viewportCenterWorld());
                     break;
+                case 'add-character-card':
+                    nodeCall('addCharacterCardNode', viewportCenterWorld());
+                    break;
+                case 'open-character-library':
+                    nodeCall('openCharacterLibrary', viewportCenterWorld());
+                    break;
                 case 'add-wd14':
                     nodeCall('addWd14Node', viewportCenterWorld());
                     break;

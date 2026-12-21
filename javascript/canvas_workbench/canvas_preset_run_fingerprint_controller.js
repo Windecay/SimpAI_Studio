@@ -1,6 +1,9 @@
 (function () {
     'use strict';
 
+    const uploadSource = (node, slot) => node?.character_card
+        ? window.SimpAICanvasWorkbenchConnectionMedia.resolveUploadSource(node, slot) : node;
+
     function createCanvasPresetRunFingerprintController(context) {
         const scope = context?.presetRunFingerprintSource || context || {};
         const projectSource = scope.projectSource || {};
@@ -60,7 +63,7 @@
         function buildPresetAssetSourcesFromUploadEdges(uploadEdges) {
             const assetSources = {};
             (Array.isArray(uploadEdges) ? uploadEdges : []).forEach((edge) => {
-                const source = getNode(edge?.from);
+                const source = uploadSource(getNode(edge?.from), edge?.slot);
                 if (source && edge?.slot) {
                     assetSources[edge.slot] = serializeAssetSourceForFingerprint(source);
                 }

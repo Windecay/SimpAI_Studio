@@ -28,6 +28,7 @@
 
         function isTextOutputNode(node) {
             if (!node) return false;
+            if (node.character_card) return true;
             if (node.type === 'batch_any') return batchAnyMediaKind(node) === 'text';
             return ['text', 'text_merge', 'wildcards_helper', 'translation', 'tag_cart', 'wd14', 'vlm', 'style_selector'].includes(node.type)
                 || isDirectorTimelineNode(node);
@@ -91,6 +92,10 @@
             const seen = visited || new Set();
             if (seen.has(node.id)) return '';
             seen.add(node.id);
+            if (node.character_card) {
+                const { name, appearance, voice_description } = node.character_card;
+                return [name, appearance, voice_description].filter(Boolean).join('\n');
+            }
             if (node.type === 'style_selector') {
                 return getStyleSelectorPrompt(node) || String(node.text?.value || '');
             }

@@ -2140,7 +2140,7 @@
         buildTextNode, buildTextNodeStatePatch, buildTextMergeNode, buildTranslationNode, buildTranslationStatus,
         buildTranslationStatePatch, buildTextMergeStatePatch, buildWd14Status, buildWd14StatePatch,
         buildTagCartNode, buildTagCartStatePatch, buildTagCartSizePatch, buildWd14Node,
-        buildWildcardsHelperNode, buildWildcardsHelperStatePatch, buildMediaBrowserNode, buildMediaBrowserStatePatch,
+        buildWildcardsHelperNode, buildWildcardsHelperStatePatch, buildMediaBrowserNode, buildMediaBrowserStatePatch, buildCharacterCardNode,
         buildNoteNode, buildNoteStatePatch, buildBatchAnyNode, buildBatchAnyStatePatch, buildBatchAnyItemStatePatch,
         buildBatchAnyLegacyTypePatch, buildMaskNode, buildMaskStatus, buildMaskStatePatch,
         buildManualOutputNode, buildReservedResultNode, buildQueuedResultNode, buildDirectorSegmentResultNode,
@@ -4966,6 +4966,7 @@
         factorySource: {
             buildWildcardsHelperNode: (...args) => buildWildcardsHelperNode(...args),
             buildMediaBrowserNode: (...args) => buildMediaBrowserNode(...args),
+            buildCharacterCardNode: (...args) => buildCharacterCardNode(...args),
             buildNoteNode: (...args) => buildNoteNode(...args),
             buildTranslationNode: (...args) => buildTranslationNode(...args),
             buildTagCartNode: (...args) => buildTagCartNode(...args),
@@ -6229,7 +6230,7 @@
             renderCanvasAgentPanel: (...args) => renderCanvasAgentPanel(...args),
             startNodeResize: (...args) => startNodeResize(...args),
             startResolutionDrag: (...args) => startResolutionDrag(...args),
-            startConnection: (...args) => startConnection(...args),
+            startConnection,
             handleInputHandlePointerDownFromEvent: (...args) => handleInputHandlePointerDownFromEvent(...args),
             startComparePositionDrag: (...args) => startComparePositionDrag(...args),
             startTimelineKeyframeDrag: (...args) => startTimelineKeyframeDrag(...args),
@@ -7753,7 +7754,7 @@
             const serialization = CANVAS_PRESET_RUN_SERIALIZATION_CONTROLLER;
             const assetSources = {};
             serialization.getPresetUploadRunEdges(node).forEach(edge => {
-                const source = getNode(edge.from);
+                const source = WORKBENCH_CANVAS_CONNECTION_MEDIA.resolveUploadSource(getNode(edge.from), edge.slot);
                 if (source) assetSources[edge.slot] = serializeAssetSourceForRun(source);
             });
             return {
@@ -8507,6 +8508,7 @@
                 },
                 nodeSource: {
                     addMediaBrowserNode: (...args) => addMediaBrowserNode(...args),
+                    openCharacterLibrary,
                     addStyleSelectorNode: (...args) => addStyleSelectorNode(...args),
                     addTextNode: (...args) => addTextNode(...args),
                     addTextMergeNode: (...args) => addTextMergeNode(...args),
@@ -8516,6 +8518,7 @@
                     addTranslationNode: (...args) => addTranslationNode(...args),
                     addTagCartNode: (...args) => addTagCartNode(...args),
                     addWd14Node: (...args) => addWd14Node(...args),
+                    addCharacterCardNode: (...args) => addCharacterCardNode(...args),
                     addVlmNode: (...args) => addVlmNode(...args),
                     addQwenTtsNode: (...args) => addQwenTtsNode(...args),
                     addSam3VideoMaskNode: (...args) => addSam3VideoMaskNode(...args),
@@ -12570,6 +12573,7 @@
             nodeSource: {
                 addPresetNode,
                 addMediaBrowserNode,
+                openCharacterLibrary,
                 addBatchAnyNode,
                 addManualOutputNode,
                 addStyleSelectorNode,
@@ -12579,6 +12583,7 @@
                 addTranslationNode,
                 addTagCartNode,
                 addWd14Node,
+                addCharacterCardNode,
                 addVlmNode,
                 addMaskNode,
                 addSam3VideoMaskNode,
@@ -14547,7 +14552,59 @@
     }
 
 
+    const characterWaves = new Map();
+    function bindCharacterAudio(player) {
+        const audio = player.querySelector('audio');
+        const seek = player.querySelector('input');
+        const play = player.querySelector('.sai-card-transport button');
+        const wave = player.querySelector('.sai-card-wave div');
+        const [elapsed, total] = player.querySelectorAll('time');
+        const clock = n => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2,'0');
+        const update = () => {
+            const progress = audio.duration ? audio.currentTime / audio.duration : 0;
+            elapsed.textContent = clock(audio.currentTime);
+            if (Number.isFinite(audio.duration)) total.textContent = clock(audio.duration);
+            seek.value = Math.round(progress * 1000);
+            play.firstElementChild.className = 'fa-solid fa-' + (audio.paused ? 'play' : 'pause');
+            Array.from(wave.children).forEach((bar,i) => bar.classList.toggle('played', i < progress * wave.childElementCount));
+        };
+        const fallback = () => {
+            audio.controls = true;
+            audio.style.width = '100%';
+            play.parentElement.style.display = 'none';
+            seek.parentElement.style.display = 'none';
+        };
+        for (const event of ['loadedmetadata','timeupdate','play','pause','ended']) audio.addEventListener(event, update);
+        audio.onerror = fallback;
+        play.onclick = () => audio.paused ? audio.play().catch(fallback) : audio.pause();
+        seek.oninput = () => {
+            if (Number.isFinite(audio.duration)) audio.currentTime = audio.duration * seek.valueAsNumber / 1000;
+            update();
+        };
+        update();
+        const url = audio.src;
+        if (!characterWaves.has(url)) {
+            if (characterWaves.size >= 32) characterWaves.delete(characterWaves.keys().next().value);
+            characterWaves.set(url, fetch(url, {signal: AbortSignal.timeout(15000), mode:'same-origin'})
+                .then(response => response.ok ? response.blob() : null)
+                .then(blob => MEDIA_HELPERS_CONTEXT.createAudioWaveformPeaks(blob, 92))
+                .catch(() => []));
+        }
+        characterWaves.get(url).then(peaks => {
+            if (!peaks.length) { characterWaves.delete(url); fallback(); return; }
+            const scale = 100 / Math.max(0.001, ...peaks);
+            for (const peak of peaks) {
+                const bar = document.createElement('b');
+                bar.style.height = Math.max(3, peak * scale) + '%';
+                wave.appendChild(bar);
+            }
+            update();
+        });
+    }
+
     function bindNodeEvents(nodeEl, node) {
+        const player = node.character_card && nodeEl.querySelector('.sai-card-player');
+        if (player) bindCharacterAudio(player);
         CANVAS_NODE_EVENT_CONTROLLER.bindNodeEvents(nodeEl, node);
     }
 
@@ -15841,6 +15898,240 @@
         return CANVAS_AUX_NODE_CREATION_CONTROLLER.addMediaBrowserNode(world, options);
     }
 
+    let visualPromptEditorLoadPromise = null;
+    async function ensureVisualPromptEditorLoaded() {
+        if (window.SimpAIVisualPromptEditor?.open) return true;
+        if (visualPromptEditorLoadPromise) return visualPromptEditorLoadPromise;
+        visualPromptEditorLoadPromise = new Promise((resolve) => {
+            const doc = document;
+            if (!doc.querySelector('link[data-simpai-visual-prompt-editor]')) {
+                const link = doc.createElement('link');
+                link.rel = 'stylesheet';
+                link.href = '/gradio_api/file=css/visual_prompt_editor.css?v=' + Date.now();
+                link.dataset.simpaiVisualPromptEditor = 'true';
+                doc.head.appendChild(link);
+            }
+            const script = doc.createElement('script');
+            script.src = '/gradio_api/file=javascript/visual_prompt_editor.js?v=' + Date.now();
+            script.onload = () => resolve(!!window.SimpAIVisualPromptEditor?.open);
+            script.onerror = () => { script.remove(); resolve(false); };
+            doc.head.appendChild(script);
+        });
+        const loaded = await visualPromptEditorLoadPromise;
+        if (!loaded) visualPromptEditorLoadPromise = null;
+        return loaded;
+    }
+
+    async function openCharacterLibrary(world, target = null) {
+        if (target && isNodeLocked(target)) return showToast(t('Node is locked.', '节点已锁定。'));
+        await ensureVisualPromptEditorLoaded();
+        const visualPromptEditor = window.SimpAIVisualPromptEditor;
+        if (visualPromptEditor?.open) {
+            const owner = project;
+            visualPromptEditor.open({
+                langState: window.simpleaiTopbarSystemParams || {},
+                mountRoot: canvasOverlayHost(),
+                canvasMode: true,
+                onCanvasApply: async card => {
+                    if (owner !== project || (target && getNode(target.id) !== target)) return false;
+                    const media = (card.media || []).filter(item => item?.asset_id && !item.unavailable
+                        && /^(image|audio)\//.test(String(item.mime || '')));
+                    if (!media.length) {
+                        showToast(t('The character card has no usable image or audio.', '角色卡没有可用的立绘或音频。'));
+                        return false;
+                    }
+                    const node = target || addCharacterCardNode(world || viewportCenterWorld());
+                    const previous = node.character_card;
+                    if (target) pushHistory('Select character');
+                    Object.assign(node, {
+                        type: 'character_card',
+                        title: card.name,
+                        asset: null,
+                        source: { kind: 'character_card', character_id: card.id },
+                        character_card: {
+                            id: card.id,
+                            revision: card.revision,
+                            name: card.name,
+                            appearance: card.appearance || card.image_prompt || '',
+                            voice_description: card.voice_description || card.speech_style || ''
+                        },
+                        card_media: media,
+                        card_selection: {}
+                    });
+                    if (previous) syncCharacterBindings(node, previous);
+                    mutate({ inspector: true });
+                    return true;
+                }
+            });
+            return;
+        }
+        const owner = project;
+        const dialog = document.createElement('dialog');
+        const label = t('Audiovisual characters', '视听角色卡库');
+        dialog.setAttribute('aria-label', label);
+        dialog.style.cssText = 'width:min(720px,90vw);max-height:80vh;margin:auto;padding:18px;border:1px solid #555;border-radius:12px;background:#202329;color:#eee;color-scheme:dark;overflow:auto';
+        dialog.innerHTML = `<div style="display:flex;align-items:center;gap:12px"><strong>${label}</strong>
+            <input type="search" style="flex:1;min-width:0;padding:6px" placeholder="${t('Search characters','搜索角色')}">
+            <button type="button">${t('Close','关闭')}</button></div>
+            <p role="status">${t('Loading…','正在加载…')}</p>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px"></div>`;
+        dialog.querySelector('button').onclick = () => dialog.close();
+        dialog.onclose = () => dialog.remove();
+        for (const event of ['pointerdown','click','wheel','keydown']) dialog.addEventListener(event, e => e.stopPropagation());
+        canvasOverlayHost().appendChild(dialog);
+        dialog.showModal();
+        const status = dialog.querySelector('p');
+        const grid = dialog.lastElementChild;
+        const search = dialog.querySelector('input');
+        const current = () => dialog.open && owner === project && (!target || getNode(target.id) === target && !isNodeLocked(target));
+        try {
+            const params = window.simpleaiTopbarSystemParams || {};
+            const response = await window.SimpAICanvasWorkbenchApi.postJson('/describe-image/visual-characters/list',
+                { category: 'audiovisual', user_did: params.__user_did || params.user_did || '', __lang: runtimeUiLang() },
+                { signal: AbortSignal.timeout(30000) });
+            if (!response.ok || !Array.isArray(response.characters)) throw new Error(response.error || 'Invalid response');
+            if (!dialog.open) return;
+            const render = () => {
+                grid.replaceChildren();
+                for (const card of response.characters) {
+                    if (!String(card.name).toLowerCase().includes(search.value.trim().toLowerCase())) continue;
+                    const media = (card.media || []).filter(item => item.asset_id && !item.unavailable && /^(image|audio)\//.test(item.mime));
+                    const picture = media.find(item => item.mime.startsWith('image/'));
+                    const audio = media.find(item => item.mime.startsWith('audio/'));
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.style.cssText = 'display:grid;gap:8px;align-content:start;padding:12px;background:#30343c;color:inherit;border:1px solid #686e79;border-radius:8px;cursor:pointer;text-align:left;overflow-wrap:anywhere;white-space:normal';
+                    button.innerHTML = `${picture ? `<img style="width:100%;height:154px;object-fit:contain" loading="lazy" src="${escapeHtml(safeAssetDisplaySrc(picture,picture.preview_url))}" alt="">` : ''}
+                        <strong>${escapeHtml(card.name)}</strong><small>${escapeHtml((card.appearance || card.image_prompt || '').slice(0,100))}</small>
+                        <span>${audio ? '♫ ' : ''}${target ? t('Use character','使用角色') : t('Add to canvas','添加到画布')}</span>`;
+                    button.onclick = async () => {
+                        if (target && !await prepareCharacterChange(target, media)) return;
+                        if (!dialog.open) return;
+                        if (!current()) { dialog.close(); showToast(t('Canvas changed. Reopen the library.', '画布已变化，请重新打开角色卡库。')); return; }
+                        const node = target || addCharacterCardNode(world);
+                        const previous = node.character_card;
+                        if (target) pushHistory('Select character');
+                        Object.assign(node, {
+                            type: 'character_card', title: card.name, asset: null,
+                            source: {kind: 'character_card', character_id: card.id},
+                            character_card: {id: card.id, revision: card.revision, name: card.name,
+                                appearance: card.appearance || card.image_prompt || '', voice_description: card.voice_description || ''},
+                            card_media: media, card_selection: {}, w: Math.max(300,node.w || 0), h: Math.max(500,node.h || 0)
+                        });
+                        if (previous) syncCharacterBindings(node, previous);
+                        dialog.close();
+                        mutate({ inspector: true });
+                    };
+                    grid.appendChild(button);
+                }
+                status.textContent = grid.childElementCount ? '' : t('No matching audiovisual characters.','没有匹配的视听角色卡。');
+            };
+            search.oninput = render;
+            render();
+        } catch (err) {
+            status.textContent = t('Could not load characters: ', '角色卡库加载失败：') + err.message;
+        }
+    }
+
+    const applyingCharacters = new WeakSet();
+    async function applyCharacterH3(node, target, requestedSlot) {
+        if (!node.character_card || isNodeLocked(node) || applyingCharacters.has(node)) return;
+        const owner = project, card = node.character_card;
+        applyingCharacters.add(node);
+        try {
+            const ready = await ensureWorkbenchLazyRuntime('h3StoryboardEditor',
+                () => !!window.SimpAIH3StoryboardEditor?.definePromptCharacters,
+                t('Loading H3…','正在加载 H3…'), t('H3 unavailable','无法加载 H3'));
+            if (!ready) return;
+            const entry = target ? null : await resolvePresetCatalogEntry('MiniMax-H3(R2V)');
+            if (!target && !entry?.schema) throw new Error(t('H3 reference preset unavailable','未找到 H3 全能参考预设'));
+            if (owner !== project || getNode(node.id) !== node || node.character_card !== card || isNodeLocked(node)) return;
+            if (target && (getNode(target.id) !== target || isNodeLocked(target))) return;
+            const world = {x: node.x + node.w + 90, y: node.y};
+            const preset = target || buildPresetNode(entry, world, {});
+            const slots = getVisibleUploadSlots(preset).slice().sort((a,b) => SLOT_ORDER.indexOf(a.key) - SLOT_ORDER.indexOf(b.key));
+            const occupied = preset.upload_slots || {};
+            const refs = [];
+            for (const kind of ['image', 'audio']) {
+                const asset = WORKBENCH_CANVAS_CONNECTION_MEDIA.resolveUploadSource(node, kind)?.asset;
+                if (!asset) continue;
+                const candidates = slots.filter(item => getUploadSlotMediaKind(item.key) === kind);
+                const slot = candidates.find(item => occupied[item.key] === node.id)?.key
+                    || candidates.find(item => item.key === requestedSlot && !occupied[item.key])?.key
+                    || candidates.find(item => !occupied[item.key])?.key;
+                if (!slot) throw new Error(t('No free matching input','没有空闲的对应输入槽'));
+                const index = candidates.slice(0, candidates.findIndex(item => item.key === slot)).filter(item => occupied[item.key]).length + 1;
+                refs.push({slot, token: '<' + (kind === 'image' ? 'Picture' : 'Audio') + ' ' + index + '>',
+                    asset_id:asset.asset_id, identity:asset.asset_id});
+            }
+            if (!refs.length) throw new Error(t('No character media','角色卡缺少素材'));
+            const bindings = [...(preset.h3_storyboard?.character_bindings || [])].filter(item => item.card?.id !== card.id);
+            let speaker = 1;
+            while (bindings.some(item => item.speaker_id === 'S' + speaker)) speaker++;
+            bindings.push({card, speaker_id:'S' + speaker, references:refs});
+            const editor = window.SimpAIH3StoryboardEditor;
+            const prompt = editor.definePromptCharacters(target && preset.params.prompt || card.name, bindings, {__lang:runtimeUiLang()}, true);
+            const storyboard = {...editor.parsePrompt(prompt, {mode:'Ref2VA'}), character_bindings:bindings, prompt_snapshot:prompt};
+            pushHistory('Connect H3 character references');
+            if (!target) {
+                placeNodeAvoidingOverlap(preset,world);
+                Object.assign(project,buildProjectNodeAppendPatch(project,preset));
+            }
+            preset.params.prompt = prompt;
+            preset.h3_storyboard = storyboard;
+            for (const ref of refs) {
+                createUploadEdge(node.id,preset.id,ref.slot,{silent:true, characterPort:'character'});
+            }
+            CANVAS_SELECTION_CONTROLLER.setNodeSelectionIncludingEmpty(preset.id);
+            mutate({inspector:true});
+            if (!target) fitAll();
+        } catch (err) {
+            showToast(t('Could not apply character: ','角色卡应用失败：') + err.message);
+        } finally { applyingCharacters.delete(node); }
+    }
+
+    function linkedCharacterPresets(node) {
+        return project.nodes.filter(preset => preset.h3_storyboard?.character_bindings?.some(binding =>
+            binding.references?.some(ref => preset.upload_slots?.[ref.slot] === node.id)));
+    }
+
+    async function prepareCharacterChange(node, media) {
+        const missing = project.edges.some(edge => edge.from === node.id && edge.type === 'upload'
+            && !media.some(asset => asset.mime.startsWith(getUploadSlotMediaKind(edge.slot) + '/')));
+        if (missing) {
+            showToast(t('Disconnect the missing media input first.', '新角色缺少已连接的素材，请先断开对应连线。'));
+            return false;
+        }
+        const linked = linkedCharacterPresets(node);
+        if (!linked.length) return true;
+        if (linked.some(preset => isNodeLocked(preset))) {
+            showToast(t('The linked preset is locked.', '已连接的预设已锁定。'));
+            return false;
+        }
+        return ensureWorkbenchLazyRuntime('h3StoryboardEditor',
+            () => !!window.SimpAIH3StoryboardEditor?.definePromptCharacters,
+            t('Loading H3…','正在加载 H3…'), t('H3 unavailable','无法加载 H3'));
+    }
+
+    function syncCharacterBindings(node, previous) {
+        CANVAS_MINIMAX_H3_STORYBOARD_PRESET_DATA_SERVICE.syncCharacterBindings(node, previous, linkedCharacterPresets(node));
+    }
+
+    async function cycleCharacterMedia(node, kind, step) {
+        if (!node.character_card || isNodeLocked(node)) return;
+        const count = node.card_media.filter(asset => asset.mime.startsWith(kind + '/')).length;
+        if (count < 2 || !await prepareCharacterChange(node, node.card_media) || getNode(node.id) !== node) return;
+        pushHistory('Change character media');
+        node.card_selection ||= {};
+        node.card_selection[kind] = ((node.card_selection[kind] || 0) + Number(step) + count) % count;
+        syncCharacterBindings(node, node.character_card);
+        mutate({ inspector: true });
+    }
+
+    function addCharacterCardNode(world, options) {
+        return CANVAS_AUX_NODE_CREATION_CONTROLLER.addCharacterCardNode(world, options);
+    }
+
     function addNoteNode(world, options) {
         return CANVAS_AUX_NODE_CREATION_CONTROLLER.addNoteNode(world, options);
     }
@@ -16025,6 +16316,7 @@
     }
 
     function createUploadEdge(fromId, toId, slot, options) {
+        if (options?.wholeCharacter) return applyCharacterH3(getNode(fromId), getNode(toId), slot);
         return CANVAS_UPLOAD_CONNECTION_CONTROLLER.createUploadEdge(fromId, toId, slot, options);
     }
 
@@ -16329,6 +16621,9 @@
                 }
                 return CANVAS_PROMPT_ACTION_CONTROLLER.optimizePrompt(...args);
             },
+            applyCharacterH3,
+            pickCharacter: node => openCharacterLibrary(null, node),
+            cycleCharacterMedia,
             openVisualPromptEditor: (...args) => CANVAS_MINIMAX_H3_STORYBOARD_PRESET_EDITOR_CONTROLLER.openVisualPromptEditor(...args),
             openMiniMaxH3StoryboardPresetEditor,
             runStyleSelectorTargetPreset,
