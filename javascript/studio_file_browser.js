@@ -255,6 +255,11 @@
         },
     });
 
+    window.SimpAIStudioMeshBrowser.syncFrontView = async () => {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (window.simpleaiTopbarSystemParams?.__preset !== texturePreset) return;
+        window.SimpAISketch?.get?.('scene_canvas')?.syncExternalInput();
+    };
     window.SimpAIStudioMeshBrowser.takeTransfer = () => {
         const current = pending;
         pending = null;

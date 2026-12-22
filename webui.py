@@ -14611,13 +14611,11 @@ with shared.gradio_root:
         if state.get("__preset") != "TRELLIS.2" or not media_id:
             return [gr.skip()] * 7
         try:
-            path, views = load_result(get_user_media_library(did), media_id)
+            path, views = load_result(get_user_media_library(did), media_id, sketch_front=True)
         except (ValueError, OSError) as exc:
             raise gr.Error("无法读取该 GLB，请在 3D 结果中重新选择。") from exc
         if views[0] is None:
             gr.Info("已载入 GLB。此模型没有保存参考图，请补充正面图。")
-        else:
-            views[0] = {"image": views[0], "mask": None}
         return [path, *views]
 
     trellis_bind.click(
@@ -14626,6 +14624,9 @@ with shared.gradio_root:
                  scene_input_image3, scene_input_image4, scene_input_image5],
         js="(state,id)=>[state, window.SimpAIStudioMeshBrowser.takeTransfer()]",
         queue=False, show_progress="minimal",
+    ).success(
+        None, js="()=>window.SimpAIStudioMeshBrowser.syncFrontView()",
+        queue=False, show_progress="hidden",
     )
 
     bind_topbar_navigation_events(

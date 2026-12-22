@@ -1,5 +1,7 @@
 """Studio GLB handoff and per-run TRELLIS.2 graph controls."""
+import base64
 import copy
+import json
 import hashlib
 import io
 import os
@@ -70,7 +72,7 @@ def remember_views(task, path, media_id):
         temp.unlink(missing_ok=True)
 
 
-def load_result(library, media_id):
+def load_result(library, media_id, *, sketch_front=False):
     import numpy as np
     from PIL import Image
 
@@ -86,7 +88,15 @@ def load_result(library, media_id):
             for i in range(6):
                 key = f"{i}.webp"
                 if key in archive.namelist():
-                    with Image.open(io.BytesIO(archive.read(key))) as image:
+                    data = archive.read(key)
+                    if i == 0 and sketch_front:
+                        # The scene canvas is a JSON textbox, not a Gradio Image.
+                        views[i] = json.dumps({
+                            "image": "data:image/webp;base64," + base64.b64encode(data).decode("ascii"),
+                            "mask": None,
+                        })
+                        continue
+                    with Image.open(io.BytesIO(data)) as image:
                         views[i] = np.array(image.convert("RGBA"))
     return path, views
 
