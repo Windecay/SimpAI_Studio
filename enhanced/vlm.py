@@ -38,8 +38,10 @@ from modules.vlm_model_catalog import (
     is_visual_component_filename,
     read_gguf_metadata,
     runtime_chat_handler_name,
+    select_dflash_for_model,
     select_mmproj_for_model,
     default_image_min_tokens_for_handler,
+    default_image_max_tokens_for_handler,
 )
 import logging
 from enhanced.llamacpp_vlm import llamacpp_vlm, LlamaCppOutputLimitError
@@ -113,6 +115,17 @@ BONSAI_MODELSCOPE_BASE = (
 )
 BONSAI_HUGGINGFACE_BASE = (
     "https://huggingface.co/windecay/SimpleSDXL2/resolve/main/SimpleModels/LLM/Bonsai"
+)
+MUSE_GLIMMER_VERSION = "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M"
+MUSE_GLIMMER_MODEL_DIR = "Muse-Glimmer-1.5-30B-Uncensored-GGUF"
+MUSE_GLIMMER_Q4_K_M = "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf"
+MUSE_GLIMMER_MMPROJ_BF16 = "mmproj-Muse-Glimmer-1.5-30B-Uncensored-BF16.gguf"
+MUSE_GLIMMER_DFLASH_Q4_0 = "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf"
+MUSE_GLIMMER_HF_MIRROR_BASE = (
+    "https://hf-mirror.com/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF/resolve/main"
+)
+MUSE_GLIMMER_HUGGINGFACE_BASE = (
+    "https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF/resolve/main"
 )
 COMFY_QWEN3VL_4B_FILE = "qwen3vl_4b_fp8_scaled.safetensors"
 VLM_VERSION_ALIASES = {
@@ -198,6 +211,41 @@ def _bonsai_vlm_config():
         "recommended": True,
         "prompt_mtp_default": True,
         "aliases": [f"llamacpp:LLM:{BONSAI_MODEL_DIR}/{BONSAI_GGUF}"],
+    }
+
+
+def _muse_glimmer_vlm_config():
+    def dual_source(name):
+        return f"{MUSE_GLIMMER_HF_MIRROR_BASE}/{name},{MUSE_GLIMMER_HUGGINGFACE_BASE}/{name}"
+
+    return {
+        "label": "Muse Glimmer 1.5 30B Uncensored Q4_K_M",
+        "model": MUSE_GLIMMER_MODEL_DIR,
+        "model_file": f"{MUSE_GLIMMER_MODEL_DIR}/{MUSE_GLIMMER_Q4_K_M}",
+        "chat_handler": "Muse-Glimmer",
+        "gguf_file": MUSE_GLIMMER_Q4_K_M,
+        "mmproj_file": MUSE_GLIMMER_MMPROJ_BF16,
+        "dflash_file": MUSE_GLIMMER_DFLASH_Q4_0,
+        "dflash_url": dual_source(MUSE_GLIMMER_DFLASH_Q4_0),
+        "dflash_size": 1573620736,
+        "n_ctx": 8192,
+        "context_window": 262144,
+        "image_max_tokens": 4096,
+        "model_urls": {
+            MUSE_GLIMMER_Q4_K_M: dual_source(MUSE_GLIMMER_Q4_K_M),
+            MUSE_GLIMMER_MMPROJ_BF16: dual_source(MUSE_GLIMMER_MMPROJ_BF16),
+        },
+        "model_sizes": {
+            MUSE_GLIMMER_Q4_K_M: 16935316192,
+            MUSE_GLIMMER_MMPROJ_BF16: 3852786720,
+        },
+        "is_llamacpp": True,
+        "backend": "llamacpp",
+        "source_catalog": "LLM",
+        "architecture": "Muse-Glimmer",
+        "capabilities": ["text", "image"],
+        "recommended": True,
+        "aliases": [f"llamacpp:LLM:{MUSE_GLIMMER_MODEL_DIR}/{MUSE_GLIMMER_Q4_K_M}"],
     }
 
 
@@ -606,6 +654,7 @@ class VLM:
         qwen4_unbound.VERSION: qwen4_unbound.vlm_config(),
         BONSAI_VLM_VERSION: _bonsai_vlm_config(),
         "Gemma4-12B-it-heretic-Q4_K_XL": _gemma4_heretic_vlm_config(),
+        MUSE_GLIMMER_VERSION: _muse_glimmer_vlm_config(),
         "Qwen3VL-4B-TextEncoder": _comfy_textgen_vlm_config(
             "Qwen 3 VL 4B · Reuse Text Encoder",
             COMFY_QWEN3VL_4B_FILE,
@@ -627,6 +676,7 @@ class VLM:
     chat_handler = ""
     gguf_file = ""
     mmproj_file = ""
+    dflash_file = ""
     clip_name = ""
     clip_type = ""
     capabilities = ["text"]
@@ -644,6 +694,7 @@ class VLM:
     vram_policy = "extreme"
     kv_cache_type = "f16"
     mtp_enabled = False
+    dflash_enabled = False
 
     remove_prefixs = [
         'A descriptive caption for this image could be: "',
@@ -787,6 +838,33 @@ class VLM:
                 except (OSError, ValueError):
                     mmproj_file = ""
 
+            dflash_file = ""
+            if model_path and os.path.isfile(model_path):
+                try:
+                    model_dir_path = os.path.dirname(model_path)
+                    dflash_path = select_dflash_for_model(
+                        model_path,
+                        [
+                            os.path.join(model_dir_path, name)
+                            for name in os.listdir(model_dir_path)
+                            if str(name).lower().endswith(".gguf")
+                        ],
+                    )
+                    if dflash_path:
+                        for root in config.paths_LLM if isinstance(config.paths_LLM, (list, tuple, set)) else [config.paths_LLM]:
+                            root_path = os.path.abspath(str(root or ""))
+                            try:
+                                if os.path.commonpath((root_path, dflash_path)) != root_path:
+                                    continue
+                            except (OSError, ValueError):
+                                continue
+                            dflash_file = os.path.relpath(dflash_path, root_path).replace("\\", "/")
+                            break
+                        if not dflash_file:
+                            dflash_file = os.path.basename(dflash_path)
+                except (OSError, ValueError):
+                    dflash_file = ""
+
             detected_handler = handler
             handler = runtime_chat_handler_name(handler, bool(mmproj_file))
             capabilities = ["text", "image"] if mmproj_file else ["text"]
@@ -805,9 +883,14 @@ class VLM:
                 "gguf_file": file_name,
                 "model_file": relative_path,
                 "mmproj_file": mmproj_file,
+                "dflash_file": dflash_file,
                 "n_ctx": 8192,
                 "image_min_tokens": (
                     default_image_min_tokens_for_handler(detected_handler)
+                    if mmproj_file else 0
+                ),
+                "image_max_tokens": (
+                    default_image_max_tokens_for_handler(detected_handler)
                     if mmproj_file else 0
                 ),
                 "source_catalog": "LLM",
@@ -975,6 +1058,12 @@ class VLM:
             return cls.mtp_enabled
 
     @classmethod
+    def set_dflash_enabled(cls, value):
+        with cls.lock:
+            cls.dflash_enabled = bool(value)
+            return cls.dflash_enabled
+
+    @classmethod
     def default_n_ctx_for_version(cls, version=None):
         config_data = cls.get_version_config(version or cls.current_version) or {}
         try:
@@ -1103,6 +1192,7 @@ class VLM:
                 cls.chat_handler = ""
                 cls.gguf_file = ""
                 cls.mmproj_file = ""
+                cls.dflash_file = ""
                 cls.clip_name = ""
                 cls.clip_type = ""
                 cls.capabilities = ["text", "image"] if cls.custom_supports_images else ["text"]
@@ -1124,6 +1214,7 @@ class VLM:
                     cls.chat_handler = ""
                     cls.gguf_file = ""
                     cls.mmproj_file = ""
+                    cls.dflash_file = ""
                     cls.clip_name = ""
                     cls.clip_type = ""
                     cls.capabilities = ["text"]
@@ -1145,6 +1236,7 @@ class VLM:
             cls.chat_handler = config_data.get("chat_handler", "")
             cls.gguf_file = config_data.get("gguf_file", "")
             cls.mmproj_file = config_data.get("mmproj_file", "")
+            cls.dflash_file = config_data.get("dflash_file", "")
             cls.clip_name = config_data.get("clip_name", "")
             cls.clip_type = config_data.get("clip_type", "")
             cls.capabilities = list(config_data.get("capabilities") or ["text"])
@@ -1365,7 +1457,7 @@ class VLM:
     def get_processing_status(cls):
         with cls.processing_lock:
             return cls.is_processing
-    def load_model(self, download=False, *, load_mtp=None, n_ctx=None):
+    def load_model(self, download=False, *, load_mtp=None, load_dflash=None, n_ctx=None):
         if VLM.is_custom_version():
             return
         if VLM.backend == "strata":
@@ -1475,6 +1567,11 @@ class VLM:
                 vram_policy=VLM.vram_policy,
                 kv_cache_type=VLM.kv_cache_type,
                 load_mtp=VLM.mtp_enabled if load_mtp is None else bool(load_mtp),
+                load_dflash=(
+                    VLM.dflash_enabled
+                    if load_dflash is None else bool(load_dflash)
+                ),
+                dflash_name=VLM.dflash_file or None,
             )
             return
 
@@ -1658,7 +1755,8 @@ class VLM:
 
     def inference(self, image, prompt, max_tokens=2048, temperature=0.7, top_p=0.8, top_k=100,
                   repetition_penalty=1.05, seed=-1, system_prompt=None, enable_thinking=None,
-                  reject_truncated=False, cancel_check=None, *, response_format=None, load_mtp=None):
+                  reject_truncated=False, cancel_check=None, *, response_format=None,
+                  load_mtp=None, load_dflash=None):
         # 设置为处理中状态
         VLM.set_processing_status(True)
         logger.debug("Starting VLM local inference...")
@@ -1704,6 +1802,7 @@ class VLM:
                     **({"response_format": response_format} if response_format is not None else {}),
                     **({"reject_truncated": True} if reject_truncated else {}),
                     **({"load_mtp": load_mtp} if load_mtp is not None else {}),
+                    **({"load_dflash": load_dflash} if load_dflash is not None else {}),
                 )
         except LlamaCppOutputLimitError as error:
             raise PromptActionOutputLimitError(str(error)) from error
@@ -1905,7 +2004,8 @@ class VLM:
     @serialize_gpu_task
     def inference_local(self, image, prompt, max_tokens=2048, temperature=0.7, top_p=0.8, top_k=100,
                         repetition_penalty=1.05, seed=-1, system_prompt=None, enable_thinking=None, cancel_check=None,
-                        *, response_format=None, reject_truncated=False, load_mtp=None):
+                        *, response_format=None, reject_truncated=False, load_mtp=None,
+                        load_dflash=None):
         try:
             # 设置处理状态为True
             self.set_processing_status(True)
@@ -1996,6 +2096,7 @@ class VLM:
                         download=False,
                         **({"n_ctx": request_n_ctx} if request_n_ctx != VLM.n_ctx else {}),
                         **({"load_mtp": load_mtp} if load_mtp is not None else {}),
+                        **({"load_dflash": load_dflash} if load_dflash is not None else {}),
                     )
                     res = llamacpp_vlm.inference(
                         image=image,
@@ -2099,6 +2200,8 @@ class VLM:
             config_data = VLM.get_version_config(VLM.current_version, scan_catalog=False) or {}
             if config_data.get("prompt_mtp_default"):
                 kwargs.setdefault("load_mtp", image is None)
+            if config_data.get("prompt_dflash_default"):
+                kwargs.setdefault("load_dflash", image is None)
         level = reasoning.normalize_effort(expansion_effort)
         api = None
         if level:

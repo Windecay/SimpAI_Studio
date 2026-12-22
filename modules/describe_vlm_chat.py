@@ -2134,6 +2134,7 @@ def build_runtime_payload(payload):
     roleplay_context_n_ctx = n_ctx or _n_ctx_override(payload.get("context_window")) or 8192
     budget_n_ctx = n_ctx or _n_ctx_override(payload.get("context_window")) or 8192
     load_mtp = _truthy(payload.get("load_mtp"), False)
+    load_dflash = _truthy(payload.get("load_dflash"), False)
     unload_after_chat = _truthy(payload.get("unload_after_chat", payload.get("free_after")), False)
     roleplay_active = prompt_options.get("chat_mode") == "roleplay"
     roleplay_request_kind = str(prompt_options.get("roleplay_request_kind") or "character").strip().lower()
@@ -2372,6 +2373,7 @@ def build_runtime_payload(payload):
         "kv_cache_type": kv_cache_type,
         "n_ctx": n_ctx,
         "load_mtp": load_mtp,
+        "load_dflash": load_dflash,
     }
     version, custom_params = _custom_runtime_params(payload)
     if version:
@@ -2716,6 +2718,7 @@ def _build_roleplay_director_runtime_payload(
         "kv_cache_type": normalize_llama_cpp_kv_cache_type(payload.get("kv_cache_type")),
         "n_ctx": n_ctx,
         "load_mtp": _truthy(payload.get("load_mtp"), False),
+        "load_dflash": _truthy(payload.get("load_dflash"), False),
     }
     version, custom_params = _custom_runtime_params(payload)
     if version:
@@ -2823,6 +2826,7 @@ def _build_roleplay_resource_runtime_payload(
         "kv_cache_type": normalize_llama_cpp_kv_cache_type(payload.get("kv_cache_type")),
         "n_ctx": n_ctx,
         "load_mtp": _truthy(payload.get("load_mtp"), False),
+        "load_dflash": _truthy(payload.get("load_dflash"), False),
     }
     version, custom_params = _custom_runtime_params(payload)
     if version:
@@ -3920,6 +3924,7 @@ def build_creative_offer_runtime_payload(payload):
         "kv_cache_type": normalize_llama_cpp_kv_cache_type(payload.get("kv_cache_type")),
         "n_ctx": _n_ctx_override(payload.get("n_ctx")),
         "load_mtp": _truthy(payload.get("load_mtp"), False),
+        "load_dflash": _truthy(payload.get("load_dflash"), False),
     }
     version, custom_params = _custom_runtime_params(payload)
     if version:
@@ -5963,7 +5968,7 @@ def _run_memory_repair(payload, stream_callback=None):
     model_payload = {
         key: payload[key] for key in (
             "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "context_window",
-            "load_mtp", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
+            "load_mtp", "load_dflash", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
             "agent_routing", "agent_routing_local_version", "agent_routing_api_profile",
             "agent_routing_api_profile_version",
         ) if key in payload
@@ -6042,7 +6047,7 @@ def _run_outline_draft(payload, stream_callback=None):
     model_payload = {
         key: payload[key] for key in (
             "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "context_window",
-            "load_mtp", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
+            "load_mtp", "load_dflash", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
             "agent_routing", "agent_routing_local_version", "agent_routing_api_profile",
             "agent_routing_api_profile_version",
         ) if key in payload
@@ -6096,7 +6101,7 @@ def _run_player_draft(payload, stream_callback=None):
     model_payload = {
         key: payload[key] for key in (
             "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "context_window",
-            "load_mtp", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
+            "load_mtp", "load_dflash", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "conversation_id", "request_id",
             "agent_routing", "agent_routing_local_version", "agent_routing_api_profile",
             "agent_routing_api_profile_version",
         ) if key in payload
@@ -6152,7 +6157,7 @@ def _run_input_polish(payload, stream_callback=None):
     model_payload = {
         key: payload[key] for key in (
             "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "context_window",
-            "load_mtp", "control_vector", "unload_after_chat", "user_did", "lang", "__lang",
+            "load_mtp", "load_dflash", "control_vector", "unload_after_chat", "user_did", "lang", "__lang",
             "conversation_id", "request_id",
         ) if key in payload
     }
@@ -6211,7 +6216,7 @@ def _run_skill_draft(payload, stream_callback=None):
     model_payload = {
         key: payload[key] for key in (
             "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx",
-            "load_mtp", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "request_id",
+            "load_mtp", "load_dflash", "control_vector", "unload_after_chat", "user_did", "lang", "__lang", "request_id",
         ) if key in payload
     }
     model_payload.update({
@@ -6289,7 +6294,7 @@ def _run_creative_result_review(payload, stream_callback=None):
     if cancelled():
         return {"ok": False, "cancelled": True, "error": "Stopped."}
     model_payload = {key: payload[key] for key in (
-        "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "load_mtp", "control_vector",
+        "version", "custom_api", "vram_policy", "kv_cache_type", "n_ctx", "load_mtp", "load_dflash", "control_vector",
         "unload_after_chat", "user_did", "lang", "__lang", "request_id",
     ) if key in payload}
     model_payload.update({"chat_mode": "raw", "images": images, "message": instruction,

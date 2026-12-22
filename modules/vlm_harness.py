@@ -606,7 +606,7 @@ def run_tool_loop(runtime_payload, payload, invoke, *, stream_callback=None, can
             # Keep the selected inference transport, not the parent's attachments,
             # history, system prompt, skills, tool catalog or generation actions.
             keys = ("version", "request_id", "conversation_id", "vram_policy", "kv_cache_type", "n_ctx",
-                    "load_mtp", "control_vector", "custom_api_name", "custom_provider", "custom_api_format", "custom_base_url",
+                    "load_mtp", "load_dflash", "control_vector", "custom_api_name", "custom_provider", "custom_api_format", "custom_base_url",
                     "custom_model", "custom_api_key", "custom_supports_images")
             params = {key: original_params[key] for key in keys if key in original_params}
             def expired():

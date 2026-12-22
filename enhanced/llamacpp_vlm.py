@@ -281,6 +281,7 @@ from modules.vlm_model_catalog import (
     gguf_int_values,
     gguf_split_paths,
     is_visual_component_filename,
+    select_dflash_for_model,
     select_mtp_for_model,
 )
 import ldm_patched.modules.model_management
@@ -313,6 +314,11 @@ class LlamaCppVLM:
         self.current_mtp_supported = None
         self.current_mtp_failure = ""
         self.current_mtp_path = None
+        self.current_dflash_requested = False
+        self.current_dflash_enabled = False
+        self.current_dflash_supported = None
+        self.current_dflash_failure = ""
+        self.current_dflash_path = None
         self.current_ctx_checkpoints = None
         self.current_target_n_gpu_layers = None
         self.current_n_gpu_layers = None
@@ -380,10 +386,15 @@ class LlamaCppVLM:
             "finish_reason": finish_reason,
             "output_limited": finish_reason == "length",
         }
-        if self.current_mtp_enabled:
+        speculative_kind = (
+            "mtp" if self.current_mtp_enabled
+            else "dflash" if self.current_dflash_enabled
+            else ""
+        )
+        if speculative_kind:
             speculative = getattr(self.llm, "last_speculative_stats", None)
             speculative = speculative if isinstance(speculative, dict) else {}
-            mtp_stats = {
+            speculative_stats = {
                 "active": True,
                 "drafted": int(speculative.get("drafted") or 0),
                 "verified": int(speculative.get("verified") or 0),
@@ -394,15 +405,20 @@ class LlamaCppVLM:
                     4,
                 ),
             }
-            self.last_completion_stats["mtp"] = mtp_stats
+            if speculative_kind == "mtp":
+                mtp_stats = speculative_stats
+                self.last_completion_stats["mtp"] = mtp_stats
+            else:
+                self.last_completion_stats["dflash"] = speculative_stats
             logger.info(
-                "llama.cpp MTP generation stats: drafted=%s, verified=%s, accepted=%s, "
+                "llama.cpp %s generation stats: drafted=%s, verified=%s, accepted=%s, "
                 "accepted_draft_tokens=%s, draft_token_acceptance_rate=%.2f%%",
-                mtp_stats["drafted"],
-                mtp_stats["verified"],
-                mtp_stats["accepted"],
-                mtp_stats["accepted_draft_tokens"],
-                mtp_stats["draft_token_acceptance_rate"] * 100.0,
+                "DFlash2" if speculative_kind == "dflash" else "MTP",
+                speculative_stats["drafted"],
+                speculative_stats["verified"],
+                speculative_stats["accepted"],
+                speculative_stats["accepted_draft_tokens"],
+                speculative_stats["draft_token_acceptance_rate"] * 100.0,
             )
 
     def _estimate_completion_tokens(self, text):
@@ -444,6 +460,21 @@ class LlamaCppVLM:
         except (TypeError, ValueError):
             return False
 
+    @staticmethod
+    def _supports_dflash_speculative():
+        if (
+            not LLAMA_CPP_AVAILABLE
+            or Llama is None
+            or SpecConfig is None
+            or SpeculativeType is None
+            or not hasattr(SpeculativeType, "DRAFT_DFLASH2")
+        ):
+            return False
+        try:
+            return "speculative" in inspect.signature(Llama.__init__).parameters
+        except (TypeError, ValueError):
+            return False
+
     def get_chat_handler_class(self, name):
         handlers = {
             "Qwen3-VL": Qwen3VLChatHandler,
@@ -458,6 +489,7 @@ class LlamaCppVLM:
             "Qwen3.8-Thinking": Qwen35ChatHandler,
             "Qwen4": GenericMTMDChatHandler,
             "Qwen4-Thinking": GenericMTMDChatHandler,
+            "Muse-Glimmer": GenericMTMDChatHandler,
             "Qwen3-ASR": Qwen3ASRChatHandler,
             "LLaVA-1.5": Llava15ChatHandler,
             "LLaVA-1.6": Llava16ChatHandler,
@@ -507,6 +539,8 @@ class LlamaCppVLM:
         if chat_handler_name in ("Qwen4", "Qwen4-Thinking"):
             kwargs["chat_format"] = None
             kwargs["extra_template_arguments"] = {"enable_thinking": think_mode}
+        elif chat_handler_name == "Muse-Glimmer":
+            kwargs["chat_format"] = None
         elif chat_handler_name in ("Qwen3-VL", "Qwen3-VL-Thinking"):
             kwargs["force_reasoning"] = think_mode
             kwargs["image_max_tokens"] = int(image_max_tokens or 0)
@@ -976,6 +1010,30 @@ class LlamaCppVLM:
         ]
         return select_mtp_for_model(model_path, candidates)
 
+    def _resolve_dflash_path(self, model_path, dflash_name=None):
+        model_dir = os.path.dirname(model_path)
+        if not os.path.isdir(model_dir):
+            return None
+        if dflash_name:
+            normalized = str(dflash_name).replace("\\", "/")
+            resolved = find_model_in_dirs(config.paths_LLM, normalized)
+            if resolved and os.path.isfile(resolved):
+                return resolved
+            candidate = os.path.join(model_dir, os.path.basename(normalized))
+            if os.path.isfile(candidate):
+                return candidate
+            logger.warning(
+                "Configured DFlash2 draft file not found: %s; checking compatible draft files beside the model.",
+                dflash_name,
+            )
+        candidates = [
+            os.path.join(model_dir, name)
+            for name in os.listdir(model_dir)
+            if name.lower().endswith(".gguf")
+            and not name.lower().endswith(".gguf.part")
+        ]
+        return select_dflash_for_model(model_path, candidates)
+
     def _prepare_chat_handler(self, handler_class, mmproj_path, model_path, chat_handler_name, image_min_tokens=0, image_max_tokens=0, use_gpu=True):
         if not handler_class:
             self.chat_handler = None
@@ -1118,6 +1176,8 @@ class LlamaCppVLM:
         kv_cache_type="f16",
         mtp_path=None,
         mtp_requested=False,
+        dflash_path=None,
+        dflash_requested=False,
         model_shards=(),
     ):
         memory_management = ldm_patched.modules.model_management
@@ -1210,7 +1270,11 @@ class LlamaCppVLM:
             os.path.getsize(mtp_path) / (1024 ** 3) * 1.10 + 0.5
             if mtp_requested and mtp_path else 0.0
         )
-        available_vram_gb = max(0.0, available_vram_gb - mtp_reserve_gb)
+        dflash_reserve_gb = (
+            os.path.getsize(dflash_path) / (1024 ** 3) * 1.10 + 0.5
+            if dflash_requested and dflash_path else 0.0
+        )
+        available_vram_gb = max(0.0, available_vram_gb - mtp_reserve_gb - dflash_reserve_gb)
         vision_workspace_reserve_gb = 0.0
         if mmproj_path and hparams.get("architecture") == "gemma4":
             # Cold CUDA/context overhead is material when few weights fit on
@@ -1244,6 +1308,7 @@ class LlamaCppVLM:
             "kv_cache_reserved_gb": kv_cache_reserved_gb,
             "swa_full": gemma4_swa_full,
             "mtp_reserve_gb": mtp_reserve_gb,
+            "dflash_reserve_gb": dflash_reserve_gb,
             "vision_workspace_reserve_gb": vision_workspace_reserve_gb,
             "offload_kqv": offload_kqv,
             "mmproj_size_gb": mmproj_size_gb,
@@ -1333,7 +1398,12 @@ class LlamaCppVLM:
             )
         except (TypeError, ValueError):
             supports_cache = False
-        if supports_cache and memory_management.is_nvidia() and (not mtp_requested or mtp_path):
+        if (
+            supports_cache
+            and memory_management.is_nvidia()
+            and (not mtp_requested or mtp_path)
+            and (not dflash_requested or dflash_path)
+        ):
             host_available = available_host_memory_gb()
             host_credit = 0.0
             if self.llm is not None and self.current_model_path == model_path:
@@ -1343,7 +1413,10 @@ class LlamaCppVLM:
             plan = qwen_moe_cache_plan(
                 hparams, budget, n_ctx, kv_cache_type,
                 mmproj_bytes=os.path.getsize(mmproj_path) if mmproj_path else 0,
-                mtp_bytes=os.path.getsize(mtp_path) if mtp_requested and mtp_path else 0,
+                mtp_bytes=(
+                    (os.path.getsize(mtp_path) if mtp_requested and mtp_path else 0)
+                    + (os.path.getsize(dflash_path) if dflash_requested and dflash_path else 0)
+                ),
                 available_ram_gb=host_available + host_credit,
             )
             if plan:
@@ -1390,6 +1463,8 @@ class LlamaCppVLM:
         vram_policy="extreme",
         kv_cache_type="f16",
         load_mtp=False,
+        load_dflash=False,
+        dflash_name=None,
     ):
         if not LLAMA_CPP_AVAILABLE:
             logger.error("llama-cpp-python is not correctly installed or CUDA libraries are missing.")
@@ -1403,6 +1478,11 @@ class LlamaCppVLM:
                 n_gpu_layers = 0
             requested_kv_cache_type = normalize_llama_cpp_kv_cache_type(kv_cache_type)
             requested_mtp = bool(load_mtp)
+            requested_dflash = bool(load_dflash)
+            if requested_mtp and requested_dflash:
+                raise ValueError(
+                    "MTP and DFlash2 speculative decoding cannot be enabled together."
+                )
             mtp_binding_supported = self._supports_mtp_speculative()
             mtp_attempt_allowed = requested_mtp and mtp_binding_supported
             mtp_failure = ""
@@ -1411,6 +1491,21 @@ class LlamaCppVLM:
                 logger.warning(
                     "llama.cpp MTP requested but unavailable in the installed binding; using standard decoding. "
                     "llama-cpp-python 0.3.48 or newer is required."
+                )
+            dflash_support_check = getattr(self, "_supports_dflash_speculative", None)
+            dflash_binding_supported = (
+                bool(dflash_support_check()) if callable(dflash_support_check) else False
+            )
+            dflash_attempt_allowed = requested_dflash and dflash_binding_supported
+            dflash_failure = ""
+            if requested_dflash and not dflash_binding_supported:
+                dflash_failure = (
+                    "llama-cpp-python does not expose SpecConfig/DRAFT_DFLASH2 "
+                    "through Llama(speculative=...)."
+                )
+                logger.warning(
+                    "llama.cpp DFlash2 requested but unavailable in the installed binding; "
+                    "using standard decoding. llama-cpp-python 0.4.11 or newer is recommended."
                 )
             kv_cache_quantization_supported = self._supports_kv_cache_quantization()
             effective_kv_cache_type = requested_kv_cache_type
@@ -1427,6 +1522,10 @@ class LlamaCppVLM:
             handler_class = self.get_chat_handler_class(chat_handler_name)
             mmproj_path = self._resolve_mmproj_path(model_path, mmproj_name=mmproj_name) if handler_class else None
             mtp_path = self._resolve_mtp_path(model_path) if requested_mtp else None
+            dflash_path = (
+                self._resolve_dflash_path(model_path, dflash_name=dflash_name)
+                if requested_dflash else None
+            )
             if mtp_attempt_allowed and not mtp_path:
                 mtp_attempt_allowed, mtp_failure = embedded_mtp_availability(model_path)
                 if not mtp_attempt_allowed:
@@ -1435,9 +1534,20 @@ class LlamaCppVLM:
                         "using standard decoding: %s",
                         mtp_failure,
                     )
+            if dflash_binding_supported and requested_dflash and not dflash_path:
+                dflash_attempt_allowed = False
+                dflash_failure = (
+                    "No compatible external DFlash2 draft model was found. Put the "
+                    "matching dflash-*.gguf beside the target model or select it in the model catalog."
+                )
+                logger.warning(
+                    "llama.cpp DFlash2 requested but no compatible draft model was found; "
+                    "using standard decoding: %s",
+                    dflash_failure,
+                )
             qwen_hybrid_vision = bool(mmproj_path) and is_qwen_hybrid_vision_handler(chat_handler_name)
             logger.info(
-                "llama.cpp VLM runtime wiring: handler_name=%s handler_class=%s mmproj=%s vision_enabled=%s image_min_tokens=%s image_max_tokens=%s mtp_requested=%s",
+                "llama.cpp VLM runtime wiring: handler_name=%s handler_class=%s mmproj=%s vision_enabled=%s image_min_tokens=%s image_max_tokens=%s mtp_requested=%s dflash_requested=%s",
                 chat_handler_name or "",
                 getattr(handler_class, "__name__", "") if handler_class else "",
                 mmproj_path or "",
@@ -1445,6 +1555,7 @@ class LlamaCppVLM:
                 int(image_min_tokens or 0),
                 int(image_max_tokens or 0),
                 requested_mtp,
+                requested_dflash,
             )
             same_model_identity = (
                 self.llm is not None
@@ -1457,6 +1568,8 @@ class LlamaCppVLM:
                 and self.current_image_max_tokens == int(image_max_tokens or 0)
                 and self.current_mtp_requested == requested_mtp
                 and self.current_mtp_path == mtp_path
+                and getattr(self, "current_dflash_requested", False) == requested_dflash
+                and getattr(self, "current_dflash_path", None) == dflash_path
             )
             same_loaded_model = (
                 same_model_identity
@@ -1536,6 +1649,8 @@ class LlamaCppVLM:
                             kv_cache_type=effective_kv_cache_type,
                             mtp_path=mtp_path,
                             mtp_requested=mtp_attempt_allowed,
+                            dflash_path=dflash_path,
+                            dflash_requested=dflash_attempt_allowed,
                             **model_shard_kwargs,
                         )
                     except Exception as e:
@@ -1663,6 +1778,8 @@ class LlamaCppVLM:
                         kv_cache_type=effective_kv_cache_type,
                         mtp_path=mtp_path,
                         mtp_requested=mtp_attempt_allowed,
+                        dflash_path=dflash_path,
+                        dflash_requested=dflash_attempt_allowed,
                         **model_shard_kwargs,
                     )
                 except Exception as e:
@@ -1700,10 +1817,20 @@ class LlamaCppVLM:
                     os.path.basename(model_path),
                     mtp_path or "(embedded)",
                 )
+            if dflash_attempt_allowed:
+                logger.info(
+                    "llama.cpp DFlash2 speculative decoding requested: model=%s, draft_model=%s, draft_n_max=15, draft_p_min=0.0",
+                    os.path.basename(model_path),
+                    dflash_path,
+                )
 
             self._non_thinking_template_active = False
             self.thinking_text_chat_handler = None
-            handler_uses_gpu = not cpu_only and bool(n_gpu_layers or auto_estimate.get("offload_kqv", True))
+            handler_uses_gpu = (
+                not cpu_only
+                and bool(n_gpu_layers or auto_estimate.get("offload_kqv", True))
+                and chat_handler_name != "Muse-Glimmer"
+            )
             self._prepare_chat_handler(
                 handler_class,
                 mmproj_path=mmproj_path,
@@ -1748,6 +1875,7 @@ class LlamaCppVLM:
             loaded_offload_kqv = None
             loaded_kv_cache_type = None
             loaded_mtp = False
+            loaded_dflash = False
             loaded_moe_cache = 0
             oom_type = getattr(ldm_patched.modules.model_management, "OOM_EXCEPTION", None)
             quantization_fallback = False
@@ -1781,6 +1909,7 @@ class LlamaCppVLM:
                         rebuild_handler = False
                     try:
                         attempt_loaded_mtp = False
+                        attempt_loaded_dflash = False
                         llama_kwargs = {
                             "model_path": model_path,
                             "chat_handler": self.chat_handler,
@@ -1822,7 +1951,65 @@ class LlamaCppVLM:
                                 "type_k": kv_type_config["type_k"],
                                 "type_v": kv_type_config["type_v"],
                             })
-                        if mtp_attempt_allowed:
+                        if dflash_attempt_allowed:
+                            dflash_kwargs = dict(llama_kwargs)
+                            dflash_kwargs["speculative"] = SpecConfig(
+                                spec_type=SpeculativeType.DRAFT_DFLASH2,
+                                draft_n_max=15,
+                                draft_p_min=0.0,
+                                draft_model_path=dflash_path,
+                                draft_n_gpu_layers="auto" if attempt_uses_gpu else 0,
+                            )
+                            try:
+                                self.llm = Llama(**dflash_kwargs)
+                                attempt_loaded_dflash = True
+                            except Exception as dflash_error:
+                                self.llm = None
+                                dflash_attempt_allowed = False
+                                dflash_failure = (
+                                    str(dflash_error).strip()[:500]
+                                    or type(dflash_error).__name__
+                                )
+                                logger.warning(
+                                    "llama.cpp DFlash2 initialization failed (draft_model=%s); "
+                                    "retrying this load with standard decoding: %s",
+                                    dflash_path,
+                                    dflash_failure,
+                                )
+                            if not attempt_loaded_dflash:
+                                # Leave the exception scope before collecting its partially initialized Llama.
+                                gc.collect()
+                                if self.chat_handler is not None:
+                                    close_handler = getattr(self.chat_handler, "close", None)
+                                    if callable(close_handler):
+                                        close_handler()
+                                    else:
+                                        exit_stack = getattr(self.chat_handler, "_exit_stack", None)
+                                        if exit_stack is not None:
+                                            exit_stack.close()
+                                self._prepare_chat_handler(
+                                    handler_class,
+                                    mmproj_path=mmproj_path,
+                                    model_path=model_path,
+                                    chat_handler_name=chat_handler_name,
+                                    image_min_tokens=image_min_tokens,
+                                    image_max_tokens=image_max_tokens,
+                                    use_gpu=attempt_uses_gpu,
+                                )
+                                llama_kwargs["chat_handler"] = self.chat_handler
+                                dflash_kwargs.clear()
+                                if not cpu_only:
+                                    ldm_patched.modules.model_management.soft_empty_cache(True)
+                                logger.info(
+                                    "llama.cpp DFlash2 fallback cleanup completed; loading standard decoding "
+                                    "with n_gpu_layers=%s, offload_kqv=%s, kv_cache_type=%s, n_ctx=%s",
+                                    attempt_layers,
+                                    attempt_offload_kqv,
+                                    attempt_kv_cache_type,
+                                    n_ctx,
+                                )
+                                self.llm = Llama(**llama_kwargs)
+                        elif mtp_attempt_allowed:
                             mtp_kwargs = dict(llama_kwargs)
                             mtp_kwargs["speculative"] = SpecConfig(
                                 spec_type=SpeculativeType.DRAFT_MTP,
@@ -1890,6 +2077,7 @@ class LlamaCppVLM:
                         loaded_offload_kqv = attempt_offload_kqv
                         loaded_kv_cache_type = attempt_kv_cache_type
                         loaded_mtp = attempt_loaded_mtp
+                        loaded_dflash = attempt_loaded_dflash
                         loaded_moe_cache = attempt_moe_cache
                         loaded_batch, loaded_ubatch = attempt_batch, attempt_ubatch
                         loaded_resident = attempt_resident
@@ -1942,11 +2130,18 @@ class LlamaCppVLM:
                     os.path.basename(model_path),
                     mtp_path or "(embedded)",
                 )
+            if loaded_dflash:
+                logger.info(
+                    "llama.cpp DFlash2 speculative decoding enabled: model=%s, draft_model=%s, draft_n_max=15, draft_p_min=0.0",
+                    os.path.basename(model_path),
+                    dflash_path,
+                )
 
             logger.info(
                 "llama.cpp load result: target_gpu_layers=%s, loaded_gpu_layers=%s/%s, cpu_layers=%s, "
                 "offload_kqv=%s, kv_cache_type=%s, ctx_checkpoints=%s, mtp_requested=%s, "
-                "mtp_active=%s, mtp_supported=%s, mtp_failure=%s",
+                "mtp_active=%s, mtp_supported=%s, mtp_failure=%s, dflash_requested=%s, "
+                "dflash_active=%s, dflash_supported=%s, dflash_failure=%s",
                 target_n_gpu_layers,
                 loaded_layers,
                 total_layers,
@@ -1958,6 +2153,10 @@ class LlamaCppVLM:
                 loaded_mtp,
                 bool(mtp_binding_supported and (not requested_mtp or loaded_mtp)),
                 mtp_failure or "none",
+                requested_dflash,
+                bool(loaded_dflash),
+                bool(dflash_binding_supported and (not requested_dflash or loaded_dflash)),
+                dflash_failure or "none",
             )
             if auto_n_gpu_layers and int(loaded_layers or 0) == 0 and int(target_n_gpu_layers or 0) > 0:
                 logger.warning(
@@ -2012,6 +2211,13 @@ class LlamaCppVLM:
             )
             self.current_mtp_failure = mtp_failure
             self.current_mtp_path = mtp_path
+            self.current_dflash_requested = requested_dflash
+            self.current_dflash_enabled = bool(loaded_dflash)
+            self.current_dflash_supported = bool(
+                dflash_binding_supported and (not requested_dflash or loaded_dflash)
+            )
+            self.current_dflash_failure = dflash_failure
+            self.current_dflash_path = dflash_path
             self.current_ctx_checkpoints = (
                 QWEN_HYBRID_CTX_CHECKPOINTS if qwen_hybrid_vision else None
             )
@@ -2076,6 +2282,10 @@ class LlamaCppVLM:
             self.current_vram_estimate["mtp_active"] = bool(loaded_mtp)
             self.current_vram_estimate["mtp_supported"] = self.current_mtp_supported
             self.current_vram_estimate["mtp_failure"] = mtp_failure
+            self.current_vram_estimate["dflash_requested"] = requested_dflash
+            self.current_vram_estimate["dflash_active"] = bool(loaded_dflash)
+            self.current_vram_estimate["dflash_supported"] = self.current_dflash_supported
+            self.current_vram_estimate["dflash_failure"] = dflash_failure
             self.runtime_unhealthy = False
             if not cpu_only:
                 ldm_patched.modules.model_management.print_memory_info("after load llama.cpp model")
@@ -2112,6 +2322,10 @@ class LlamaCppVLM:
             "mtp_active": self.current_mtp_enabled,
             "mtp_supported": self.current_mtp_supported,
             "mtp_failure": self.current_mtp_failure,
+            "dflash_requested": self.current_dflash_requested,
+            "dflash_active": self.current_dflash_enabled,
+            "dflash_supported": self.current_dflash_supported,
+            "dflash_failure": self.current_dflash_failure,
         }
 
     def _invalidate_runtime_after_slot_error(self, operation, error, context):
@@ -2156,6 +2370,11 @@ class LlamaCppVLM:
             self.current_mtp_supported = None
             self.current_mtp_failure = ""
             self.current_mtp_path = None
+            self.current_dflash_requested = False
+            self.current_dflash_enabled = False
+            self.current_dflash_supported = None
+            self.current_dflash_failure = ""
+            self.current_dflash_path = None
             self.current_ctx_checkpoints = None
             self.current_n_gpu_layers = None
             self.current_total_layers = None
@@ -2179,15 +2398,23 @@ class LlamaCppVLM:
             if clear_gpu_cache and torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
-    def get_runtime_status(self, vram_policy=None, kv_cache_type=None, n_ctx=None, load_mtp=None):
+    def get_runtime_status(
+        self, vram_policy=None, kv_cache_type=None, n_ctx=None, load_mtp=None,
+        load_dflash=None,
+    ):
         acquired = self.lock.acquire(blocking=False)
         try:
-            return self._runtime_status_snapshot(vram_policy, kv_cache_type, n_ctx, load_mtp)
+            return self._runtime_status_snapshot(
+                vram_policy, kv_cache_type, n_ctx, load_mtp, load_dflash,
+            )
         finally:
             if acquired:
                 self.lock.release()
 
-    def _runtime_status_snapshot(self, vram_policy=None, kv_cache_type=None, n_ctx=None, load_mtp=None):
+    def _runtime_status_snapshot(
+        self, vram_policy=None, kv_cache_type=None, n_ctx=None, load_mtp=None,
+        load_dflash=None,
+    ):
         requested_policy = normalize_llama_cpp_vram_policy(vram_policy or self.current_vram_policy)
         requested_kv_cache_type = normalize_llama_cpp_kv_cache_type(
             kv_cache_type or self.current_requested_kv_cache_type
@@ -2198,6 +2425,14 @@ class LlamaCppVLM:
         )
         requested_mtp = self.current_mtp_requested if load_mtp is None else bool(load_mtp)
         mtp_binding_supported = self._supports_mtp_speculative()
+        requested_dflash = (
+            self.current_dflash_requested
+            if load_dflash is None else bool(load_dflash)
+        )
+        dflash_support_check = getattr(self, "_supports_dflash_speculative", None)
+        dflash_binding_supported = (
+            bool(dflash_support_check()) if callable(dflash_support_check) else False
+        )
         memory_management = ldm_patched.modules.model_management
         gpu_total_gb = 0.0
         gpu_free_gb = 0.0
@@ -2260,6 +2495,21 @@ class LlamaCppVLM:
             ),
             "mtp_pending": bool(loaded and self.current_mtp_requested != requested_mtp),
             "mtp_failure": self.current_mtp_failure if loaded else "",
+            "dflash_requested": requested_dflash,
+            "dflash_active": bool(loaded and self.current_dflash_enabled),
+            "dflash_supported": (
+                self.current_dflash_supported
+                if loaded and self.current_dflash_supported is not None
+                else dflash_binding_supported
+            ),
+            "dflash_pending": bool(
+                loaded and self.current_dflash_requested != requested_dflash
+            ),
+            "dflash_failure": self.current_dflash_failure if loaded else "",
+            "dflash_available": bool(
+                self.current_dflash_path
+                or (loaded and self.current_dflash_enabled)
+            ),
             "model": os.path.basename(self.current_model_path or ""),
             "model_path": self.current_model_path or "",
             "gpu_layers": gpu_layers if loaded else 0,
@@ -2668,6 +2918,11 @@ class LlamaCppVLM:
         ) as cancellation_checkpoint:
             if self.llm is None:
                 raise RuntimeError("Local model is not loaded")
+            if self.current_dflash_enabled and messages_have_media(messages):
+                raise ValueError(
+                    "DFlash2 speculative decoding currently supports text-only requests. "
+                    "Disable DFlash2 and reload the model for image or video input."
+                )
             thinking = self._api_default_thinking_mode() if enable_thinking is None else enable_thinking
             messages = [dict(message) for message in messages]
             guard = self._with_non_thinking_guard("", False) if enable_thinking is False else ""
@@ -2723,6 +2978,8 @@ class LlamaCppVLM:
             if self.llm is None:
                 logger.error("Model not loaded")
                 return "Error: Model not loaded"
+            if image is not None and self.current_dflash_enabled:
+                return "Error during inference: DFlash2 speculative decoding currently supports text-only requests."
 
             conversation_key = str(conversation_id or "default")
             system_msg = self._default_system_prompt() if system_prompt is None else str(system_prompt)
@@ -2796,6 +3053,10 @@ class LlamaCppVLM:
             if self.llm is None:
                 logger.error("Model not loaded")
                 return "Error: Model not loaded"
+            if image is not None and self.current_dflash_enabled:
+                raise ValueError(
+                    "DFlash2 speculative decoding currently supports text-only requests."
+                )
 
             if chat_handler_override and self.current_chat_handler_name != chat_handler_override:
                  logger.info(f"Inference with chat_handler_override: {chat_handler_override}")
@@ -2886,6 +3147,10 @@ class LlamaCppVLM:
             if self.llm is None:
                 logger.error("Model not loaded")
                 return "Error: Model not loaded"
+            if image is not None and self.current_dflash_enabled:
+                raise ValueError(
+                    "DFlash2 speculative decoding currently supports text-only requests."
+                )
 
             messages = []
             default_system_msg = (

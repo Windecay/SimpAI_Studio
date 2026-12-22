@@ -2421,6 +2421,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                                 n_ctx: currentVlmNctx(version), context_window: vlmContextWindowForVersion(version),
                                 vram_policy: state.vramPolicy, kv_cache_type: state.kvCacheType,
                                 unload_after_chat: !!runtime.unloadAfterChat, load_mtp: !!state.mtpEnabled,
+                                load_dflash: !!state.dflashEnabled,
                                 ...controlVectorPayload(version, runtime),
                                 __lang: state.__lang, lang: state.__lang,
                                 memory_repair_task: { id, kind: 'memory', ...page },
@@ -4251,7 +4252,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 ...routing, version, custom_api: readDescribeCustomApi(version),
                 n_ctx: currentVlmNctx(version), context_window: vlmContextWindowForVersion(version),
                 vram_policy: state.vramPolicy, kv_cache_type: state.kvCacheType,
-                load_mtp: !!state.mtpEnabled, unload_after_chat: !!editor.runtime.unloadAfterChat,
+                load_mtp: !!state.mtpEnabled, load_dflash: !!state.dflashEnabled,
+                unload_after_chat: !!editor.runtime.unloadAfterChat,
                 ...controlVectorPayload(version, editor.runtime),
                 __lang: state.__lang, lang: state.__lang
             }, { signal: request.controller.signal });
@@ -6035,6 +6037,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 reasoningEffort: String(data.reasoningEffort || ''),
                 dialogueEmphasis: storedBoolean(data, ['dialogueEmphasis'], true),
                 mtpEnabled: storedBoolean(data, ['mtpEnabled', 'load_mtp']),
+                dflashEnabled: storedBoolean(data, ['dflashEnabled', 'load_dflash']),
                 unloadAfterChat: storedBoolean(data, ['unloadAfterChat', 'unload_after_chat']),
                 windowLayout: normalizeChatWindowLayout(data.windowLayout)
             };
@@ -6059,6 +6062,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 thinkingEnabled: false,
                 dialogueEmphasis: true,
                 mtpEnabled: false,
+                dflashEnabled: false,
                 unloadAfterChat: false,
                 windowLayout: null
             };
@@ -6179,6 +6183,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         reasoningEffort: savedChatSettings.reasoningEffort || '',
         dialogueEmphasis: savedChatSettings.dialogueEmphasis !== false,
         mtpEnabled: !!savedChatSettings.mtpEnabled,
+        dflashEnabled: !!savedChatSettings.dflashEnabled && !savedChatSettings.mtpEnabled,
         unloadAfterChat: !!savedChatSettings.unloadAfterChat,
         windowLayout: savedChatSettings.windowLayout,
         persistenceRestored: false,
@@ -7171,7 +7176,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 message: instruction,
                 version, custom_api: readDescribeCustomApi(version),
                 vram_policy: state.vramPolicy, kv_cache_type: state.kvCacheType, n_ctx: currentVlmNctx(version),
-                load_mtp: !!state.mtpEnabled, unload_after_chat: !!state.unloadAfterChat,
+                load_mtp: !!state.mtpEnabled, load_dflash: !!state.dflashEnabled,
+                unload_after_chat: !!state.unloadAfterChat,
                 ...controlVectorPayload(version, runtime),
                 user_did: creativeUserContext().user_did, __lang: state.__lang, lang: state.__lang
             };
@@ -7492,6 +7498,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 reasoningEffort: state.reasoningEffort || '',
                 dialogueEmphasis: !!state.dialogueEmphasis,
                 mtpEnabled: !!state.mtpEnabled,
+                dflashEnabled: !!state.dflashEnabled,
                 unloadAfterChat: !!state.unloadAfterChat,
                 windowLayout: state.windowLayout || null
             }));
@@ -8084,6 +8091,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 version, custom_api: readDescribeCustomApi(version),
                 vram_policy: state.vramPolicy, kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version), load_mtp: !!state.mtpEnabled,
+                load_dflash: !!state.dflashEnabled,
                 unload_after_chat: !!state.unloadAfterChat,
                 user_did: creativeUserContext().user_did,
                 __lang: state.__lang, lang: state.__lang,
@@ -8672,6 +8680,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             local && (state.mtpEnabled
                 ? localText('MTP requested', '已请求 MTP')
                 : localText('MTP off', 'MTP 关闭')),
+            local && state.dflashEnabled && localText('DFlash2 requested', '已请求 DFlash2'),
             backend !== 'custom_api' && (state.unloadAfterChat
                 ? localText('Unload after reply', '回复后卸载')
                 : localText('Keep model loaded', '保持模型加载')),
@@ -8694,7 +8703,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         const visionMissing = state.vlmRuntimeStatusResponse?.vision_status === 'missing';
         summary.classList.toggle('is-error', state.vlmRuntimeStatusResponse?.state === 'missing');
         const mtpWarning = !!state.vlmRuntimeStatus?.mtp_failure;
-        summary.classList.toggle('is-warning', (visionMissing && state.vlmRuntimeStatusResponse?.state !== 'missing') || mtpWarning);
+        const dflashWarning = !!state.vlmRuntimeStatus?.dflash_failure;
+        summary.classList.toggle('is-warning', (visionMissing && state.vlmRuntimeStatusResponse?.state !== 'missing') || mtpWarning || dflashWarning);
         const title = `${settingsText} · ${localText('Runtime', '运行状态')}: ${runtimeText}`;
         if (summary.getAttribute('title') !== title) summary.setAttribute('title', title);
     }
@@ -8738,6 +8748,42 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 '纯文本请求使用 MTP 推测解码；图片和视频请求会自动使用普通解码。');
         mtp.title = mtp.parentElement.title = hint;
         mtp.setAttribute('aria-label', hint);
+
+        const runtimeStatus = mtp.parentElement.parentElement;
+        let dflash = runtimeStatus?.querySelector?.('[data-describe-vlm-chat-dflash]');
+        if (!dflash && runtimeStatus) {
+            const label = document.createElement('label');
+            label.className = 'describe-vlm-chat-runtime-mtp';
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.setAttribute('data-describe-vlm-chat-dflash', '');
+            const text = document.createElement('span');
+            text.textContent = 'DFlash2';
+            label.append(input, text);
+            mtp.parentElement.insertAdjacentElement('afterend', label);
+            dflash = input;
+        }
+        if (!dflash) return;
+        const catalogItem = vlmModelCatalogItemForVersion(version);
+        const dflashAvailable = backend === 'llamacpp' && !!(
+            state.vlmRuntimeStatusResponse?.dflash_available
+            || catalogItem?.dflash_available
+        );
+        const dflashConfigured = !!(catalogItem?.dflash_file || catalogItem?.runtime_config?.dflash_file);
+        dflash.checked = !!state.dflashEnabled;
+        dflash.disabled = backend !== 'llamacpp' || (!dflashAvailable && !state.dflashEnabled);
+        dflash.parentElement.hidden = backend !== 'llamacpp' || (!dflashAvailable && !dflashConfigured && !state.dflashEnabled);
+        const dflashHint = dflashAvailable || state.dflashEnabled
+            ? localText(
+                'Use the matched DFlash2 draft model for text-only llama.cpp requests. Image and video requests use standard decoding; MTP and DFlash2 are mutually exclusive.',
+                '纯文本 llama.cpp 请求使用匹配的 DFlash2 草稿模型；图片和视频请求使用普通解码；MTP 与 DFlash2 互斥。'
+            )
+            : localText(
+                'The matched DFlash2 draft model is not installed. Download the optional dflash GGUF beside the main model to enable this option.',
+                '尚未安装匹配的 DFlash2 草稿模型。下载可选的 dflash GGUF 并放到主模型旁后即可启用。'
+            );
+        dflash.title = dflash.parentElement.title = dflashHint;
+        dflash.setAttribute('aria-label', dflashHint);
     }
 
     function syncChatSettingsControls(modal) {
@@ -11403,7 +11449,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 history: [], history_full: [], version,
                 custom_api: readDescribeCustomApi(version), vram_policy: state.vramPolicy,
                 kv_cache_type: state.kvCacheType, n_ctx: currentVlmNctx(version),
-                load_mtp: !!state.mtpEnabled, ...describeThinkingPayload(version),
+                load_mtp: !!state.mtpEnabled, load_dflash: !!state.dflashEnabled,
+                ...describeThinkingPayload(version),
                 unload_after_chat: !!state.unloadAfterChat, max_tokens: outputTokens,
                 __lang: state.__lang, lang: state.__lang
             });
@@ -11544,6 +11591,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 history: [], history_full: [], version, custom_api: readDescribeCustomApi(version),
                 vram_policy: state.vramPolicy, kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version), load_mtp: !!state.mtpEnabled,
+                load_dflash: !!state.dflashEnabled,
                 ...describeThinkingPayload(version), unload_after_chat: !!state.unloadAfterChat,
                 max_tokens: outputTokens, __lang: state.__lang, lang: state.__lang
             });
@@ -11814,6 +11862,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled,
+                load_dflash: !!state.dflashEnabled,
                 ...describeThinkingPayload(version),
                 unload_after_chat: !!state.unloadAfterChat,
                 max_tokens: outputTokens,
@@ -12021,6 +12070,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled,
+                load_dflash: !!state.dflashEnabled,
                 max_tokens: 2200,
                 __lang: state.__lang,
                 lang: state.__lang
@@ -13553,6 +13603,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled,
+                load_dflash: !!state.dflashEnabled,
                 ...controlVectorPayload(version, target),
                 ...describeThinkingPayload(version),
                 unload_after_chat: !!target.unloadAfterChat,
@@ -13680,6 +13731,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled,
+                load_dflash: !!state.dflashEnabled,
                 ...controlVectorPayload(version, target),
                 ...describeThinkingPayload(version),
                 unload_after_chat: !!target.unloadAfterChat,
@@ -13832,6 +13884,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled,
+                load_dflash: !!state.dflashEnabled,
                 ...controlVectorPayload(version, target),
                 ...describeThinkingPayload(version),
                 unload_after_chat: !!target.unloadAfterChat,
@@ -17379,7 +17432,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             vram_policy: normalizeVlmVramPolicy(state.vramPolicy),
             kv_cache_type: normalizeVlmKvCacheType(state.kvCacheType),
             n_ctx: currentVlmNctx(cleanVersion),
-            load_mtp: !!state.mtpEnabled
+            load_mtp: !!state.mtpEnabled,
+            load_dflash: !!state.dflashEnabled
         };
         if (customApi) {
             Object.assign(params, {
@@ -17548,6 +17602,23 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                         ? localText('MTP unavailable; standard decoding', 'MTP 不可用，已使用普通解码')
                         : localText('MTP requested', '已请求 MTP'))
                 : localText('MTP off', 'MTP 关闭'));
+        const dflashRequested = runtime.dflash_requested !== undefined
+            ? !!runtime.dflash_requested
+            : !!state.dflashEnabled;
+        const dflashStatus = dflashRequested && runtime.dflash_disabled_reason === 'media_input'
+            ? localText('DFlash2 paused for media', '媒体请求已暂停 DFlash2')
+            : runtime.dflash_pending
+            ? (dflashRequested
+                ? localText('Reload to enable DFlash2', '重新请求后开启 DFlash2')
+                : localText('Reload to disable DFlash2', '重新请求后关闭 DFlash2'))
+            : (dflashRequested
+                ? (runtime.dflash_active
+                    ? localText('DFlash2 on', 'DFlash2 开启')
+                    : (runtime.dflash_failure || runtime.dflash_supported === false)
+                        ? localText('DFlash2 unavailable; standard decoding', 'DFlash2 不可用，已使用普通解码')
+                        : localText('DFlash2 requested', '已请求 DFlash2'))
+                : localText('DFlash2 off', 'DFlash2 关闭'));
+        const speculativeStatus = dflashRequested ? dflashStatus : mtpStatus;
         if (runtime.loaded && runtime.state === 'ready') {
             const gpuLayers = `${Number(runtime.gpu_layers) || 0}/${Number(runtime.total_layers) || 0}`;
             const cpuLayers = `${Number(runtime.cpu_layers) || 0}`;
@@ -17555,13 +17626,13 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 ? `${t('GPU expert cache', undefined, state)} ${(Number(runtime.moe_cache_gb) || 0).toFixed(1)} GiB · ${t('Expert weights in RAM', undefined, state)}`
                 : '';
             return localText(
-                [policyPending, kvPending, nCtxStatus, mtpStatus, `KV ${currentKvCacheType}`, `GPU layers ${gpuLayers}`, `CPU layers ${cpuLayers}`, expertCache, memory].filter(Boolean).join(' · '),
-                [policyPending, kvPending, nCtxStatus, mtpStatus, `KV ${currentKvCacheType}`, `GPU 层 ${gpuLayers}`, `CPU 层 ${cpuLayers}`, expertCache, memory].filter(Boolean).join(' · ')
+                [policyPending, kvPending, nCtxStatus, speculativeStatus, `KV ${currentKvCacheType}`, `GPU layers ${gpuLayers}`, `CPU layers ${cpuLayers}`, expertCache, memory].filter(Boolean).join(' · '),
+                [policyPending, kvPending, nCtxStatus, speculativeStatus, `KV ${currentKvCacheType}`, `GPU 层 ${gpuLayers}`, `CPU 层 ${cpuLayers}`, expertCache, memory].filter(Boolean).join(' · ')
             );
         }
         return localText(
-            [policyPending, kvPending, nCtxStatus, mtpStatus, `KV ${currentKvCacheType}`, 'Model not loaded', memory].filter(Boolean).join(' · '),
-            [policyPending, kvPending, nCtxStatus, mtpStatus, `KV ${currentKvCacheType}`, '模型未加载', memory].filter(Boolean).join(' · ')
+            [policyPending, kvPending, nCtxStatus, speculativeStatus, `KV ${currentKvCacheType}`, 'Model not loaded', memory].filter(Boolean).join(' · '),
+            [policyPending, kvPending, nCtxStatus, speculativeStatus, `KV ${currentKvCacheType}`, '模型未加载', memory].filter(Boolean).join(' · ')
         );
     }
 
@@ -17626,10 +17697,22 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                     `MTP 已改用普通解码：${String(runtime.mtp_failure).slice(0, 240)}`
                 ));
             }
+            if (runtime.dflash_failure) {
+                titleParts.push(localText(
+                    `DFlash2 fallback: ${String(runtime.dflash_failure).slice(0, 240)}`,
+                    `DFlash2 已改用普通解码：${String(runtime.dflash_failure).slice(0, 240)}`
+                ));
+            }
             if (runtime.mtp_disabled_reason === 'media_input') {
                 titleParts.push(localText(
                     'This image or video request used standard decoding; MTP remains enabled for later text-only requests.',
                     '本次图片或视频请求使用普通解码；后续纯文本请求仍会按设置启用 MTP。'
+                ));
+            }
+            if (runtime.dflash_disabled_reason === 'media_input') {
+                titleParts.push(localText(
+                    'This image or video request used standard decoding; DFlash2 remains enabled for later text-only requests.',
+                    '本次图片或视频请求使用普通解码；后续纯文本请求仍会按设置启用 DFlash2。'
                 ));
             }
         }
@@ -17643,7 +17726,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         const visionMissing = state.vlmRuntimeStatusResponse?.vision_status === 'missing';
         status.classList.toggle('is-error', state.vlmRuntimeStatusResponse?.state === 'missing');
         const mtpWarning = !!state.vlmRuntimeStatus?.mtp_failure;
-        status.classList.toggle('is-warning', (visionMissing && state.vlmRuntimeStatusResponse?.state !== 'missing') || mtpWarning);
+        const dflashWarning = !!state.vlmRuntimeStatus?.dflash_failure;
+        status.classList.toggle('is-warning', (visionMissing && state.vlmRuntimeStatusResponse?.state !== 'missing') || mtpWarning || dflashWarning);
         syncChatSettingsSummary(modal);
     }
 
@@ -17652,7 +17736,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         const runtime = response?.params?.mtp_runtime;
         if (!runtime || typeof runtime !== 'object') return;
         const nextRuntime = Object.assign({}, runtime, {
-            mtp_disabled_reason: String(response?.params?.mtp_disabled_reason || '')
+            mtp_disabled_reason: String(response?.params?.mtp_disabled_reason || ''),
+            dflash_disabled_reason: String(response?.params?.dflash_disabled_reason || '')
         });
         state.vlmRuntimeStatus = nextRuntime;
         if (state.vlmRuntimeStatusResponse) {
@@ -28678,6 +28763,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             const settings = { version, custom_api: readDescribeCustomApi(version),
                 vram_policy: state.vramPolicy, kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version), load_mtp: !!state.mtpEnabled,
+                load_dflash: !!state.dflashEnabled,
                 ...controlVectorPayload(version, runtime),
                 unload_after_chat: !!runtime.unloadAfterChat, lang: state.__lang, __lang: state.__lang };
             const images = [];
@@ -29102,6 +29188,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 kv_cache_type: state.kvCacheType,
                 n_ctx: currentVlmNctx(version),
                 load_mtp: !!state.mtpEnabled,
+                load_dflash: !!state.dflashEnabled,
                 ...controlVectorPayload(version, runtime),
                 unload_after_chat: !!runtime.unloadAfterChat,
                 user_did: creativeUserContext().user_did,
@@ -30573,6 +30660,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             vram_policy: normalizeVlmVramPolicy(state.vramPolicy),
             kv_cache_type: normalizeVlmKvCacheType(state.kvCacheType),
             load_mtp: false,
+            load_dflash: false,
             ...controlVectorPayload(options.version || readSelectedVlmVersion(), target),
             unload_after_chat: !!target.unloadAfterChat,
             free_after: !!target.unloadAfterChat,
@@ -31148,6 +31236,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
              kv_cache_type: normalizeVlmKvCacheType(state.kvCacheType),
              n_ctx: currentVlmNctx(options.version),
              load_mtp: !!state.mtpEnabled,
+             load_dflash: !!state.dflashEnabled,
              ...controlVectorPayload(options.version, runtime),
             custom_api: options.custom_api,
             ...describeThinkingPayload(options.version),
@@ -31634,6 +31723,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 n_ctx: currentVlmNctx(version),
                 context_window: requestedContextWindow,
                 load_mtp: !!state.mtpEnabled,
+                load_dflash: !!state.dflashEnabled,
                 custom_api: customApi,
                 chat_mode: selectedMode,
                 roleplay_request_kind: selectedMode === 'roleplay'
@@ -31832,6 +31922,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             n_ctx: currentVlmNctx(version),
             context_window: requestedContextWindow,
             load_mtp: !!state.mtpEnabled,
+            load_dflash: !!state.dflashEnabled,
             custom_api: customApi,
             chat_mode: selectedMode,
             roleplay_request_kind: selectedMode === 'roleplay'
@@ -32574,6 +32665,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             n_ctx: currentVlmNctx(version),
             context_window: vlmContextWindowForVersion(version),
             load_mtp: !!state.mtpEnabled,
+            load_dflash: !!state.dflashEnabled,
             ...controlVectorPayload(version, target),
             custom_api: customApi,
             chat_mode: 'roleplay',
@@ -32746,6 +32838,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             n_ctx: currentVlmNctx(version),
             context_window: vlmContextWindowForVersion(version),
             load_mtp: !!state.mtpEnabled,
+            load_dflash: !!state.dflashEnabled,
             ...controlVectorPayload(version, target),
             custom_api: customApi,
             chat_mode: 'roleplay',
@@ -34710,6 +34803,17 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         }
         if (evt.target?.matches?.('[data-describe-vlm-chat-mtp]')) {
             state.mtpEnabled = !!evt.target.checked;
+            if (state.mtpEnabled) state.dflashEnabled = false;
+            state.vlmRuntimeStatus = null;
+            state.vlmRuntimeStatusResponse = null;
+            saveChatSettings();
+            updateVlmRuntimeStatus(document.getElementById('describe_vlm_chat_modal'));
+            refreshVlmRuntimeStatus().catch(() => {});
+            return;
+        }
+        if (evt.target?.matches?.('[data-describe-vlm-chat-dflash]')) {
+            state.dflashEnabled = !!evt.target.checked;
+            if (state.dflashEnabled) state.mtpEnabled = false;
             state.vlmRuntimeStatus = null;
             state.vlmRuntimeStatusResponse = null;
             saveChatSettings();

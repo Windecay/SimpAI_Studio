@@ -556,6 +556,25 @@ def canvas_vlm_model_status(payload):
         if backend == "llamacpp" and mmproj_file and not find_model_in_dirs(search_dirs, mmproj_file):
             add_missing("LLM", mmproj_file.replace("\\", "/"))
 
+    dflash_file = str(config_data.get("dflash_file") or "").strip()
+    dflash_available = False
+    dflash_size = int(config_data.get("dflash_size") or 0)
+    if not dflash_size and dflash_file:
+        dflash_size = int((config_data.get("model_sizes") or {}).get(
+            os.path.basename(dflash_file), 0
+        ) or 0)
+    if backend == "llamacpp" and dflash_file:
+        dflash_path = find_model_in_dirs(modules.config.paths_LLM, dflash_file)
+        if not dflash_path and os.path.isabs(dflash_file):
+            dflash_path = dflash_file if os.path.isfile(dflash_file) else None
+        dflash_available = bool(
+            dflash_path
+            and os.path.isfile(dflash_path)
+            and (not dflash_size or os.path.getsize(dflash_path) == dflash_size)
+        )
+    dflash_url = str(config_data.get("dflash_url") or "").strip()
+    if not dflash_url and dflash_file:
+        dflash_url = str(model_urls.get(os.path.basename(dflash_file)) or "").strip()
     vision = VLM._version_vision_status(config_data)
 
     user_did = user_context.get("user_did") or payload.get("user_did")
@@ -579,6 +598,7 @@ def canvas_vlm_model_status(payload):
             params.get("kv_cache_type"),
             requested_n_ctx,
             load_mtp=_runtime_mtp_requested(params),
+            load_dflash=_runtime_dflash_requested(params),
         )
     return {
         "ok": True,
@@ -591,8 +611,25 @@ def canvas_vlm_model_status(payload):
         "vision_available": vision["vision_available"],
         "vision_status": vision["vision_status"],
         "vision_file": vision["vision_file"],
+        "dflash_file": dflash_file,
+        "dflash_available": dflash_available,
+        "dflash_missing": bool(dflash_file and not dflash_available),
         "missing_count": len(missing),
         "missing_models": missing,
+        "optional_missing_models": (
+            [{
+                "cata": "LLM",
+                "path_file": dflash_file,
+                "human_size": "" if not dflash_size else util.get_filesize(dflash_size) if hasattr(util, "get_filesize") else str(dflash_size),
+                "url": dflash_url,
+                "size": dflash_size,
+                "optional": True,
+                "kind": "dflash",
+                "download_status": copy.deepcopy(model_loader.get_download_status(
+                    f"LLM/{dflash_file}"
+                ) or {}),
+            }] if dflash_file and not dflash_available else []
+        ),
         "can_download": bool(can_download),
         "download_disabled": not bool(can_download),
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -617,21 +654,37 @@ def canvas_vlm_model_status(payload):
             "pending": bool((runtime_status or {}).get("mtp_pending")),
             "failure": str((runtime_status or {}).get("mtp_failure") or ""),
         },
+        "dflash_requested": _runtime_dflash_requested(params),
+        "dflash_status": {
+            "available": dflash_available,
+            "active": bool((runtime_status or {}).get("dflash_active")),
+            "supported": (runtime_status or {}).get("dflash_supported"),
+            "pending": bool((runtime_status or {}).get("dflash_pending")),
+            "failure": str((runtime_status or {}).get("dflash_failure") or ""),
+        },
         "runtime_status": runtime_status,
     }
 
 def canvas_queue_vlm_model_downloads(payload):
     status = canvas_vlm_model_status(payload)
-    if not status.get("ok") or status.get("ready"):
+    if not status.get("ok"):
+        return status
+    selection = payload.get("missing_model") if isinstance(payload, dict) else None
+    if status.get("ready") and not selection:
         return status
     if not status.get("can_download"):
         return dict(status, ok=False, error="model download is not allowed for the current user or backend mode")
     try:
+        candidates = list(status.get("missing_models") or [])
+        if selection:
+            candidates.extend(status.get("optional_missing_models") or [])
         rows = model_loader.select_model_download_entries(
-            status.get("missing_models"), payload.get("missing_model"),
+            candidates, selection,
         )
     except ValueError as error:
         return dict(status, ok=False, error=str(error))
+    if any(row.get("optional") and not str(row.get("url") or "").strip() for row in rows):
+        return dict(status, ok=False, error="optional model download URL is unavailable")
     user_context = payload.get("user_context") if isinstance(payload.get("user_context"), dict) else {}
     user_did = user_context.get("user_did") or payload.get("user_did")
     queued = []
@@ -918,6 +971,14 @@ def _runtime_enable_thinking(params):
 def _runtime_mtp_requested(params):
     params = params if isinstance(params, dict) else {}
     value = params.get("load_mtp", False)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def _runtime_dflash_requested(params):
+    params = params if isinstance(params, dict) else {}
+    value = params.get("load_dflash", False)
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "on"}
     return bool(value)
@@ -1602,7 +1663,8 @@ def canvas_vlm_run(payload, stream_callback=None):
     payload = payload if isinstance(payload, dict) else {}
     params = dict(payload.get("params") if isinstance(payload.get("params"), dict) else {})
     enable_thinking = _runtime_enable_thinking(params)
-    mtp_requested = _runtime_mtp_requested(params)
+    dflash_requested = _runtime_dflash_requested(params)
+    mtp_requested = _runtime_mtp_requested(params) and not dflash_requested
     project_id = str(payload.get("project_id") or "default").strip() or "default"
     node_id = str(payload.get("node_id") or params.get("node_id") or "vlm").strip() or "vlm"
     request_id = str(params.get("request_id") or payload.get("request_id") or "").strip()
@@ -2056,6 +2118,19 @@ def canvas_vlm_run(payload, stream_callback=None):
     if mtp_disabled_reason:
         params["mtp_disabled_reason"] = mtp_disabled_reason
     VLM.set_mtp_enabled(mtp_effective)
+    dflash_effective = bool(
+        VLM.is_llamacpp and dflash_requested and image_input is None
+    )
+    dflash_disabled_reason = ""
+    if dflash_requested and not VLM.is_llamacpp:
+        dflash_disabled_reason = "backend_not_llamacpp"
+    elif dflash_requested and image_input is not None:
+        dflash_disabled_reason = "media_input"
+    params["load_dflash_requested"] = dflash_requested
+    params["load_dflash"] = dflash_effective
+    if dflash_disabled_reason:
+        params["dflash_disabled_reason"] = dflash_disabled_reason
+    VLM.set_dflash_enabled(dflash_effective)
     _canvas_vlm_add_timing(params, "set_version", time.monotonic() - stage_started)
     version_runtime_config = VLM.get_version_config(version_name, scan_catalog=False) or {}
     logger.info(
@@ -2082,6 +2157,12 @@ def canvas_vlm_run(payload, stream_callback=None):
             mtp_requested,
             mtp_effective,
             mtp_disabled_reason or "none",
+        )
+        logger.info(
+            "Canvas VLM llama.cpp DFlash2 mode: requested=%s effective=%s disabled_reason=%s",
+            dflash_requested,
+            dflash_effective,
+            dflash_disabled_reason or "none",
         )
 
     stage_started = time.monotonic()
@@ -2601,6 +2682,9 @@ def canvas_vlm_run(payload, stream_callback=None):
             "mtp_requested": mtp_requested,
             "mtp_effective": mtp_effective,
             "mtp_disabled_reason": mtp_disabled_reason,
+            "dflash_requested": dflash_requested,
+            "dflash_effective": dflash_effective,
+            "dflash_disabled_reason": dflash_disabled_reason,
         }
         if VLM.is_llamacpp:
             response_params["mtp_runtime"] = llamacpp_vlm.get_runtime_status(
@@ -2608,6 +2692,7 @@ def canvas_vlm_run(payload, stream_callback=None):
                 params.get("kv_cache_type"),
                 params.get("n_ctx"),
                 load_mtp=mtp_requested,
+                load_dflash=dflash_requested,
             )
         if visual_reference_manifest:
             response_params["visual_reference_manifest"] = visual_reference_manifest

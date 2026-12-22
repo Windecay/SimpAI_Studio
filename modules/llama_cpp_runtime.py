@@ -2,7 +2,7 @@ import platform
 import sys
 
 
-LLAMA_CPP_RUNTIME_VERSION = "0.4.10"
+LLAMA_CPP_RUNTIME_VERSION = "0.4.11"
 # Keep a small Windows/allocator margin while allowing 24 GB cards to reach
 # roughly 22 GB of llama.cpp allocations when the rest of the GPU is free.
 LLAMA_CPP_GPU_USAGE_CAP = 0.99
@@ -123,14 +123,14 @@ LLAMA_CPP_MODELSCOPE_BASE = (
 
 
 _WHEEL_HASHES = {
-    ("Linux", 11): "88cbeaf29be3f54842d302539f7196fa6047cb88883945a0930cbef5ec5c5e55",
-    ("Linux", 12): "efebd899a04ec62d60df1be04e912be1ccb2bcc870e874e03902699a20732f8a",
-    ("Linux", 13): "6efb565869eb2c83b6d69238d3d8222fff91011f03bdfc4da58c8174adfd0d11",
-    ("Linux", 14): "7eb922bb245cdff8bc600916772e93d3b99512fe8dea1ac75a6a9eeda031e280",
-    ("Windows", 11): "91a56254df12a1fd17ddb6a11b67a586b80660ba215a566a1312d0c80f1a1375",
-    ("Windows", 12): "ebee290a4f15daa641b6fd798889a8ea9895e906b593380ed57b803eebdd1e9c",
-    ("Windows", 13): "f731448e272ab376b7cf60bc8cffb0741ccef2509feab3af2afaaab4acde037d",
-    ("Windows", 14): "4cdbba4b6b4c259d21a832dcd196c99da3dd73dc9eec6682623c29b86a3e2147",
+    ("Linux", 11): "13a14e35ada3b67b84b1f319dd72321b4a7ce80b94151cbd909db33776e2c665",
+    ("Linux", 12): "7fb5503ec9ba05c7c808de8ceb5a2d6bbd8cd3a5c701b5ad81346f06c7c13427",
+    ("Linux", 13): "1bed462b4f99a4c4a35cdf657a0b44522e5db4ff6a6dac7fa7b4c535645187b6",
+    ("Linux", 14): "f69b9539437bc26201169e5d3e768056831d6bdbe22c46c9bb44ce1436cc188d",
+    ("Windows", 11): "13890b7e42198a5f688f1079af42ee5eeccde02cfd073a1c656ee2a8fd821a91",
+    ("Windows", 12): "e676e088bab02e55c5e525ce721ae71bb840723c3f46fb478fc3fbc2cc5bcde1",
+    ("Windows", 13): "9116a39c9acea70048ddf6c2a6368e857aaf124e251481ade0739ca8dc8c553c",
+    ("Windows", 14): "8ebffde2240a70337f941d20dd9ba2460cdad77b781e2419945bafc452a308c9",
 }
 
 

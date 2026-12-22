@@ -59,6 +59,14 @@ try:
     from llama_cpp.llama_chat_format import GenericMTMDChatHandler
 except Exception:
     GenericMTMDChatHandler = None
+if GenericMTMDChatHandler is not None:
+    chat_handlers += ["Muse-Glimmer"]
+
+try:
+    from modules.vlm_model_catalog import is_dflash_component_filename, select_dflash_for_model
+except Exception:
+    is_dflash_component_filename = None
+    select_dflash_for_model = None
 
 
 def _create_qwen4_text_formatter(llm):
@@ -246,13 +254,16 @@ class LLAMA_CPP_STORAGE:
         if (
             enable_embeddings
             and cls.current_config
-            and bool(cls.current_config.get("load_mtp"))
+            and (
+                bool(cls.current_config.get("load_mtp"))
+                or bool(cls.current_config.get("load_dflash"))
+            )
         ):
             raise ValueError(
-                "MTP speculative decoding cannot be used by the Text Encoder embedding "
-                "context. Disable load_mtp and reload the model before encoding text. / "
-                "Text Encoder 的 embedding context 不能使用 MTP 推测解码。"
-                "请关闭 load_mtp 并重新加载模型后再进行文本编码。"
+                "MTP speculative decoding cannot be used by the Text Encoder embedding context; "
+                "DFlash2 is likewise unsupported. Disable load_mtp/load_dflash and reload the model "
+                "before encoding text. / Text Encoder 的 embedding context 不能使用 MTP 推测解码，"
+                "DFlash2 同样不支持。请关闭 load_mtp/load_dflash 并重新加载模型后再进行文本编码。"
             )
         
         # 如果当前模式已经符合要求，无需切换
@@ -359,6 +370,8 @@ class LLAMA_CPP_STORAGE:
                     return Gemma3ChatHandler
                 case "Gemma4":
                     return Gemma4ChatHandler
+                case "Muse-Glimmer":
+                    return GenericMTMDChatHandler
                 case "GLM-4.6V"|"GLM-4.6V-Thinking":
                     return GLM46VChatHandler
                 case "GLM-4.1V-Thinking":
@@ -389,6 +402,12 @@ class LLAMA_CPP_STORAGE:
         image_max_tokens = config["image_max_tokens"]
         image_min_tokens = config["image_min_tokens"]
         load_mtp = bool(config["load_mtp"])
+        load_dflash = bool(config.get("load_dflash", False))
+        if load_mtp and load_dflash:
+            raise ValueError(
+                "MTP and DFlash2 speculative decoding cannot be enabled together. / "
+                "MTP 与 DFlash2 推测解码不能同时启用。"
+            )
         has_mmproj = bool(mmproj and mmproj != "None")
         is_qwen4 = chat_handler in ["Qwen4", "Qwen4-Thinking"]
         n_gpu_layers = -1
@@ -449,7 +468,7 @@ class LLAMA_CPP_STORAGE:
             if is_qwen4 and GenericMTMDChatHandler is None:
                 raise RuntimeError(
                     "Qwen4 multimodal loading requires GenericMTMDChatHandler from "
-                    "llama-cpp-python 0.4.10."
+                    "llama-cpp-python 0.4.11."
                 )
 
             if vram_limit != -1:
@@ -487,9 +506,11 @@ class LLAMA_CPP_STORAGE:
                 ]:
                     kwargs["enable_thinking"] = think_mode
 
-                if handler is MTMDChatHandler:
+                if handler is MTMDChatHandler or chat_handler == "Muse-Glimmer":
                     kwargs["image_max_tokens"] = image_max_tokens
                     kwargs["image_min_tokens"] = image_min_tokens
+                if chat_handler == "Muse-Glimmer":
+                    kwargs["chat_format"] = None
 
                 try:
                     cls.chat_handler = handler(**kwargs)
@@ -559,10 +580,53 @@ class LLAMA_CPP_STORAGE:
                 "[llama-cpp_vlm] MTP speculative decoding enabled for text-only inference. "
                 "/ 已为纯文本推理启用 MTP 推测解码。"
             )
+        if load_dflash:
+            llama_parameters = inspect.signature(Llama.__init__).parameters
+            if (
+                SpecConfig is None
+                or SpeculativeType is None
+                or not hasattr(SpeculativeType, "DRAFT_DFLASH2")
+                or "speculative" not in llama_parameters
+            ):
+                raise RuntimeError(
+                    "DFlash2 speculative decoding requires llama-cpp-python 0.4.11 or newer. / "
+                    "DFlash2 推测解码需要 llama-cpp-python 0.4.11 或更高版本。"
+                )
+            if select_dflash_for_model is None:
+                raise RuntimeError("DFlash2 draft-model selection is unavailable.")
+            model_dir = os.path.dirname(model_path)
+            candidates = [
+                os.path.join(model_dir, name)
+                for name in os.listdir(model_dir)
+                if name.lower().endswith(".gguf")
+            ]
+            dflash_path = select_dflash_for_model(model_path, candidates)
+            if not dflash_path:
+                raise RuntimeError(
+                    "No compatible DFlash2 draft model was found beside the selected model. / "
+                    "所选模型旁未找到匹配的 DFlash2 草稿模型。"
+                )
+            kwargs["speculative"] = SpecConfig(
+                spec_type=SpeculativeType.DRAFT_DFLASH2,
+                draft_n_max=15,
+                draft_p_min=0.0,
+                draft_model_path=dflash_path,
+                draft_n_gpu_layers="auto" if n_gpu_layers != 0 else 0,
+            )
+            print(
+                "[llama-cpp_vlm] DFlash2 speculative decoding enabled for text-only inference. "
+                f"draft={os.path.basename(dflash_path)}"
+            )
 
         try:
             cls.llm = Llama(**kwargs)
         except Exception as e:
+            if load_dflash:
+                raise RuntimeError(
+                    "DFlash2 speculative decoding initialization failed. The selected draft "
+                    "model may be incompatible with the target model. / DFlash2 推测解码初始化失败，"
+                    f"所选草稿模型可能与主模型不兼容。\n{e}"
+                ) from e
             if load_mtp:
                 raise RuntimeError(
                     "MTP speculative decoding initialization failed. The selected model "
@@ -742,6 +806,7 @@ class llama_cpp_model_loader:
         model_list = [
             f for f in all_llms
             if not _is_visual_component_filename(f)
+            and not (is_dflash_component_filename and is_dflash_component_filename(f))
             and not is_ple_component_filename(f)
             and not is_gguf_secondary_shard(f)
         ]
@@ -775,7 +840,13 @@ class llama_cpp_model_loader:
                 "default": False,
                 "tooltip": "Enable built-in MTP speculative decoding for compatible text-only requests. A visual model may keep mmproj loaded, but image and video requests require MTP to be disabled.\n为兼容的纯文本请求启用内置 MTP 推测解码。视觉模型可以继续加载 mmproj，但图片和视频请求需要关闭 MTP。",
             }),
-            }
+            },
+            "optional": {
+                "load_dflash": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Enable matched DFlash2 speculative decoding for compatible text-only llama.cpp requests. MTP and DFlash2 are mutually exclusive.\n为兼容的纯文本 llama.cpp 请求启用匹配的 DFlash2 推测解码；MTP 与 DFlash2 互斥。",
+                }),
+            },
         }
 
     RETURN_TYPES = ("LLAMACPPMODEL",)
@@ -783,7 +854,7 @@ class llama_cpp_model_loader:
     FUNCTION = "loadmodel"
     CATEGORY = "llama-cpp-vlm"
 
-    def loadmodel(self, model, mmproj, chat_handler, n_ctx, vram_limit, image_min_tokens, image_max_tokens, load_mtp):
+    def loadmodel(self, model, mmproj, chat_handler, n_ctx, vram_limit, image_min_tokens, image_max_tokens, load_mtp, load_dflash=False):
         custom_config = {
             "model": model,
             "mmproj": mmproj,
@@ -792,7 +863,8 @@ class llama_cpp_model_loader:
             "vram_limit": vram_limit,
             "image_min_tokens": image_min_tokens,
             "image_max_tokens": image_max_tokens,
-            "load_mtp": load_mtp
+            "load_mtp": load_mtp,
+            "load_dflash": load_dflash,
         }
         if chat_handler in ["Qwen4", "Qwen4-Thinking"]:
             model_path = _resolve_model_file("LLM", model)
@@ -957,13 +1029,17 @@ class llama_cpp_instruct_adv:
         if (
             (raw_image_list or messages_have_media(messages))
             and LLAMA_CPP_STORAGE.current_config
-            and bool(LLAMA_CPP_STORAGE.current_config.get("load_mtp"))
+            and (
+                bool(LLAMA_CPP_STORAGE.current_config.get("load_mtp"))
+                or bool(LLAMA_CPP_STORAGE.current_config.get("load_dflash"))
+            )
         ):
             raise ValueError(
-                "MTP speculative decoding cannot process image or video input in the current "
-                "model context. Disable load_mtp and reload the model for this media request. / "
-                "当前模型 context 已启用 MTP 推测解码，不能处理图片或视频输入。"
-                "请关闭 load_mtp 并重新加载模型后再执行媒体请求。"
+                "MTP speculative decoding cannot process image or video input in the current model context. "
+                "DFlash2 speculative decoding cannot process image or video input in the current model context. "
+                "Disable load_mtp/load_dflash and reload the model for this media request. / 当前模型 context 已启用 MTP 推测解码，"
+                "不能处理图片或视频输入；DFlash2 同样仅支持纯文本请求。"
+                "请关闭 load_mtp/load_dflash 并重新加载模型后再执行媒体请求。"
             )
         
         if raw_image_list:

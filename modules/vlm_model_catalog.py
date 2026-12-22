@@ -33,6 +33,7 @@ GGUF_VISION_HANDLERS = frozenset({
     "Qwen3-VL",
     "Gemma3",
     "Gemma4",
+    "Muse-Glimmer",
     "MiniCPM-v4.5",
     "MiniCPM-v4.6",
     "GLM-4.6V",
@@ -68,6 +69,18 @@ _MTP_SUFFIX_RE = re.compile(
     r"^(.+)[-_.]mtp[-_.](?:q\d+(?:_[a-z0-9]+)*|(?:b?f|fp)(?:8|16|32))$",
     re.IGNORECASE,
 )
+_DFLASH_COMPONENT_RE = re.compile(
+    r"(?:^|[-_.])(?:dflash2?|draft[-_.]dflash2?)(?:[-_.]|$)",
+    re.IGNORECASE,
+)
+_DFLASH_FAMILY_NOISE = frozenset({
+    "abliterated",
+    "dflash",
+    "dflash2",
+    "draft",
+    "heretic",
+    "uncensored",
+})
 _CACHE_LOCK = threading.RLock()
 _BUILD_LOCK = threading.Lock()
 _CACHE = {"key": None, "expires_at": 0.0, "payload": None}
@@ -78,6 +91,13 @@ def default_image_min_tokens_for_handler(handler):
     """Return the llama.cpp image-token floor required by a known handler family."""
     if str(handler or "").strip() in QWEN35_IMAGE_TOKEN_HANDLERS:
         return QWEN35_IMAGE_MIN_TOKENS
+    return 0
+
+
+def default_image_max_tokens_for_handler(handler):
+    """Return the publisher-recommended visual token ceiling for known handlers."""
+    if str(handler or "").strip() == "Muse-Glimmer":
+        return 4096
     return 0
 
 
@@ -344,6 +364,8 @@ def infer_gguf_handler(metadata, filename):
     )
     if re.search(r"(?<![a-z0-9])qwen-?4(?![a-z0-9])", identity):
         return {"handler": "Qwen4", "family": "Qwen 4"}
+    if re.search(r"(?<![a-z0-9])muse[-_.]?glimmer(?![a-z0-9])", text):
+        return {"handler": "Muse-Glimmer", "family": "Muse Glimmer"}
     mappings = (
         (("qwen3.8", "qwen38", "qwen-3.8"), "Qwen3.8", "Qwen 3.8"),
         (("qwen3.6", "qwen36", "qwen-3.6"), "Qwen3.6", "Qwen 3.6"),
@@ -429,6 +451,12 @@ def is_mtp_component_filename(filename):
     )
 
 
+def is_dflash_component_filename(filename):
+    name = os.path.basename(str(filename or ""))
+    stem = os.path.splitext(name)[0]
+    return bool(_DFLASH_COMPONENT_RE.search(stem))
+
+
 def is_ple_component_filename(filename):
     stem = os.path.splitext(os.path.basename(str(filename or "")))[0].lower()
     return bool(re.search(r"(?:^|[-_.])(?:ple|ngram)(?:$|[-_.])", stem))
@@ -463,6 +491,73 @@ def _mtp_component_base(filename):
         return _gguf_model_stem(stem[4:])
     match = _MTP_SUFFIX_RE.fullmatch(stem)
     return _gguf_model_stem(match.group(1)) if match else ""
+
+
+def _dflash_family_tokens(filename):
+    return _stem_tokens(filename) - _DFLASH_FAMILY_NOISE
+
+
+def _dflash_precision_rank(path):
+    name = os.path.basename(str(path or "")).lower()
+    # The publisher's Muse Glimmer example uses Q4_0. Prefer it when several
+    # compatible draft quantizations are present in the same model directory.
+    ranks = (
+        (r"(?:^|[-_.])q4_0(?:$|[-_.])", 5),
+        (r"(?:^|[-_.])q4_k_m(?:$|[-_.])", 4),
+        (r"(?:^|[-_.])q5_k_m(?:$|[-_.])", 3),
+        (r"(?:^|[-_.])q6_k(?:$|[-_.])", 2),
+        (r"(?:^|[-_.])q8_0(?:$|[-_.])", 1),
+    )
+    for pattern, rank in ranks:
+        if re.search(pattern, name):
+            return rank
+    return 0
+
+
+def _best_dflash_candidate(paths):
+    ordered = sorted(paths, key=lambda path: (-_dflash_precision_rank(path), path.lower()))
+    if len(ordered) == 1:
+        return ordered[0]
+    if _dflash_precision_rank(ordered[0]) > _dflash_precision_rank(ordered[1]):
+        return ordered[0]
+    return None
+
+
+def select_dflash_for_model(model_path, candidates):
+    """Pair a DFlash/DFlash2 draft GGUF with its target model in the same directory."""
+    model_path = os.path.abspath(os.fspath(model_path))
+    directory = os.path.dirname(model_path)
+    paths = sorted({
+        os.path.abspath(os.fspath(path))
+        for path in candidates
+        if os.path.dirname(os.path.abspath(os.fspath(path))) == directory
+        and str(path).lower().endswith(".gguf")
+    }, key=str.lower)
+    main_paths = [
+        path for path in paths
+        if not is_visual_component_filename(path)
+        and not is_mtp_component_filename(path)
+        and not is_dflash_component_filename(path)
+        and not is_ple_component_filename(path)
+        and os.path.normcase(gguf_split_paths(path)[0]) == os.path.normcase(path)
+    ]
+    if os.path.normcase(model_path) not in {os.path.normcase(path) for path in main_paths}:
+        return None
+    sidecars = [path for path in paths if is_dflash_component_filename(path)]
+    if not sidecars:
+        return None
+    model_tokens = _dflash_family_tokens(model_path)
+    exact = [
+        path for path in sidecars
+        if model_tokens and _dflash_family_tokens(path) == model_tokens
+    ]
+    if exact:
+        return _best_dflash_candidate(exact)
+    if len(main_paths) == 1 and len(sidecars) == 1:
+        sidecar_tokens = _dflash_family_tokens(sidecars[0])
+        if model_tokens & sidecar_tokens:
+            return sidecars[0]
+    return None
 
 
 def select_mtp_for_model(model_path, candidates):
@@ -751,6 +846,8 @@ def _curated_item(version, config, llm_roots, text_encoder_roots):
     resolved_files = []
     expected_files = []
     vision_available = False
+    dflash_relative = ""
+    dflash_available = False
     if backend == "llamacpp":
         model_name = str(config.get("model") or "")
         names = list((config.get("model_urls") or {}).keys())
@@ -760,6 +857,7 @@ def _curated_item(version, config, llm_roots, text_encoder_roots):
             names.append(config["mmproj_file"])
         gguf_name = str(config.get("gguf_file") or "").replace("\\", "/")
         mmproj_name = str(config.get("mmproj_file") or "").replace("\\", "/")
+        dflash_name = str(config.get("dflash_file") or "").replace("\\", "/")
         checked = {name: path for name, _, path in curated_gguf_files(config, llm_roots)} if config.get("model_sizes") else None
         for name in names:
             relative_path = os.path.join(model_name, str(name)).replace("\\", "/")
@@ -772,6 +870,46 @@ def _curated_item(version, config, llm_roots, text_encoder_roots):
                     context_window = gguf_context_window(found, default=default_context)
                 if mmproj_name and (normalized_name == mmproj_name or normalized_name.endswith(f"/{mmproj_name}")):
                     vision_available = True
+        if dflash_name:
+            if "/" in dflash_name:
+                dflash_relative = dflash_name
+            elif model_name:
+                dflash_relative = f"{model_name}/{dflash_name}"
+            else:
+                dflash_relative = dflash_name
+            dflash_found = _find_file(llm_roots, dflash_relative)
+            if dflash_found:
+                dflash_expected_size = int(config.get("dflash_size") or 0)
+                try:
+                    dflash_available = bool(
+                        not dflash_expected_size
+                        or os.path.getsize(dflash_found) == dflash_expected_size
+                    )
+                except OSError:
+                    dflash_available = False
+            if not dflash_available and dflash_relative:
+                target_relative = str(config.get("model_file") or "").replace("\\", "/")
+                if not target_relative and config.get("gguf_file"):
+                    target_relative = f"{model_name}/{config['gguf_file']}".strip("/")
+                for root in _paths(llm_roots):
+                    if not target_relative:
+                        continue
+                    model_candidate = os.path.join(root, target_relative)
+                    model_directory = os.path.dirname(model_candidate)
+                    if not os.path.isdir(model_directory):
+                        continue
+                    selected = select_dflash_for_model(
+                        model_candidate,
+                        [
+                            os.path.join(model_directory, filename)
+                            for filename in os.listdir(model_directory)
+                            if filename.lower().endswith(".gguf")
+                        ],
+                    )
+                    if selected and os.path.basename(selected) != os.path.basename(dflash_name):
+                        dflash_relative = os.path.relpath(selected, root).replace("\\", "/")
+                        dflash_available = True
+                        break
     elif backend == "comfy_textgen":
         clip_name = str(config.get("clip_name") or config.get("model_file") or config.get("model") or "")
         expected_files.append(clip_name.replace("\\", "/"))
@@ -806,10 +944,22 @@ def _curated_item(version, config, llm_roots, text_encoder_roots):
         "vision_available": vision_available,
         "vision_status": vision_status,
     })
+    if backend == "llamacpp" and dflash_relative:
+        runtime_config["dflash_file"] = dflash_relative
+        runtime_config["dflash_available"] = dflash_available
+        if dflash_name and os.path.basename(dflash_relative) != os.path.basename(dflash_name):
+            # The configured draft was unavailable and a compatible sibling
+            # quantization was selected; its byte size is not the configured one.
+            runtime_config["dflash_size"] = 0
     if backend == "llamacpp":
         context_window = normalize_llama_cpp_n_ctx(context_window)
         runtime_config["context_window"] = context_window
         runtime_config["n_ctx"] = normalize_llama_cpp_n_ctx(default_context, maximum=context_window)
+        if "image_max_tokens" not in runtime_config:
+            runtime_config["image_max_tokens"] = (
+                default_image_max_tokens_for_handler(handler)
+                if vision_available else 0
+            )
         if checked and not installed and config.get("architecture") == "Qwen4" and checked.get(gguf_name):
             parts = gguf_split_paths(checked[gguf_name])
             if len(parts) == 2 and [n for n, path in checked.items() if not path] == [Path(parts[1]).name]:
@@ -836,6 +986,8 @@ def _curated_item(version, config, llm_roots, text_encoder_roots):
         "vision_expected": vision_expected,
         "vision_available": vision_available,
         "vision_status": vision_status,
+        "dflash_available": dflash_available if backend == "llamacpp" else False,
+        "dflash_file": dflash_relative if backend == "llamacpp" else "",
         "expected_files": expected_files,
         "runtime_config": runtime_config,
         "aliases": list(config.get("aliases") or []),
@@ -861,6 +1013,7 @@ def _scan_gguf_items(llm_roots, claimed_paths):
             if (
                 is_visual_component_filename(path)
                 or is_mtp_component_filename(path)
+                or is_dflash_component_filename(path)
                 or is_ple_component_filename(path)
                 or os.path.normcase(gguf_split_paths(path)[0]) != os.path.normcase(path)
             ):
@@ -879,18 +1032,33 @@ def _scan_gguf_items(llm_roots, claimed_paths):
             for path in entry_paths
             if not is_visual_component_filename(path)
             and not is_mtp_component_filename(path)
+            and not is_dflash_component_filename(path)
+            and not (qwen4_models and is_ple_component_filename(path))
+            and os.path.normcase(gguf_split_paths(path)[0]) == os.path.normcase(path)
+        }
+        dflash_by_model = {
+            os.path.normcase(path): select_dflash_for_model(path, entry_paths)
+            for path in entry_paths
+            if not is_visual_component_filename(path)
+            and not is_mtp_component_filename(path)
+            and not is_dflash_component_filename(path)
             and not (qwen4_models and is_ple_component_filename(path))
             and os.path.normcase(gguf_split_paths(path)[0]) == os.path.normcase(path)
         }
         paired_mtp_paths = {
             os.path.normcase(path) for path in mtp_by_model.values() if path
         }
+        paired_dflash_paths = {
+            os.path.normcase(path) for path in dflash_by_model.values() if path
+        }
         for root, relative_path, absolute_path in entries:
             shard_paths = gguf_split_paths(absolute_path)
             if (
                 is_visual_component_filename(absolute_path)
+                or is_dflash_component_filename(absolute_path)
                 or (qwen4_models and is_ple_component_filename(absolute_path))
                 or os.path.normcase(absolute_path) in paired_mtp_paths
+                or os.path.normcase(absolute_path) in paired_dflash_paths
                 or os.path.normcase(absolute_path) in claimed_paths
                 or os.path.normcase(shard_paths[0]) != os.path.normcase(absolute_path)
             ):
@@ -925,6 +1093,8 @@ def _scan_gguf_items(llm_roots, claimed_paths):
             mmproj_relative = os.path.relpath(mmproj_path, root).replace("\\", "/") if mmproj_path else ""
             mtp_path = mtp_by_model.get(os.path.normcase(absolute_path))
             mtp_relative = os.path.relpath(mtp_path, root).replace("\\", "/") if mtp_path else ""
+            dflash_path = dflash_by_model.get(os.path.normcase(absolute_path))
+            dflash_relative = os.path.relpath(dflash_path, root).replace("\\", "/") if dflash_path else ""
             ple_path = ple_by_model.get(os.path.normcase(absolute_path))
             ple_relative = os.path.relpath(ple_path, root).replace("\\", "/") if ple_path else ""
             context_window = _gguf_context_window(metadata)
@@ -959,11 +1129,17 @@ def _scan_gguf_items(llm_roots, claimed_paths):
                     default_image_min_tokens_for_handler(detected["handler"])
                     if mmproj_path else 0
                 ),
+                "image_max_tokens": (
+                    default_image_max_tokens_for_handler(detected["handler"])
+                    if mmproj_path else 0
+                ),
                 "source_catalog": "LLM",
                 "capabilities": capabilities,
                 "vision_expected": vision_expected,
                 "vision_available": vision_available,
                 "vision_status": vision_status,
+                "dflash_available": bool(dflash_path),
+                "dflash_file": dflash_relative,
                 "recommended": False,
             }
             if ple_relative:
@@ -997,6 +1173,8 @@ def _scan_gguf_items(llm_roots, claimed_paths):
                 "vision_expected": vision_expected,
                 "vision_available": vision_available,
                 "vision_status": vision_status,
+                "dflash_available": bool(dflash_path),
+                "dflash_file": dflash_relative,
                 "expected_files": shard_relative_paths + ([mmproj_relative] if mmproj_relative else [])
                 + ([ple_relative] if ple_relative else []),
                 "runtime_config": config,
