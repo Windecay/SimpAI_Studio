@@ -13,6 +13,13 @@ TASKS = (
     "video_audio_to_video", "video_edit", "video_extend", "video_upscale",
     "video_object_removal", "video_outpaint", "audio_to_music",
 )
+# The shared planner also recognizes operations without a standalone tool.
+# Only visual edits expressible by the original brief and ordered images can
+# use the generic editor. Do not substitute it for masks, maps or upscaling.
+_GENERIC_EDITS = {
+    "image_detail_enhance", "image_view_synthesis", "image_relight", "image_restore",
+    "image_anime_to_real", "image_style_transfer", "image_pose_transfer", "image_expression_transfer",
+}
 PREVIOUS_AV = re.compile(r"(?:(?:上|前)一?(?:段|条|个|首|次)|刚才|刚刚|刚生成|[这那]一?(?:段|条|个|首)?)"
                          r"(?:生成|制作|输出)?的?(?:一[段条个首])?(视频|短片|音频|音乐|歌曲)|"
                          r"\b(?:last|previous|this|that) (video|clip|audio|music|song)\b", re.I)
@@ -217,7 +224,7 @@ def vision_parts(jobs, chat, sources, types):
     from modules.standalone_jobs import samples, video_review_images, webp
     from PIL import Image
     # Reserve at least one slot for every visual attachment, up to four in total.
-    remaining = 4 - sum(kind != "audio" for kind in types)
+    extra_slots = 4 - sum(kind != "audio" for kind in types)
     for i, (source, kind) in enumerate(zip(sources, types), 1):
         if kind == "audio":
             continue
@@ -235,12 +242,12 @@ def vision_parts(jobs, chat, sources, types):
                    if "local" in source else
                    resolve(jobs, chat, source)[0].asset(
                        resolve(jobs, chat, source)[1]["asset_id"])[0])
-            sheets = [sheet for sheet, _ in video_review_images(raw, max(1, min(remaining, 4)))]
+            sheets = [sheet for sheet, _ in video_review_images(raw, 1 + extra_slots)]
             try:
                 urls = [webp(sheet, 1600) for sheet in sheets]
             except (ValueError, OSError, ImportError):
                 urls = []
-            remaining -= len(urls)
+            extra_slots -= max(0, len(urls) - 1)
             yield {"type": "text", "text": (
                 f"Reference {i}: adaptive chronological video samples across {len(urls)} "
                 "time-ordered contact sheets. No audio."
@@ -304,7 +311,7 @@ def materialize(jobs, studio, job):
 def task_for(text, task, types, *, explicit=False):
     media = [dict(ref=f"input_{i+1}", type=kind) for i, kind in enumerate(types)]
     if task and task not in TASKS:
-        raise ValueError("task")
+        raise ConnectionError("unsupported_task")
     if not explicit and (not task or task in planner.VIDEO_GENERATION_TASKS):
         if re.search(
             r"视频(?:消除|移除|去除|擦除|物体移除)|"
@@ -334,6 +341,10 @@ def task_for(text, task, types, *, explicit=False):
     request = planner.normalize_creative_task_request({"task": task, "instruction": text}, media,
                                                       user_message=text, infer_task=not explicit)
     task = request["task"]
+    if not explicit and task in _GENERIC_EDITS and not set(types) - {"image"}:
+        if len(types) < planner._generation_task_media_requirements(task)["image"]:
+            raise ConnectionError("choose_image")
+        task = "multi_image_edit" if len(types) > 1 else "image_edit"
     if task not in TASKS:
         raise ConnectionError("unsupported_task")
     needs = planner._generation_task_media_requirements(task)

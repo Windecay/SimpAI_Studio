@@ -92,6 +92,8 @@ def _tool_receipt(output, args):
         receipt["detail"] = output["result"]["data"]["name"]
     elif name in (commands.NAME, "run_workspace_tests"):
         receipt.update({k: v for k, v in output["result"].items() if k in ("exit_code", "output", "truncated", "code")})
+    elif name == "studio_plan" and not output["ok"]:
+        receipt["code"] = output["result"].get("code", "task_not_ready")
     elif name.startswith("workspace.files.") and not output["ok"]:
         receipt["code"] = output["result"].get("code", "file_operation_failed")
     elif name.startswith("workspace.files."):
@@ -916,7 +918,8 @@ class Agent:
             yield {**result, "done": True, "finish": "stop"}
             return
         if (not workspace_request and not sources and self.vision and jobs and body.get("chat")
-                and isinstance(prompt_for_selection, str) and body.get("image_history")):
+                and isinstance(prompt_for_selection, str) and body.get("image_history")
+                and not creation.attachment_problem(prompt_for_selection)):
             selected = self._select_history_images(
                 task, (task.started if task else time.monotonic()) + 120, jobs, body,
                 prompt_for_selection, body.get("image_history"),
@@ -1009,6 +1012,7 @@ class Agent:
                     pass
         inference_log = intent == "inference_log"
         diagnosing = inference_log or intent == "diagnose"
+        attachment_issue = intent == "diagnose" and creation.attachment_problem(prompt)
         if task and not diagnosing and not body.get("ticket"):
             task.monitor_chat = task.chat
         media_only = intent == "media" or diagnosing
@@ -1074,7 +1078,7 @@ class Agent:
                 yield {"text": creation.comfy_report(state, jobs.lang, permission)}
                 yield {"done": True, "finish": "stop"}
                 return
-            if intent == "diagnose" and not sources and (not tools_available or creation.log_request(prompt)):
+            if intent == "diagnose" and not attachment_issue and not sources and (not tools_available or creation.log_request(prompt)):
                 if activity:
                     yield {"tool": "generation_log"}
                 report = creation.log_answer(jobs, body["chat"], prompt)
@@ -1129,7 +1133,7 @@ class Agent:
                 sources = []
             else:
                 source_types = media.kinds(jobs, body["chat"], sources)
-                if self.vision and any(kind != "audio" for kind in source_types):
+                if self.vision and not attachment_issue and any(kind != "audio" for kind in source_types):
                     parts = [{"type": "text", "text": prompt},
                              *media.vision_parts(jobs, body["chat"], sources, source_types)]
                     history = [*history[:-1], {"role": "user", "content": parts}]
@@ -1242,7 +1246,14 @@ class Agent:
                 for alias, name in workspace.NATIVE_NAMES.items():
                     instruction = instruction.replace(name, alias)
                 instruction += "\n" + (workspace.READ_PROTOCOL if read_only else workspace.NATIVE_PROTOCOL)
-        if diagnosing:
+        if attachment_issue:
+            instruction += (
+                "\nRead-only attachment diagnosis. Current chat input types in order: "
+                + json.dumps(source_types if sources else []) +
+                ". This describes this turn only, not an earlier upload. No pixels are supplied for diagnosis. "
+                "An unsupported task type is different from missing inputs. Explain the distinction and any "
+                "uncertainty. Do not create, retry or submit anything.")
+        elif diagnosing:
             instruction += (
                 "\nRead-only performance diagnosis. Reply in the user's language. Quote relevant measurements and "
                 "separate observations from hypotheses. Host phases use ms, memory MiB, I/O MiB/s, load %, temperature C. "
@@ -1479,8 +1490,7 @@ class Agent:
             count += 1
         # An explicit literal lookup can be fulfilled before decoding, even when
         # the model would otherwise answer a follow-up from stale conversation text.
-        prompt = history[-1].get("content")
-        if tools_available and len(attached) == 1 and history[-1]["role"] == "user" and isinstance(prompt, str):
+        if tools_available and len(attached) == 1 and history[-1]["role"] == "user" and isinstance(history[-1].get("content"), str):
             match = re.search(r'(?:搜索|查找|检索|search for|look up|find)\s*[“"「]([^”"」\n]{1,160})[”"」]', prompt, re.I)
             if match:
                 name = "vlm.read_document"
@@ -1497,6 +1507,8 @@ class Agent:
                 ])
                 count += 1
         redirected_media = False
+        plan_corrections = 0
+        malformed_plan = False
         round_number = 0
         round_cap, tool_cap = limits.max_rounds, limits.max_tool_calls
         extensions = 0
@@ -1544,6 +1556,10 @@ class Agent:
                         "Use the evidence already gathered or explain what is missing. Never claim an unconfirmed edit. ")
                 if not progress.paused:
                     hint += "Do not repeat an unchanged request. Use the exact next_offset or a targeted search."
+            if malformed_plan:
+                hint += (" The prior studio_plan arguments were not a valid JSON object. Nothing was executed. "
+                         "Call studio_plan alone with valid JSON and a new call ID. Keep all requested inputs and settings.")
+                malformed_plan = False
             if ((progress.seen or mission_turn) and (round_number >= round_cap - 2 or count >= tool_cap - 3)):
                 hint += (" Tool budget almost exhausted. Stop scanning or repeating failed calls. "
                          "Prioritize the pending generation result or a verified task step; otherwise report what "
@@ -1624,7 +1640,22 @@ class Agent:
             count += len(batch)
             if count > tool_cap and not extend_mission_budget():
                 raise HarnessStopped("tool_limit")
-            normalized = [_normalize_tool_call(raw) for raw in batch]
+            can_correct_plan = plan_corrections < 2 and round_number < round_cap and count < tool_cap
+            try:
+                normalized = [_normalize_tool_call(raw) for raw in batch]
+            except HarnessStopped:
+                # A malformed argument string cannot safely go back into tool history.
+                # Discard only a single, offered preview, never a batch or a replay.
+                if not (can_correct_plan and len(batch) == 1 and "studio_plan" in available
+                        and batch[0]["function"]["name"] == "studio_plan"
+                        and batch[0].get("id") and batch[0]["id"] not in completed):
+                    raise
+                plan_corrections += 1
+                malformed_plan = True
+                if activity:
+                    yield {"tool": "studio_plan"}
+                    yield {"tool_result": {"name": "studio_plan", "ok": False, "code": "invalid_arguments", "ms": 0}}
+                continue
             if media_only and any(c["name"] in (commands.NAME, "run_workspace_tests", "workspace.files.write")
                                   for c in normalized):
                 # Discard the entire batch before dispatch, including any proposed generation in it.
@@ -1705,6 +1736,21 @@ class Agent:
                                          "content": json.dumps({**result, "next_tool": next_tool})})
                         continue
                     if not result.get("ok"):
+                        # Schema errors and marked task mismatches precede card creation.
+                        # Never replay a timed-out action or a submission with unknown state.
+                        schema_error = result.get("code") == "invalid_arguments" and "error" in result
+                        if (call["name"] == "studio_plan" and not cached and can_correct_plan
+                                and (result.get("correctable") or schema_error)):
+                            plan_corrections += 1
+                            feedback = {**result, "allowed_tasks": media.TASKS,
+                                        "next_step": "Correct the invalid arguments and call studio_plan alone with a new ID. "
+                                                     "Keep the user's request, all references in order and requested settings. "
+                                                     "Omit task for automatic selection if unsure. If inputs are missing, ask the user."}
+                            if sources:
+                                feedback.setdefault("input_types", source_types)
+                            messages.append({"role": "tool", "tool_call_id": call_id, "name": call["name"],
+                                             "content": json.dumps(feedback, ensure_ascii=False)})
+                            continue
                         if call["name"] == "studio_plan" and result.get("code") == "incompatible_preset":
                             yield {"text": creation.blocked("incompatible_preset", jobs.lang),
                                    "creation_issue": "incompatible_preset", "creation_request": prompt[:16000],

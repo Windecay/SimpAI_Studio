@@ -71,6 +71,10 @@ def _activity(rows):
                 entry[key] = row[key]
         if name in ("calculate", "local_time", "load_skill") and "detail" in row:
             entry["detail"] = text(row["detail"], 256)
+        if name == "studio_plan" and row["state"] == "failed":
+            from modules.standalone_chat_diagnostics import ERRORS
+            if isinstance(row.get("issue"), str) and row["issue"] in ERRORS:
+                entry["issue"] = row["issue"]
         if name == "update_plan" and "steps" in row:
             from modules.vlm_coordination import plan
             entry["steps"] = plan(row["steps"])

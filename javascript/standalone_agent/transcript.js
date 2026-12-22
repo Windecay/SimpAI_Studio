@@ -147,7 +147,9 @@ const transcript = (() => {
         if (result && stream.live?.name === result.name) {
             if (result.detail) stream.live.detail = result.detail;
             if (result.byteRange) stream.live.byteRange = result.byteRange;
-            if (result.code && result.name.startsWith("workspace.files.")) stream.live.issue = result.code;
+            if (result.code && (result.name === "studio_plan" || result.name.startsWith("workspace.files."))) {
+                stream.live.issue = result.code;
+            }
             if (["run_command","run_workspace_tests"].includes(result.name)) commandReview.finish(stream.live, result);
             if (result.name === "workspace.files.write" && result.ok) {
                 for (const key of ["operation","added","removed","lines"]) if (result[key] != null) stream.live[key] = result[key];
@@ -265,6 +267,9 @@ const transcript = (() => {
             body.append(node("code", entry.name));
             if (entry.ms != null) body.append(node("span", duration(entry.ms)));
             for (const name of ["path","detail","error"]) if (entry[name]) body.append(node("div", entry[name]));
+            if (entry.name === "studio_plan" && Object.hasOwn(errors, entry.issue)) {
+                body.append(node("div", errors[entry.issue]));
+            }
             if (entry.byteRange) {
                 const [from, to, size] = entry.byteRange;
                 body.append(node("div", t("Byte range: {start}–{end} of {size}").replace("{start}", from)

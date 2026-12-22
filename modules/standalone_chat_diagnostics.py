@@ -29,7 +29,7 @@ ERRORS = REASONS | {
     "gpu_task_cancelled", "task_timeout", "inference_failed", "provider_auth", "provider_error", "provider_limit",
     "empty_response", "reasoning_only", "missing_finish", "incomplete", "output_limit", "content_filter",
     "unfinished_sentence", "unclosed_dialogue", "invalid_story_update",
-    "invalid_tool_calls", "tool_limit",
+    "invalid_tool_calls", "invalid_arguments", "tool_limit",
     "invalid_request", "invalid_size", "cancelled", "busy", "chat_changed", "storage_failed", "unauthorized",
     "task_unavailable", "connection_lost", "interrupted", "harness_context_limit", "roleplay_context_budget",
     "file_workspace_timeout", "file_workspace_unavailable", "file_read_stalled", "question_expired",
@@ -39,7 +39,7 @@ ERRORS = REASONS | {
     "skill_content_truncated", "skill_forbidden", "skill_not_found", "skill_invalid_name", "skill_empty",
     "skill_scope_unsupported", "choose_image", "choose_media", "reference_expired", "asset_unavailable",
     "image_api_unconfigured", "image_api_changed", "image_api_images_only", "pairing_required",
-    "invalid_media", "insufficient_scope", "unsupported_task", "invalid_parameter", "models_missing",
+    "invalid_media", "insufficient_scope", "unsupported_task", "task_media_mismatch", "invalid_parameter", "models_missing",
     "vector_incompatible", "vector_unavailable", "creation_read_only", "studio_connection_failed",
     "request_rejected", "browser_disconnected",
 }

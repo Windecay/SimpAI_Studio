@@ -190,6 +190,12 @@ _DIAGNOSIS = re.compile(
     r"日志|报错|失败|错误|卡住|没反应|卡在哪|卡在了|排队|队列|还要等|进度|没出图|没生成|"
     r"没动静|查一下状态|超时|崩了|显存不足|为什么没|怎么没|"
     r"\b(?:logs?|errors?|failed|failure|stuck|queued?|progress|timeout|oom|diagnose)\b", re.I)
+_ATTACHMENT_PROBLEM = re.compile(
+    r"unsupported_task|请选择可用的(?:图片|视频|音频)|(?:一直|反复|总是|还在)提示.{0,12}选择.{0,8}(?:图|视频|音频|素材)|"
+    r"(?:没(?:有)?|未)(?:发现|识别|检测|读取|收到|找到)|(?:找不到|看不到|读不到|识别不到|无法识别)"
+    r"(?:我|刚才|刚刚|已|上传|的|这|两|张|\d|\s){0,12}(?:附件|图片|参考图|照片|视频|音频|素材)|"
+    r"(?:附件|图片|参考图|照片|视频|音频|素材).{0,8}(?:找不到|看不到|读不到|识别不到|无法识别)(?:了|呢)?[?？。！!\s]*$|"
+    r"\b(?:not (?:found|detected|recognized|visible)|missing|can(?:not|['’]t) (?:you )?(?:see|find|read|detect))\b", re.I)
 _PERFORMANCE = re.compile(
     r"资源(?:占用|波动|曲线|日志|监控|消耗|分析)|性能(?:分析|瓶颈|日志|诊断|建议)|显存|爆内存|内存(?:压力|不足|占用|峰值)|"
     r"首字|首个\s*token|耗时|瓶颈|跑得慢|慢在哪|速度(?:慢|波动|下降)|太慢|很慢|这么慢|那么慢|卡顿|"
@@ -254,9 +260,17 @@ def saved_image_route(body, text, *, other_connected, explicit=False):
     return explicit or preference is True or (preference is None and not other_connected)
 
 
+def attachment_problem(text):
+    return bool(_ATTACHMENT_PROBLEM.search(text) and (
+        re.search(r"上传|附件|请选择可用的|unsupported_task|\b(?:attach\w*|upload\w*)\b", text, re.I)
+        or (_MEDIA.search(text) and re.search(r"怎么|为什么|什么问题|什么原因|[?？]|\bwhy\b", text, re.I))))
+
+
 def turn_intent(text, *, sources=False, recent=False, documents=False):
     """Keep focused creation shortcuts out of turns that also need a workspace."""
     request = re.sub(r"(?:不要|不用|别|禁止|无需)(?:自己|再)?(?:写|用|跑|运行|执行)?\s*(?:脚本|命令|代码|python|终端)", "", text, flags=re.I)
+    if attachment_problem(text) and not _DEVELOPMENT.search(request):
+        return "diagnose"
     illustration = illustration_request(text)
     media_request = bool(illustration or _MEDIA.search(text) or planner.CREATIVE_GENERATION_INTENT_RE.search(text)
                          or (sources or recent) and planner.CREATIVE_EDIT_INTENT_RE.search(text))
@@ -310,6 +324,9 @@ def log_request(prompt):
 
 
 def diagnostic_records(jobs, chat, text):
+    # A rejected preview has no card. An older job is not evidence of this failure.
+    if attachment_problem(text):
+        return []
     records = _records(jobs, chat)
     if re.search(r"工作流|\bworkflow\b", text, re.I):
         records = [(owner, job) for owner, job in records if job["task"] == "workflow"]
@@ -960,6 +977,8 @@ def blocked(code, lang):
         "studio_tool_missing": (
             "当前 Studio 没有提供完整的创作工具，尚未提交任务。请更新 Studio 并重启服务。",
             "Studio did not provide the required creation tools. Update and restart Studio. No job was submitted."),
+        "unsupported_task": ("当前创作预览不支持这类任务。请检查任务类型，未提交生成。",
+                             "This task type is not supported in the current preview. Nothing was submitted."),
         "choose_image": ("请先选择要使用的参考图，尚未提交生成任务。",
                          "Choose the reference image first. Nothing was submitted."),
         "choose_media": ("请检查参考素材的类型和数量。视频续写和编辑需要原视频，音频驱动需要音频。未提交任务。",

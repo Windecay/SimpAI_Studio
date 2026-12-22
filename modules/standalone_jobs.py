@@ -1227,7 +1227,20 @@ class Jobs:
                         if m["role"] in ("user", "assistant") and isinstance(m.get("content"), str)]
             try:
                 brief, sources = work_media.media_step(self, body, instruction, args)
-                task = media.task_for(brief, args.get("task", ""), media.kinds(self, body["chat"], sources))
+                types = media.kinds(self, body["chat"], sources)
+            except ConnectionError as exc:
+                return {"ok": False, "code": exc.code, "correctable": exc.code == "invalid_arguments"}
+            # Only argument failures before action() can be corrected. Missing
+            # references and errors from Studio must not trigger another draft.
+            requested = args.get("task", "")
+            if requested and requested not in media.TASKS:
+                return {"ok": False, "code": "unsupported_task", "correctable": True, "input_types": types,
+                        "error": "task must be one of the allowed tasks."}
+            if requested and set(types) - planner._generation_task_allowed_media_types(requested):
+                return {"ok": False, "code": "task_media_mismatch", "correctable": True, "input_types": types,
+                        "error": "The task cannot use all selected input types."}
+            try:
+                task = media.task_for(brief, requested, types, explicit=bool(requested))
                 mission = self.mission_assignment(body["chat"], binding=binding)
                 return self.action(dict(action="plan", chat=body["chat"], source_turn=body["request_id"],
                                         control_vector=body.get("control_vector", ""),
@@ -1245,6 +1258,7 @@ class Jobs:
 
         registry.register("studio_plan",
             "Prepare a Studio preview for explicit generation or edits. Use attached images, videos and audio in order. "
+            "Omit task to infer it. For two or more images edited together use multi_image_edit. "
             "Omit preset_id for automatic routing. Never invent IDs; only use an exact compatible ID from Studio. "
             "Use the exact user-named profile, or choose_profile/choose_lora "
             "to let the user choose. Never use for questions or listing. Does not submit or download.",
