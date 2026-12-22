@@ -5309,6 +5309,12 @@ with shared.gradio_root:
                         scene_video_trim_payload = gr.Textbox(value="", visible="hidden", elem_id="scene_video_trim_payload", elem_classes=["sai-gradio-hidden-bridge"])
                         scene_video_first_frame_path = gr.Textbox(value="", visible="hidden", elem_id="scene_video_first_frame_path", elem_classes=["sai-gradio-hidden-bridge"])
                         scene_video_placeholder = gr.HTML('<div style="height: 400px; display: flex; align-items: center; justify-content: center; border: 2px dashed #ccc; border-radius: 8px; background: rgba(128,128,128,0.1); color: #888; font-size: 16px;"><span>Hide When Generating...</span></div>', visible=False, elem_id="scene_video_placeholder")
+                        trellis_file = gr.File(label="白模 · GLB", file_types=[".glb"], type="filepath",
+                                               interactive=True, elem_id="trellis_glb")
+                        with gr.Column(elem_id="trellis_transfer_bridge"):
+                            trellis_nav = gr.Button("TRELLIS.2", elem_id="trellis_nav")
+                            trellis_bind = gr.Button("载入白模", elem_id="trellis_bind")
+                            trellis_media_id = gr.Textbox(show_label=False)
                         scene_canvas_image = create_sketch_image(label='Upload and canvas(1)', show_label=True, type='numpy', height=420, width=630, brush_color="#70FF81", image_mode='RGBA', preserve_mask_color=True, elem_id='scene_canvas')
                         gr.HTML(
                             value='''<div id="scene_h3_outpaint_parameters" class="simpai-sketch__outpaint" hidden>
@@ -12625,7 +12631,7 @@ with shared.gradio_root:
             scene_input_image5, scene_input_image6, scene_input_image7, scene_input_image8,
             scene_reference_video2, scene_reference_video2_original_path, scene_reference_video2_trim_payload,
             scene_audio2, scene_audio3,
-            model_params_state, models_js_payload, no_model_modal_checkbox,
+            model_params_state, models_js_payload, no_model_modal_checkbox, trellis_file,
         ]
         scene_switch_option3_input_index = scene_generation_inputs.index(scene_switch_option3)
         scene_region_submit_indices = {
@@ -13461,6 +13467,7 @@ with shared.gradio_root:
             camera_motion_status: "",
         }
         workspace_media_clear_outputs = [
+            (trellis_file, None),
             *((component, "" if component in (inpaint_input_image, inpaint_mask_image, scene_canvas_image) else None)
               for component in workspace_media_sources),
             *workspace_media_state.items(),
@@ -14595,9 +14602,35 @@ with shared.gradio_root:
             return [gr.skip()] * 4
         return [gr.update(visible=True)] * 4
 
+    def transfer_trellis_model(state, media_id, request: gr.Request):
+        from modules.media_library import get_user_media_library
+        from modules.trellis_texturing import load_result
+        did = topbar._state_user_did(state)
+        if not did or (not is_local_mode() and did != _get_request_identity_did(request)):
+            raise gr.Error("身份已变化，请刷新后重新选择模型。")
+        if state.get("__preset") != "TRELLIS.2" or not media_id:
+            return [gr.skip()] * 7
+        try:
+            path, views = load_result(get_user_media_library(did), media_id)
+        except (ValueError, OSError) as exc:
+            raise gr.Error("无法读取该 GLB，请在 3D 结果中重新选择。") from exc
+        if views[0] is None:
+            gr.Info("已载入 GLB。此模型没有保存参考图，请补充正面图。")
+        else:
+            views[0] = {"image": views[0], "mask": None}
+        return [path, *views]
+
+    trellis_bind.click(
+        transfer_trellis_model, inputs=[state_topbar, trellis_media_id],
+        outputs=[trellis_file, scene_canvas_image, scene_input_image1, scene_input_image2,
+                 scene_input_image3, scene_input_image4, scene_input_image5],
+        js="(state,id)=>[state, window.SimpAIStudioMeshBrowser.takeTransfer()]",
+        queue=False, show_progress="minimal",
+    )
+
     bind_topbar_navigation_events(
         navigation_state_recovery_fn=_recover_preset_navigation_state,
-        bar_buttons=bar_buttons,
+        bar_buttons=[*bar_buttons, trellis_nav],
         topbar_module=topbar,
         reset_preset_inputs=reset_preset_inputs,
         reset_layout_ui_outputs=reset_layout_ui_outputs,

@@ -9,6 +9,10 @@ from pathlib import Path
 
 
 def _studio_file_browser(kind: str, title: str, icon: str, entry: str) -> str:
+    texture_action = (
+        '<button type="button" data-mesh-texture hidden><i class="fa fa-palette" aria-hidden="true"></i>'
+        '<span data-mesh-label="AI贴图">AI贴图</span></button>' if kind == "mesh" else ""
+    )
     return f"""\
 <button type="button" class="studio-mesh-library-button" {entry} hidden
         aria-haspopup="dialog" aria-controls="studio-{kind}-dialog" aria-expanded="false"
@@ -38,6 +42,7 @@ def _studio_file_browser(kind: str, title: str, icon: str, entry: str) -> str:
     <button type="button" data-{kind}-next data-{kind}-label="Next" aria-label="Next" title="Next" disabled>
       <i class="fa fa-chevron-right" aria-hidden="true"></i>
     </button>
+    {texture_action}
     <a data-{kind}-download data-{kind}-label="Download" aria-label="Download" title="Download" hidden download>
       <i class="fa fa-download" aria-hidden="true"></i>
     </a>

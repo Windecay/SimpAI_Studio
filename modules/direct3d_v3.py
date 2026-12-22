@@ -74,7 +74,7 @@ VIEWS = (
 )
 
 
-def apply_view_inputs(prompt):
+def apply_view_inputs(prompt, conditioning_type="Direct3DV3Conditioning"):
     if not prompt:
         return prompt
 
@@ -85,7 +85,7 @@ def apply_view_inputs(prompt):
         ), None)
 
     scene_id = find_node("SceneInput")
-    conditioning_id = find_node("Direct3DV3Conditioning")
+    conditioning_id = find_node(conditioning_type)
     if scene_id is None or conditioning_id is None:
         return prompt
 

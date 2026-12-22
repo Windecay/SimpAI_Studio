@@ -3275,6 +3275,26 @@
         }
       ]
     },
+    "TRELLIS.2": {
+      "intro": {
+        "en": "Generate PBR materials on an existing GLB without regenerating the mesh.",
+        "cn": "为已有 GLB 生成 PBR 材质，保留白模的形状，生成结果另存。"
+      },
+      "inputs": {
+        "en": "Select AI贴图 in 3D results or upload a GLB. A front view is required. Saved views are restored if available.",
+        "cn": "在 3D 结果里点击「AI贴图」，或上传独立 GLB。正面图必填，已有的参考图会按方向恢复。"
+      },
+      "steps": [
+        {
+          "en": "Start with the front view. Experimental fusion combines up to six references without camera constraints.",
+          "cn": "默认只用正面。开启多图融合可使用最多六张参考图，不按相机角度投影。"
+        },
+        {
+          "en": "Use 512 inference for lower memory use. The texture atlas defaults to 2K.",
+          "cn": "默认输出 2K 贴图。显存紧张时选择 512 推理；确认效果后可尝试 4K 贴图。"
+        }
+      ]
+    },
     "Direct3D-V3": {
       "intro": {
         "en": "Turn one to six views into an untextured GLB mesh. Hunyuan3D 2.1 builds the coarse shape from the front; Direct3D-V3 1.1 uses all supplied views for 512 and 1024 refinement.",
@@ -3291,7 +3311,7 @@
         },
         {
           "en": "Generate, then use the cube in the preview to inspect or download the GLB. Saved meshes are available in the media library under 3D Models.",
-          "cn": "生成后点击预览区的立方体查看或下载 GLB。也可以在作品库的「3D 模型」筛选中找到已保存的网格。"
+          "cn": "生成后点击预览区的立方体查看或下载 GLB。选中满意的结果，点击「AI贴图」转入 TRELLIS.2 继续上色。"
         }
       ]
     },

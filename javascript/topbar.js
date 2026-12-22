@@ -2961,7 +2961,7 @@ let presetNavigationRequestButtonId = "";
 let presetNavigationQueuedButtonId = "";
 
 function guardSimpleAIPresetNavigationClick(event) {
-    const button = event.target?.closest?.("#topbar_row button.bar_button, button#workspace_reset_defaults, #workspace_reset_defaults button");
+    const button = event.target?.closest?.("#topbar_row button.bar_button, button#trellis_nav, #trellis_nav button, button#workspace_reset_defaults, #workspace_reset_defaults button");
     if (!button || button.disabled) return;
     const reset = !!button.closest("#workspace_reset_defaults");
     const recovery = window.SimpAIWorkspaceRecovery;
@@ -2993,6 +2993,7 @@ function guardSimpleAIPresetNavigationClick(event) {
             return;
         }
         presetNavigationRequestButtonId = reset ? "workspace_reset_defaults" : button.id;
+        if (button.id === "trellis_nav") applyOptimisticBarHighlight(button);
         if (reset) {
             scenePresetDefaultSyncToken += 1;
             scenePresetDefaultUserState = null;
@@ -4199,6 +4200,7 @@ function applyTopbarNavStylesOptimistic(preset, theme, nav_name_list) {
 }
 
 function getPresetNameForBarButton(barButtonEl) {
+    if (barButtonEl?.closest?.("#trellis_nav")) return "TRELLIS.2";
     if (!barButtonEl) return null;
     if (barButtonEl.id) {
         const m = String(barButtonEl.id).match(/^bar(\d+)$/);
@@ -5798,7 +5800,7 @@ function reconcileSceneVisibilityForPreset(system_params) {
         sceneInputImages.dataset.simpleaiVisibleCount = String(visibleImageCount);
         sceneInputImages.classList.toggle("scene-input-images-single", visibleImageCount === 1);
         sceneInputImages.classList.toggle("scene-input-images-pair", visibleImageCount >= 2);
-        sceneInputImages.classList.toggle("sai-direct3d-view-grid", isScene && sceneTaskMethod === "direct3d_v3");
+        sceneInputImages.classList.toggle("sai-direct3d-view-grid", isScene && ["direct3d_v3", "trellis2_texturing"].includes(sceneTaskMethod));
     }
     syncSceneCanvasMaskMode(system_params);
     syncSceneUploadImageLabels(isScene, hidden);

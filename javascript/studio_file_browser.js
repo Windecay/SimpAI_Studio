@@ -5,6 +5,37 @@
     const apiBase = `${prefix}/simpleai/gallery`;
     const t = label => window.SimpAII18n?.localize(label, label, window.simpleaiTopbarSystemParams) || label;
 
+    const texturePreset = 'TRELLIS.2';
+    let pending;
+    const identity = () => {
+        const state = window.simpleaiTopbarSystemParams || {};
+        return JSON.stringify([state.user_did, state.__identity_session_seq]);
+    };
+    function syncTextureInput() {
+        const active = window.simpleaiTopbarSystemParams?.__preset === texturePreset;
+        document.documentElement.classList.toggle('trellis-texturing', active);
+        if (pending && pending.owner !== identity()) pending = null;
+    }
+    function transfer(item) {
+        const state = window.simpleaiTopbarSystemParams || {};
+        if (state.__is_generating || !item?.media_id || item.model_format !== 'glb') return;
+        const samePreset = state.__preset === texturePreset;
+        const button = document.querySelector(samePreset ? 'button#trellis_bind, #trellis_bind button'
+            : 'button#trellis_nav, #trellis_nav button');
+        if (!button || button.disabled) return;
+        pending = { id: item.media_id, owner: identity(), expires: Date.now() + 60000 };
+        window.SimpAIStudioMeshBrowser.close();
+        button.click();
+    }
+    window.addEventListener('simpai:preset-nav-completed', event => {
+        syncTextureInput();
+        if (event.detail?.preset !== texturePreset) pending = null;
+        if (pending) document.querySelector('button#trellis_bind, #trellis_bind button')?.click();
+    });
+    window.addEventListener('simpai:system-params-updated', syncTextureInput);
+    window.addEventListener('simpai:studio-load-completed', syncTextureInput);
+    syncTextureInput();
+
     function createBrowser({ type, hostId, entrySelector, emptyLabel, errorLabel, render }) {
         const host = () => document.getElementById(hostId);
         const dialog = () => host()?.querySelector('dialog');
@@ -28,6 +59,7 @@
             cursor = '';
             selected = -1;
             find('select')?.replaceChildren();
+            if (find('texture')) find('texture').hidden = true;
             const download = find('download');
             if (download) {
                 download.hidden = true;
@@ -79,6 +111,8 @@
             if (!item) return;
             selected = index;
             find('select').selectedIndex = index;
+            const texture = find('texture');
+            if (texture) texture.hidden = !item.media_id || item.model_format !== 'glb';
             const download = find('download');
             download.href = item.download_url;
             download.download = item.name;
@@ -135,6 +169,7 @@
                     selected = -1;
                     preview?.remove();
                     preview = null;
+                    if (find('texture')) find('texture').hidden = true;
                     find('download').hidden = true;
                     setStatus(emptyLabel);
                 }
@@ -173,6 +208,7 @@
             else if (target === find('close')) dialog().close();
             else if (target === find('refresh')) fetchItems();
             else if (target === find('prev')) showItem(selected - 1);
+            else if (target === find('texture')) transfer(items[selected]);
             else if (target === find('next')) {
                 if (selected < items.length - 1) showItem(selected + 1);
                 else if (cursor) fetchItems({ more: true });
@@ -218,6 +254,12 @@
             return viewer;
         },
     });
+
+    window.SimpAIStudioMeshBrowser.takeTransfer = () => {
+        const current = pending;
+        pending = null;
+        return current && current.owner === identity() && Date.now() < current.expires ? current.id : '';
+    };
 
     const svg = createBrowser({
         type: 'svg', hostId: 'studio_svg_results', entrySelector: '[data-svg-open]',

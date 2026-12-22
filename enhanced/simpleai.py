@@ -288,6 +288,9 @@ class ComfyTaskParams(_NativeComfyTaskParams):
         if flow_name == "scene_direct3d_v3":
             from modules.direct3d_v3 import apply_sampling_settings, apply_view_inputs
             prompt = apply_sampling_settings(apply_view_inputs(prompt), params)
+        if flow_name == "scene_trellis2_texturing":
+            from modules.trellis_texturing import configure
+            prompt = configure(prompt, params)
         return apply_stack_inputs(prompt, params)
 
     def _convert2comfy(self, flow_name):

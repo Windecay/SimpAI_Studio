@@ -303,6 +303,7 @@ PRESET_STORE_ORDER = [
     "QwenMultiAngle",
     "Idol",
     "Direct3D-V3",
+    "TRELLIS.2",
     "QwenNSFW",
     "Illustrious",
     "Illustrious(OB)",
@@ -2738,7 +2739,7 @@ def _generation_model_state_with_payload(current_state=None, payload=None):
     return result
 
 
-def process_before_generation(state_params, seed_random, image_seed, backend_params, scene_theme, scene_canvas_image, scene_input_image1, scene_input_image2, scene_input_image3, scene_input_image4, scene_additional_prompt, scene_additional_prompt_2, scene_var_number, scene_var_number2, scene_var_number3, scene_var_number4, scene_var_number5, scene_var_number6, scene_var_number7, scene_var_number8, scene_var_number9, scene_var_number10, scene_steps, scene_switch_option1, scene_switch_option2, scene_switch_option3, scene_switch_option4, scene_aspect_ratio, scene_image_number, scene_video, scene_audio, scene_original_video_path, active_video_source, sam3_input_video, sam3_original_video_path, sam3_mask_video, overwrite_width=None, overwrite_height=None, resolution_multiplier=1.0, resolution_quantize_step=None, resolution_edit_mode=None, resolution_original_input=False, sam3_trim_payload=None, overwrite_step=None, scene_director_enabled=False, scene_director_state=None, scene_video_duration=None, scene_reference_video=None, scene_reference_video_original_path=None, scene_video_trim_payload=None, scene_reference_video_trim_payload=None, scene_input_image5=None, scene_input_image6=None, scene_input_image7=None, scene_input_image8=None, scene_reference_video2=None, scene_reference_video2_original_path=None, scene_reference_video2_trim_payload=None, scene_audio2=None, scene_audio3=None, current_model_params_state=None, models_js_payload=None, no_model_modal_checkbox=None):
+def process_before_generation(state_params, seed_random, image_seed, backend_params, scene_theme, scene_canvas_image, scene_input_image1, scene_input_image2, scene_input_image3, scene_input_image4, scene_additional_prompt, scene_additional_prompt_2, scene_var_number, scene_var_number2, scene_var_number3, scene_var_number4, scene_var_number5, scene_var_number6, scene_var_number7, scene_var_number8, scene_var_number9, scene_var_number10, scene_steps, scene_switch_option1, scene_switch_option2, scene_switch_option3, scene_switch_option4, scene_aspect_ratio, scene_image_number, scene_video, scene_audio, scene_original_video_path, active_video_source, sam3_input_video, sam3_original_video_path, sam3_mask_video, overwrite_width=None, overwrite_height=None, resolution_multiplier=1.0, resolution_quantize_step=None, resolution_edit_mode=None, resolution_original_input=False, sam3_trim_payload=None, overwrite_step=None, scene_director_enabled=False, scene_director_state=None, scene_video_duration=None, scene_reference_video=None, scene_reference_video_original_path=None, scene_video_trim_payload=None, scene_reference_video_trim_payload=None, scene_input_image5=None, scene_input_image6=None, scene_input_image7=None, scene_input_image8=None, scene_reference_video2=None, scene_reference_video2_original_path=None, scene_reference_video2_trim_payload=None, scene_audio2=None, scene_audio3=None, current_model_params_state=None, models_js_payload=None, no_model_modal_checkbox=None, trellis_file=None):
     from modules import ideogram46
 
     from modules import scene_director_h3
@@ -2755,6 +2756,7 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
         engine_type=state_params.get("engine_type", "image"),
         ))
     _forward_preset_native_process(state_params, backend_params)
+    backend_params.pop("trellis_glb", None)
     backend_params.pop("sampling_sigmas", None)
     state_upscale_model = str(state_params.get("upscale_model") or "").replace("\\", os.sep).replace("/", os.sep).lstrip(os.sep)
     if state_upscale_model:
@@ -2900,6 +2902,7 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
             message = {
                 "idol": "Upload a source image to generate a 3D model.",
                 "direct3d_v3": "Upload a front view to generate a 3D model.",
+                "trellis2_texturing": "请提供正面参考图。",
                 "moss_reference": "Upload a character reference image.",
                 ideogram46.EDIT: ideogram46.MAIN_IMAGE_REQUIRED,
             }.get(scene_method)
@@ -3352,6 +3355,13 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
             scene_image_number=scene_image_number,
             scene_steps=None,
             ))
+        if scene_method == "trellis2_texturing":
+            from enhanced.simpleai import _get_local_comfyd_input_dir
+            from modules.trellis_texturing import stage_glb
+            try:
+                backend_params["trellis_glb"] = stage_glb(trellis_file, _get_local_comfyd_input_dir(), user_did)
+            except (ValueError, OSError) as error:
+                raise gr.Error("请先上传有效的 GLB 白模，或从 3D 结果选择「AI贴图」。") from error
         if yue2_method == yue2_music.REARRANGE:
             backend_params["scene_additional_prompt_2"] = scene_additional_prompt_2
         for key, value in (("audio", scene_audio), ("audio2", scene_audio2), ("audio3", scene_audio3)):

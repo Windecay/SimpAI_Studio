@@ -232,3 +232,13 @@ html:has(#studio-svg-dialog[open]), body:has(#studio-svg-dialog[open]) {
         width: calc(100% - 28px);
     }
 }
+
+#trellis_transfer_bridge { display: none !important; }
+html:not(.trellis-texturing) #trellis_glb { display: none !important; }
+.studio-mesh-footer button[data-mesh-texture] {
+    width: auto;
+    padding-inline: 10px;
+    gap: 6px;
+    white-space: nowrap;
+    color: var(--color-accent, #3d79cf);
+}

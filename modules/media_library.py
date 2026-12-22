@@ -1837,6 +1837,9 @@ class MediaLibrary:
                     if trash_path and os.path.exists(trash_path):
                         os.remove(trash_path)
                     media_id = str(row["media_id"])
+                    if row["media_type"] == "mesh":
+                        from modules.trellis_texturing import reference_path
+                        reference_path(self, media_id).unlink(missing_ok=True)
                     self._remove_cached_thumbnails(media_id)
                     connection.execute("DELETE FROM media WHERE media_id = ?", (row["media_id"],))
                     purged.append(str(row["media_id"]))

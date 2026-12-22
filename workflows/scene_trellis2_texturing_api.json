@@ -1,0 +1,301 @@
+{
+  "1": {
+    "class_type": "SceneInput",
+    "_meta": {
+      "title": "SceneInput"
+    },
+    "inputs": {
+      "prompt": "",
+      "additional_prompt": "",
+      "ip_image": "None",
+      "ip_image1": "None",
+      "ip_image2": "None",
+      "ip_image3": "None",
+      "ip_image4": "None",
+      "inpaint_image": "None",
+      "inpaint_mask": "None",
+      "width": 512,
+      "height": 512,
+      "cfg": 1.0,
+      "steps": 15,
+      "var_number": 0,
+      "var_number2": 0,
+      "var_number3": 0,
+      "var_number4": 0,
+      "var_number5": 0,
+      "var_number6": 0,
+      "var_number7": 0,
+      "var_number8": 0,
+      "var_number9": 0,
+      "var_number10": 0,
+      "switch_option1": false,
+      "switch_option2": false,
+      "switch_option3": false,
+      "switch_option4": false,
+      "model_type": 1,
+      "model_type2": 1
+    }
+  },
+  "2": {
+    "class_type": "SeedInput",
+    "_meta": {
+      "title": "SeedInput"
+    },
+    "inputs": {
+      "seed": 2026
+    }
+  },
+  "3": {
+    "class_type": "LoadInputImage",
+    "_meta": {
+      "title": "Subject Image"
+    },
+    "inputs": {
+      "image_name": [
+        "1",
+        4
+      ],
+      "image": "None"
+    }
+  },
+  "4": {
+    "class_type": "LoadBackgroundRemovalModel",
+    "inputs": {
+      "bg_removal_name": "birefnet.safetensors"
+    }
+  },
+  "5": {
+    "class_type": "RemoveBackground",
+    "inputs": {
+      "bg_removal_model": [
+        "4",
+        0
+      ],
+      "image": [
+        "3",
+        0
+      ]
+    }
+  },
+  "6": {
+    "class_type": "SimpAITrellisEncodeGLB",
+    "_meta": {
+      "title": "SimpAITrellisEncodeGLB"
+    },
+    "inputs": {
+      "source": "",
+      "encoder": "shape_enc_next_dc_f16c32_fp16.safetensors",
+      "resolution": 1024
+    }
+  },
+  "7": {
+    "class_type": "CLIPVisionLoader",
+    "_meta": {
+      "title": "CLIPVisionLoader"
+    },
+    "inputs": {
+      "clip_name": "dino_v3_vit_l.safetensors"
+    }
+  },
+  "8": {
+    "class_type": "SimpAITrellisReferenceViews",
+    "_meta": {
+      "title": "SimpAITrellisReferenceViews"
+    },
+    "inputs": {
+      "clip_vision": [
+        "7",
+        0
+      ],
+      "front_image": [
+        "3",
+        0
+      ],
+      "front_mask": [
+        "5",
+        0
+      ]
+    }
+  },
+  "9": {
+    "class_type": "Trellis2TextureStage",
+    "_meta": {
+      "title": "Trellis2TextureStage"
+    },
+    "inputs": {
+      "positive": [
+        "8",
+        0
+      ],
+      "negative": [
+        "8",
+        1
+      ],
+      "shape_latent": [
+        "6",
+        1
+      ]
+    }
+  },
+  "10": {
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNETLoader"
+    },
+    "inputs": {
+      "unet_name": "trellis_2_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "11": {
+    "class_type": "KSamplerAdvanced",
+    "_meta": {
+      "title": "KSamplerAdvanced"
+    },
+    "inputs": {
+      "model": [
+        "10",
+        0
+      ],
+      "noise_seed": [
+        "2",
+        0
+      ],
+      "steps": 12,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "add_noise": "enable",
+      "start_at_step": 0,
+      "end_at_step": 12,
+      "return_with_leftover_noise": "disable",
+      "positive": [
+        "9",
+        0
+      ],
+      "negative": [
+        "9",
+        1
+      ],
+      "latent_image": [
+        "9",
+        2
+      ]
+    }
+  },
+  "12": {
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "VAELoader"
+    },
+    "inputs": {
+      "vae_name": "trellis_2_texture_vae_bf16.safetensors"
+    }
+  },
+  "13": {
+    "class_type": "VaeDecodeTextureTrellis",
+    "_meta": {
+      "title": "VaeDecodeTextureTrellis"
+    },
+    "inputs": {
+      "samples": [
+        "11",
+        0
+      ],
+      "vae": [
+        "12",
+        0
+      ],
+      "shape_subdivides": [
+        "6",
+        2
+      ]
+    }
+  },
+  "14": {
+    "class_type": "UnwrapMesh",
+    "_meta": {
+      "title": "UnwrapMesh"
+    },
+    "inputs": {
+      "mesh": [
+        "6",
+        0
+      ],
+      "segmenter": "pec",
+      "resolution": 2048,
+      "padding": 4,
+      "weld_distance": 0.0
+    }
+  },
+  "15": {
+    "class_type": "BakeTextureFromVoxel",
+    "_meta": {
+      "title": "BakeTextureFromVoxel"
+    },
+    "inputs": {
+      "mesh": [
+        "14",
+        0
+      ],
+      "voxel_colors": [
+        "13",
+        0
+      ],
+      "texture_size": 2048
+    }
+  },
+  "16": {
+    "class_type": "ApplyTextureToMesh",
+    "_meta": {
+      "title": "ApplyTextureToMesh"
+    },
+    "inputs": {
+      "mesh": [
+        "14",
+        0
+      ],
+      "base_color": [
+        "15",
+        0
+      ],
+      "metallic": [
+        "15",
+        1
+      ],
+      "roughness": [
+        "15",
+        2
+      ]
+    }
+  },
+  "17": {
+    "class_type": "SimpAITrellisRestoreGLB",
+    "_meta": {
+      "title": "SimpAITrellisRestoreGLB"
+    },
+    "inputs": {
+      "mesh": [
+        "16",
+        0
+      ],
+      "transform": [
+        "6",
+        3
+      ]
+    }
+  },
+  "18": {
+    "class_type": "SaveGLB",
+    "_meta": {
+      "title": "SaveGLB"
+    },
+    "inputs": {
+      "mesh": [
+        "17",
+        0
+      ],
+      "filename_prefix": "3d/TRELLIS.2"
+    }
+  }
+}

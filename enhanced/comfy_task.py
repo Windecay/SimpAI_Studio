@@ -144,6 +144,8 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
     if task_method_l == "scene_idol" and default_params.get("var_number7") in (None, 0):
         # Older inputs may carry the hidden control's zero. Use the workflow default.
         default_params.pop("var_number7", None)
+    if task_method_l == "scene_trellis2_texturing":
+        total_steps = int(default_params.get("var_number2") or 12)
     if task_method_l == "scene_direct3d_v3":
         from modules.direct3d_v3 import prepare_sampling_settings
         total_steps = prepare_sampling_settings(default_params).total_steps

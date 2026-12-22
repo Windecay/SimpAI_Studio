@@ -3,6 +3,7 @@ import traceback
 
 
 NODE_MODULES = [
+    ("SimpAITrellisTexture", "NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"),
     ("SimpAITextGenerate", "NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"),
     ("SimpAIQwenImage21TextGenerate", "NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"),
     ("SimpAIIdeogram46MagicPrompt", "NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"),

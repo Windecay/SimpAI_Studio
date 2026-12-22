@@ -1599,6 +1599,12 @@ def worker():
                                 async_task.svg_outputs.append({"media_id": media_id, "name": os.path.basename(path)})
                             else:
                                 async_task.mesh_media_ids.append(media_id)
+                                if async_task.task_method in ("scene_direct3d_v3", "scene_trellis2_texturing"):
+                                    try:
+                                        from modules.trellis_texturing import remember_views
+                                        remember_views(async_task, path, media_id)
+                                    except Exception:
+                                        logger.exception("Unable to retain reference views for %s", media_id)
                             track_generation_output(async_task, path)
                     except Exception:
                         logger.exception("Unable to collect Comfy file outputs: %s", async_task.simpleai_comfy_prompt_id)

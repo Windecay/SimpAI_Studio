@@ -42,7 +42,7 @@
       "models": ["3", 0], "video": ["2", 0], "scale": "2x", "seed": ["4", 0],
       "overlap": 0.2, "window_frames": ["1", 10], "duration_limit": ["1", 17],
       "preserve_frame_rate": true, "include_audio": false,
-      "stitch": "pixels", "kernels": "exact", "encoder": "h264 nvenc"
+      "stitch": "latent", "kernels": "fast", "encoder": "h264 nvenc"
     }
   },
   "6": {
