@@ -318,12 +318,16 @@ def _scene_theme_defaults(preset_node, runtime):
 
 def _fixed_theme_prompt(preset_node):
     preset = preset_node.get("preset") or {}
-    if str(preset.get("name") or "").casefold() != "onekeykontext":
+    schema = preset_node.get("schema") if isinstance(preset_node.get("schema"), dict) else {}
+    capability = schema.get("director_capability") if isinstance(schema.get("director_capability"), dict) else {}
+    legacy_fixed = str(preset.get("name") or "").casefold() == "onekeykontext"
+    if not legacy_fixed and capability.get("prompt_mode") != "preset_fixed":
         return None
     defaults = _scene_theme_defaults(preset_node, preset_node.get("runtime") or {})
-    value = str(defaults.get("prompt") or "")
+    policy = capability.get("prompt_policy") if isinstance(capability.get("prompt_policy"), dict) else {}
+    value = str(defaults.get("prompt") or policy.get("value") or "")
     if not value:
-        raise ValueError("OneKeyKontext requires the selected theme's fixed prompt.")
+        raise ValueError("This preset requires the selected theme's fixed prompt.")
     return value
 
 

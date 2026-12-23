@@ -3,9 +3,18 @@ import json
 
 TEXT_TO_IMAGE = "ideogram46_t2i_cn"
 EDIT = "ideogram46_edit_cn"
-METHODS = {TEXT_TO_IMAGE, EDIT}
+RESTORE = "ideogram46_restore_cn"
+PROMPT_METHODS = {TEXT_TO_IMAGE, EDIT}
+METHODS = {*PROMPT_METHODS, RESTORE}
 MAGIC_PROMPT_LORA = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"
+RESTORE_LORA = "ID4.6_Up_lora.safetensors"
 MAIN_IMAGE_REQUIRED = "Upload the image to edit."
+RESTORE_IMAGE_REQUIRED = "Upload the image to restore."
+RESTORE_PROMPT = (
+    "RSTRX. Restore this image to high quality: make it sharp, remove blur, noise and "
+    "compression artifacts, and bring back natural fine detail and texture. Keep the "
+    "content and colors unchanged."
+)
 
 
 def method_key(task_method):
@@ -41,4 +50,4 @@ def magic_prompt_enabled(params, task_method):
         return params["switch_option1"]
     if method_key(task_method) == TEXT_TO_IMAGE:
         return params.get("pe_model", MAGIC_PROMPT_LORA) == MAGIC_PROMPT_LORA
-    return True
+    return method_key(task_method) == EDIT

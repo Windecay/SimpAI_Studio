@@ -779,7 +779,17 @@ def switch_scene_theme(state, image_number, canvas_image, input_image1, addition
     video_duration_min = scenes.get('video_duration_min', 0.1)
     video_duration_max = scenes.get('video_duration_max', 60.0)
     video_duration_default = modules.flags.get_value_by_scene_theme(state, theme, 'video_duration', 5.0)
-    results.append(get_scene_safe_update('scene_video_duration', video_duration_default if switch_flag else video_duration, visible, inter, label=video_duration_title, minimum=video_duration_min, maximum=video_duration_max, step=0.1))
+    results.append(get_scene_safe_update(
+        'scene_video_duration',
+        video_duration_default if switch_flag else video_duration,
+        visible,
+        inter,
+        sync_visibility=True,
+        label=video_duration_title,
+        minimum=video_duration_min,
+        maximum=video_duration_max,
+        step=0.1,
+    ))
 
     var_number_title = scene_localized_text(state, scenes, 'var_number_title', 'Duration(s)')
     var_number_max = scenes.get('var_number_max', 10)
@@ -1360,6 +1370,7 @@ def switch_layout_template(presetdata: dict | str, state_params, preset_url='', 
             modules.flags.get_value_by_scene_theme(state_params, theme_default, 'video_duration', 5.0),
             visible,
             inter,
+            sync_visibility=True,
             label=video_duration_title,
             minimum=video_duration_min,
             maximum=video_duration_max,

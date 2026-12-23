@@ -606,7 +606,10 @@ class AgentService:
         capability = entry.get("media_capability") or {}
         output_type = capability.get("output_type") or entry.get("engine_type")
         studio_only = output_type in {"mesh", "svg"}
-        fixed_prompt = entry["name"].casefold() == "onekeykontext"
+        fixed_prompt = (
+            entry["name"].casefold() == "onekeykontext"
+            or capability.get("prompt_mode") == "preset_fixed"
+        )
         prompt_mode = "instruction"
         if studio_only or capability.get("prompt_mode") == "none":
             prompt_mode = "none"
@@ -614,8 +617,14 @@ class AgentService:
             prompt_mode = "preset_fixed"
         elif capability.get("prompt_mode") == "optional":
             prompt_mode = "optional"
+        explicit_routing = capability.get("automatic_routing")
+        automatic_routing = (
+            not studio_only
+            and explicit_routing is not False
+            and (not fixed_prompt or explicit_routing is True)
+        )
         return {"preset_id": entry["name"], "backend_engine": entry.get("backend_engine"),
-                "automatic_routing": not studio_only and capability.get("automatic_routing") is not False and not fixed_prompt,
+                "automatic_routing": automatic_routing,
                 "prompt_mode": prompt_mode,
                 **({"generation_surface": "studio"} if studio_only else {}),
                 "category": entry.get("preset_category"), "output_type": output_type,
@@ -733,7 +742,8 @@ class AgentService:
             parameter_schema["required"] = ["scene_additional_prompt_2"]
         qwen21 = planner._task_method_key(method) in planner._QWEN21_EDIT_METHODS
         spec = {**self._summary(entry), "theme": theme, "task_method": method,
-                "inputs": {key: copy.deepcopy(value) for key, value in capability.items() if key not in {"supported_tasks", "output_type", "prompt_mode"}},
+                "inputs": {key: copy.deepcopy(value) for key, value in capability.items()
+                           if key not in {"supported_tasks", "output_type", "prompt_mode", "prompt_policy"}},
                 "mask": "required" if "mask" in capability.get("interaction_requirements", []) else "unavailable" if schema.get("disable_canvas_mask", True) else "optional",
                 "prompt_reference_format": "none" if promptless else "<imageN>" if qwen21 else "<Picture N>" if "minimax_h3" in method or "p_h3_image" in method else "natural_language",
                 "parameters": parameters,
@@ -746,8 +756,10 @@ class AgentService:
                 },
                 "resolution_defaults": copy.deepcopy(entry.get("resolution_config") or {})}
         if spec["prompt_mode"] == "preset_fixed":
+            policy = capability.get("prompt_policy") if isinstance(capability.get("prompt_policy"), dict) else {}
             spec["prompt_policy"] = {"mode": "preset_fixed", "editable": False,
-                                     "requires_explicit_theme": True, "value": str(defaults.get("prompt") or "")}
+                                     "requires_explicit_theme": True,
+                                     "value": str(policy.get("value") or defaults.get("prompt") or "")}
         elif spec["prompt_mode"] == "optional":
             spec["prompt_policy"] = {"mode": "optional", "editable": True}
         from modules.agent_prompting import guidance
@@ -1214,7 +1226,7 @@ class AgentService:
             if item.get("group") != "generation" and item.get("default") is not None:
                 params[item["id"]] = copy.deepcopy(item["default"])
         prompt = params.get("prompt", entry.get("default_prompt", ""))
-        if request and request.instruction and spec.get("prompt_mode") != "optional":
+        if request and request.instruction and spec.get("prompt_mode") not in {"optional", "preset_fixed"}:
             prompt = request.instruction
         params.update({"prompt": prompt, "negative_prompt": entry.get("default_prompt_negative", "")})
         resolution = copy.deepcopy(entry.get("resolution_config") or {})

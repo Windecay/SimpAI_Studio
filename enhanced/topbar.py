@@ -283,6 +283,7 @@ PRESET_STORE_ORDER = [
     "Krea2-A2R",
     "Ideogram4.6",
     "Ideogram4.6 Edit",
+    "Ideogram4.6 Restore",
     "Z-TTP",
     "Flux2-Klein",
     "Flux2-KleinEdit",
@@ -1791,6 +1792,10 @@ def _build_canvas_scene_schema(scene_frontend, _include_theme_params=True):
             theme_source["theme"] = [theme] if theme else []
             per_theme[theme]["params"] = _build_canvas_scene_schema(theme_source, _include_theme_params=False)["params"]
 
+    director_capability = (
+        scene_frontend.get("director_capability")
+        if isinstance(scene_frontend.get("director_capability"), dict) else {}
+    )
     return {
         "version": scene_frontend.get("version", ""),
         "themes": themes,
@@ -1799,7 +1804,9 @@ def _build_canvas_scene_schema(scene_frontend, _include_theme_params=True):
         "theme_title": scene_frontend.get("theme_title", "Theme"),
         "prompt_compiler": copy.deepcopy(_canvas_scene_value(scene_frontend, "prompt_compiler", default_theme, "")),
         "prompt_skill_docs": copy.deepcopy(scene_frontend.get("prompt_skill_docs") or {}),
-        "director_capability": copy.deepcopy(scene_frontend.get("director_capability") or {}),
+        "director_capability": copy.deepcopy(director_capability),
+        "prompt_mode": copy.deepcopy(director_capability.get("prompt_mode") or ""),
+        "prompt_policy": copy.deepcopy(director_capability.get("prompt_policy") or {}),
         "disvisible": disvisible,
         "disinteractive": disinteractive,
         "divisible": divisible or [],
@@ -2000,10 +2007,12 @@ def _build_canvas_media_capability(
         capability["task_modes"] = task_modes
     if interaction_requirements:
         capability["interaction_requirements"] = interaction_requirements
-    if director.get("automatic_routing") is False:
-        capability["automatic_routing"] = False
-    if director.get("prompt_mode") in ("none", "optional"):
+    if isinstance(director.get("automatic_routing"), bool):
+        capability["automatic_routing"] = director["automatic_routing"]
+    if director.get("prompt_mode") in ("none", "optional", "preset_fixed"):
         capability["prompt_mode"] = director["prompt_mode"]
+    if director.get("prompt_mode") == "preset_fixed" and isinstance(director.get("prompt_policy"), dict):
+        capability["prompt_policy"] = copy.deepcopy(director["prompt_policy"])
     return capability
 
 
@@ -2905,6 +2914,7 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
                 "trellis2_texturing": "请提供正面参考图。",
                 "moss_reference": "Upload a character reference image.",
                 ideogram46.EDIT: ideogram46.MAIN_IMAGE_REQUIRED,
+                ideogram46.RESTORE: ideogram46.RESTORE_IMAGE_REQUIRED,
             }.get(scene_method)
             if message:
                 raise gr.Error(meta_parser.localized_ui_text(state_params, message))

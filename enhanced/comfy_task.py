@@ -111,7 +111,7 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
         total_steps = progress_profile.total_steps
     task_method_l = (task_method or "").lower()
     ideogram_method = ideogram46.method_key(task_method)
-    if ideogram_method in ideogram46.METHODS:
+    if ideogram_method in ideogram46.PROMPT_METHODS:
         default_params["switch_option1"] = ideogram46.should_expand(
             default_params.get("prompt"), ideogram_method, ideogram46.magic_prompt_enabled(default_params, task_method),
         )
@@ -212,6 +212,11 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
             comfy_params.update_mapping_rule(name, f"SceneInput:SceneInput:{name}")
         for title in ("Ideogram Original Width", "Ideogram Original Height", "Ideogram Original Output"):
             comfy_params.update_mapping_rule("ideogram46_original_size", f"ComfySwitchNode:{title}:switch")
+    if ideogram_method == ideogram46.RESTORE:
+        comfy_params.update_mapping_rule("steps", "Ideogram4Scheduler:restore_scheduler:steps")
+        comfy_params.update_mapping_rule(
+            "scene_var_number", "SceneInput:SceneInput:var_number",
+        )
     if yue2_method in yue2_music.METHODS:
         comfy_params.update_mapping_rule("base_model", "CheckpointLoaderSimple:YuE2 Checkpoint:ckpt_name")
         if yue2_method == yue2_music.COVER:

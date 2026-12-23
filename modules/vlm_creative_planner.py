@@ -488,8 +488,8 @@ def _normalize_preset_capabilities(value, limit=100):
                 continue
             if duration_value >= 0:
                 normalized_item[duration_key] = duration_value
-        if item.get("automatic_routing") is False:
-            normalized_item["automatic_routing"] = False
+        if isinstance(item.get("automatic_routing"), bool):
+            normalized_item["automatic_routing"] = item["automatic_routing"]
         normalized.append(normalized_item)
         if len(normalized) >= max(1, min(200, int(limit or 100))):
             break
@@ -1079,8 +1079,8 @@ GENERATION_PRESET_PRIORITIES = {
     "video_extend": ("MiniMax-H3(R2C)",),
     "video_object_removal": ("MiniMax-H3(Remover)",),
     "video_outpaint": ("MiniMax-H3(Outpaint)",),
-    "image_upscale": ("Z-TTP", "Wan-TTP"),
-    "image_restore": ("Imagerepair+", "Qwen2.1-Edit", "OneKeyKontext"),
+    "image_upscale": ("Z-TTP", "Ideogram4.6 Restore", "Wan-TTP"),
+    "image_restore": ("Imagerepair+", "Ideogram4.6 Restore", "Qwen2.1-Edit", "OneKeyKontext"),
     "image_edit": ("Qwen2.1-Edit", "MiniMax-H3(R2I)", "QwenEdit+", "Flux2-KleinEdit", "Krea2-ImageEdit", "QwenNSFW", "Bernini-ImageEdit", "OneKeyKontext"),
     "multi_image_edit": ("Qwen2.1-Edit", "MiniMax-H3(R2I)", "QwenEdit+", "Flux2-KleinEdit", "Krea2-ImageEdit", "QwenNSFW", "Bernini-ImageEdit", "OneKeyKontext"),
     "image_detail_enhance": ("Z-imageT", "Anima", "Flux2-Klein", "Qwen2512", "Wan(T2I)", "Flux1-dev", "Illustrious(OB)", "Illustrious(MiaoKa)", "ChenkinXL", "SD1.5"),

@@ -3343,6 +3343,20 @@
         "cn": "恢复未修改区域适用于原图尺寸。局部修改默认开启。整体调整默认关闭，适合换风格或整体改色。"
       }
     },
+    "Ideogram4.6 Restore": {
+      "intro": {
+        "en": "Repair blur, noise, compression artifacts and smeared detail in one image, then redraw it at the selected target size. The default is 2 megapixels for a practical balance of memory use and speed. This is generative restoration: fine detail that is absent from the input is reconstructed and may differ.",
+        "cn": "修复单张图片中的模糊、噪点、压缩痕迹和细节涂抹，并按所选目标尺寸重新绘制。默认 200 万像素，以兼顾显存和速度。这是生成式修复：原图中已经丢失的细节会被重建，结果可能发生变化。"
+      },
+      "inputs": {
+        "en": "Upload one image to restore. The workflow keeps its aspect ratio and uses the official RSTRX restoration prompt without Magic Prompt or Snapback.",
+        "cn": "上传一张待修复图片。工作流保持原图长宽比，并使用作者指定的 RSTRX 修复提示词，不启用提示词扩写或未修改区域回填。"
+      },
+      "keyPoint": {
+        "en": "The restoration LoRA is selected in LoRA 1 at weight 1.0. Try LoRA 1 at 0.7–0.8 if smooth surfaces gain hair-like lines or textures look over-sharpened. The target is selectable from 1–4 MP; 4 MP is a high-memory option and can be very slow on a 24 GB GPU. Sources above the selected target are redrawn at that lower size. Review faces, lettering and fine patterns; do not treat invented detail as recovered evidence. The preset follows the Ideogram 4.6 non-commercial license.",
+        "cn": "修复 LoRA 默认放在 LoRA 1，权重为 1.0。若平滑表面出现毛发状细线或纹理过度锐化，可把 LoRA 1 降到 0.7–0.8。输出可在 100 万至 400 万像素间选择；400 万像素属于高显存档，在 24GB 显卡上可能非常慢。原图高于所选目标时，会重绘到该较低尺寸。请复核人脸、文字和重复纹理；不要把模型补出的细节当作真实恢复的证据。本预置遵循 Ideogram 4.6 非商业许可。"
+      }
+    },
     "Anima-RGBA": {
       "intro": {
         "en": "Generate anime illustrations with a real alpha channel, suitable for transparent character art, stickers and standalone objects. This preset uses the Anima RGBA LoRA and four-channel VAE.",

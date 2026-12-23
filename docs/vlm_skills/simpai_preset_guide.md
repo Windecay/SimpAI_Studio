@@ -83,12 +83,19 @@ SimpAI UI guide skill:
   The default output follows the main image dimensions. Snapback restores
   unchanged regions at the original size, and defaults to on in Local Edit
   and off in Global Edit. A custom output size bypasses Snapback.
-- Both presets accept natural language and task-specific JSON captions. Magic
+- `Ideogram4.6 Restore` supports `image_restore` and `image_upscale` for one
+  source image. It keeps the source aspect ratio, redraws to a 1–4 MP target,
+  and places `ID4.6_Up_lora.safetensors` in LoRA 1 at weight 1.0. Use its fixed
+  `RSTRX` prompt unchanged; do not rewrite it or append LoRA tags. This is
+  generative reconstruction, so newly drawn detail is not proof of the
+  original content.
+- `Ideogram4.6` and `Ideogram4.6 Edit` accept natural language and task-specific
+  JSON captions. Magic
   Prompt is local and enabled by default. It skips a user-supplied structured
   caption. Turning it off or receiving an invalid expansion uses the supplied
   text. The expansion and image sampling have separate seeds.
-- The presets share one INT8 model package with the Qwen3-VL encoder, Flux2
-  VAE and Magic Prompt adapter. Use live model status for availability.
+- The three presets share one INT8 model package with the Qwen3-VL encoder,
+  Flux2 VAE, Magic Prompt adapter and restoration LoRA. Use live model status for availability.
   Follow the publisher's access and license terms. Hugging Face requires
   account approval for the gated weights.
 

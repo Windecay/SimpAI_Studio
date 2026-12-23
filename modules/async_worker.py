@@ -1612,7 +1612,7 @@ def worker():
                     from modules import ideogram46
 
                     pe_model = params_backend.get("pe_model") if pe_supported_task(async_task.task_method) else None
-                    if ideogram46.method_key(async_task.task_method) in ideogram46.METHODS:
+                    if ideogram46.method_key(async_task.task_method) in ideogram46.PROMPT_METHODS:
                         prompt_for_comfy = join_prompts(*task["positive"])
                         pe_model = (
                             ideogram46.MAGIC_PROMPT_LORA if ideogram46.should_expand(
@@ -2151,7 +2151,7 @@ def worker():
         from modules import ideogram46
         from modules.moss_image_prompt import validate_prompt as validate_moss_prompt
         ideogram_method = ideogram46.method_key(async_task.task_method)
-        ideogram_literal = ideogram_method == ideogram46.EDIT or (
+        ideogram_literal = ideogram_method in {ideogram46.EDIT, ideogram46.RESTORE} or (
             ideogram_method == ideogram46.TEXT_TO_IMAGE and ideogram46.is_structured_caption(prompt, ideogram_method)
         )
         moss_layout = (
@@ -3101,8 +3101,14 @@ def worker():
                 from modules import ideogram46
                 from modules.localization import localized_text
 
-                if ideogram46.method_key(async_task.task_method) == ideogram46.EDIT and async_task.scene_canvas_image is None:
-                    raise ValueError(localized_text({"__lang": async_task.simpleai_lang}, ideogram46.MAIN_IMAGE_REQUIRED))
+                ideogram_method = ideogram46.method_key(async_task.task_method)
+                if ideogram_method in {ideogram46.EDIT, ideogram46.RESTORE} and async_task.scene_canvas_image is None:
+                    message = (
+                        ideogram46.RESTORE_IMAGE_REQUIRED
+                        if ideogram_method == ideogram46.RESTORE
+                        else ideogram46.MAIN_IMAGE_REQUIRED
+                    )
+                    raise ValueError(localized_text({"__lang": async_task.simpleai_lang}, message))
                 async_task.enhance_checkbox = False
                 async_task.should_enhance = False
                 input_images = comfypipeline.ComfyInputImage([])

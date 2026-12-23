@@ -201,13 +201,19 @@ def guidance(entry, spec, lang, context=None, *, applied_models=None):
                       workflow="Use the selected theme, media input, and exposed controls. No model prompt is used; "
                                "keep the user's original request in instruction.")
     if spec.get("prompt_policy", {}).get("mode") == "preset_fixed":
-        result.update({"automatic_routing": False, "format": "preset_fixed", "requires_final_prompt": False,
+        automatic_routing = spec.get("automatic_routing") is True
+        result.update({"automatic_routing": automatic_routing, "format": "preset_fixed", "requires_final_prompt": False,
                        "prompt_policy": spec["prompt_policy"], "skills": [], "skill_ids": [],
                        "tools": ["simpai.prompts.validate"],
                        "generation_defaults": {**result["generation_defaults"], "prompt": spec["prompt_policy"]["value"]},
-                       "workflow": "Use only when the user explicitly chooses this legacy preset and function theme. "
-                                   "Use the theme's fixed prompt unchanged; instruction records the user request, "
-                                   "not a replacement prompt. Do not use this preset for arbitrary image edits."})
+                       "workflow": (
+                           "Use for a matching request when the route is ready and the selected task permits it. "
+                           if automatic_routing else
+                           "Use only when the user explicitly chooses this preset and function theme. "
+                       ) + (
+                           "Use the theme's fixed prompt unchanged; instruction records the user request, "
+                           "not a replacement prompt. Do not use this preset for arbitrary image edits."
+                       )})
     return result
 
 

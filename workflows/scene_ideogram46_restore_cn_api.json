@@ -1,0 +1,254 @@
+{
+  "1": {
+    "class_type": "SceneInput",
+    "_meta": {"title": "SceneInput"},
+    "inputs": {
+      "prompt": "RSTRX. Restore this image to high quality: make it sharp, remove blur, noise and compression artifacts, and bring back natural fine detail and texture. Keep the content and colors unchanged.",
+      "additional_prompt": "",
+      "ip_image": "None",
+      "ip_image1": "None",
+      "ip_image2": "None",
+      "ip_image3": "None",
+      "inpaint_image": "None",
+      "inpaint_mask": "None",
+      "width": 2048,
+      "height": 2048,
+      "cfg": 1,
+      "steps": 12,
+      "var_number": 2,
+      "var_number2": 0,
+      "var_number3": 0,
+      "var_number4": 0,
+      "var_number5": 0,
+      "var_number6": 0,
+      "var_number7": 0,
+      "var_number8": 0,
+      "var_number9": 0,
+      "var_number10": 0,
+      "switch_option1": false,
+      "switch_option2": false,
+      "switch_option3": false,
+      "switch_option4": false,
+      "model_type": 1,
+      "model_type2": 1,
+      "clip_type": 1,
+      "negative_prompt": "",
+      "sampler": "euler",
+      "scheduler": "simple"
+    }
+  },
+  "2": {
+    "class_type": "SeedInput",
+    "_meta": {"title": "seed"},
+    "inputs": {"seed": 0}
+  },
+  "3": {
+    "class_type": "UNETLoader",
+    "_meta": {"title": "base_model"},
+    "inputs": {
+      "unet_name": "ideogram_4.6_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "4": {
+    "class_type": "CLIPLoader",
+    "_meta": {"title": "clip_model"},
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "ideogram4",
+      "device": "default"
+    }
+  },
+  "5": {
+    "class_type": "VAELoader",
+    "_meta": {"title": "vae_model"},
+    "inputs": {"vae_name": "flux2-vae.safetensors"}
+  },
+  "7": {
+    "class_type": "CLIPTextEncode",
+    "_meta": {"title": "fixed_restoration_prompt"},
+    "inputs": {
+      "clip": ["simpai_lora_stack_main", 1],
+      "text": "RSTRX. Restore this image to high quality: make it sharp, remove blur, noise and compression artifacts, and bring back natural fine detail and texture. Keep the content and colors unchanged."
+    }
+  },
+  "8": {
+    "class_type": "ReferenceMultiLatent",
+    "_meta": {"title": "restore_reference"},
+    "inputs": {
+      "positive": ["7", 0],
+      "vae": ["5", 0],
+      "resolution": "resize",
+      "resolution.megapixels": 1.0,
+      "images.image0": ["17", 0]
+    }
+  },
+  "9": {
+    "class_type": "KSamplerSelect",
+    "_meta": {"title": "restore_sampler"},
+    "inputs": {"sampler_name": ["1", 30]}
+  },
+  "10": {
+    "class_type": "RandomNoise",
+    "_meta": {"title": "restore_noise"},
+    "inputs": {"noise_seed": ["2", 0]}
+  },
+  "11": {
+    "class_type": "BasicGuider",
+    "_meta": {"title": "restore_guider"},
+    "inputs": {
+      "model": ["simpai_lora_stack_main", 0],
+      "conditioning": ["8", 0]
+    }
+  },
+  "12": {
+    "class_type": "Ideogram4Scheduler",
+    "_meta": {"title": "restore_scheduler"},
+    "inputs": {
+      "steps": ["1", 9],
+      "width": ["19", 0],
+      "height": ["19", 1],
+      "mu": 1.25,
+      "std": 2.25,
+      "alpha": 0.25
+    }
+  },
+  "13": {
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {"title": "restore_sampler_advanced"},
+    "inputs": {
+      "noise": ["10", 0],
+      "guider": ["11", 0],
+      "sampler": ["9", 0],
+      "sigmas": ["12", 0],
+      "latent_image": ["20", 0]
+    }
+  },
+  "14": {
+    "class_type": "VAEDecode",
+    "_meta": {"title": "restore_decode"},
+    "inputs": {
+      "samples": ["13", 0],
+      "vae": ["5", 0]
+    }
+  },
+  "15": {
+    "class_type": "SaveImageWebsocket",
+    "_meta": {"title": "result_image1"},
+    "inputs": {"images": ["14", 0]}
+  },
+  "16": {
+    "class_type": "LoadInputImage",
+    "_meta": {"title": "Image to Restore"},
+    "inputs": {
+      "image_name": ["1", 4],
+      "image": "None"
+    }
+  },
+  "17": {
+    "class_type": "ResizeImageMaskNode",
+    "_meta": {"title": "restore_reference_alignment"},
+    "inputs": {
+      "input": ["16", 0],
+      "resize_type": "stretch to multiple",
+      "resize_type.multiple": 8,
+      "scale_method": "lanczos"
+    }
+  },
+  "18": {
+    "class_type": "ImageScaleToTotalPixels",
+    "_meta": {"title": "restore_output_size"},
+    "inputs": {
+      "image": ["16", 0],
+      "upscale_method": "nearest-exact",
+      "megapixels": ["21", 1],
+      "resolution_steps": 16
+    }
+  },
+  "19": {
+    "class_type": "GetImageSize",
+    "_meta": {"title": "restore_output_dimensions"},
+    "inputs": {"image": ["18", 0]}
+  },
+  "20": {
+    "class_type": "EmptyFlux2LatentImage",
+    "_meta": {"title": "restore_empty_latent"},
+    "inputs": {
+      "width": ["19", 0],
+      "height": ["19", 1],
+      "batch_size": 1
+    }
+  },
+  "41": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "lora_1"},
+    "inputs": {
+      "model": ["3", 0],
+      "lora_name": "ID4.6_Up_lora.safetensors",
+      "strength_model": 1.0
+    }
+  },
+  "42": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "lora_2"},
+    "inputs": {"model": ["41", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}
+  },
+  "43": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "lora_3"},
+    "inputs": {"model": ["42", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}
+  },
+  "44": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "lora_4"},
+    "inputs": {"model": ["43", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}
+  },
+  "45": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "lora_5"},
+    "inputs": {"model": ["44", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}
+  },
+  "46": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "lora_6"},
+    "inputs": {"model": ["45", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}
+  },
+  "47": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "lora_7"},
+    "inputs": {"model": ["46", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}
+  },
+  "48": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "lora_8"},
+    "inputs": {"model": ["47", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}
+  },
+  "49": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "lora_9"},
+    "inputs": {"model": ["48", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}
+  },
+  "50": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "lora_10"},
+    "inputs": {"model": ["49", 0], "lora_name": "placeholder.safetensors", "strength_model": 0}
+  },
+  "simpai_lora_stack_main": {
+    "class_type": "SimpAILoraStack",
+    "_meta": {"title": "lora_stack_main"},
+    "inputs": {
+      "model": ["50", 0],
+      "clip": ["4", 0],
+      "stack_json": "{\"version\":1,\"items\":[]}",
+      "branch": "main"
+    }
+  },
+  "21": {
+    "class_type": "MathExpression|pysssss",
+    "_meta": {"title": "restore_output_megapixels"},
+    "inputs": {
+      "expression": "a",
+      "a": ["1", 10]
+    }
+  }
+}
