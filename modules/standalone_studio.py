@@ -214,7 +214,7 @@ class Studio:
                 return available[item.casefold()]
         raise ConnectionError("incompatible_preset")
 
-    def resolve_plan(self, job):
+    def resolve_plan(self, job, *, reusable_loras=()):
         """Only the live Studio resolves available routes, models, and private settings."""
         instruction = job["instruction"]
         preset = job.get("requested_preset", job["preset"])
@@ -264,7 +264,17 @@ class Studio:
         # The route API accepts preset-specific controls only after a preset has been selected.
         if not job.get("cast") and not job.get("sample"):
             _explicit_settings(plan)
-        if (not selected and not job.get("selected_lora") and
+        if (not job.get("selected_lora") and not job.get("selected_loras")
+                and job.get("reuse_session_loras", True) is not False
+                and not job.get("choose_lora") and not agent_lora_intent.requests_lora(instruction)):
+            for previous in reusable_loras:
+                if (previous.get("preset_id") == plan["preset_id"]
+                        and str(previous.get("theme") or "") == str(plan.get("theme") or "")
+                        and previous.get("items")):
+                    job["selected_loras"] = [dict(item) for item in previous["items"]]
+                    job["selected_loras_selected_at"] = previous.get("selected_at")
+                    break
+        if (not job.get("selected_lora") and not job.get("selected_loras") and
                 (job.get("choose_lora") or agent_lora_intent.requests_lora(instruction))):
             rows = self.choices("lora", plan["preset_id"], plan.get("theme", ""))
             if not rows:

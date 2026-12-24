@@ -4778,15 +4778,14 @@ def _canvas_build_vlm_agent_system_prompt(params, payload, prompt):
     if prompt_rewrite_request:
         agent_prompt = _canvas_vlm_prompt_rewrite_system_prompt(base, payload, prompt)
         logger.info(
-            "Canvas VLM agent prompt built: elapsed=%.3fs, chars=%s, compact=%s, use_skills=%s, use_canvas=%s, action_hints=%s, danbooru_lookup=%s, lookup_elapsed=%.3fs, prompt_rewrite=%s",
+            "Canvas VLM agent prompt built: elapsed=%.3fs, chars=%s, compact=%s, use_skills=%s, use_canvas=%s, action_hints=%s, danbooru_lookup_context=%s, lookup_elapsed=not_measured, prompt_rewrite=%s",
             time.monotonic() - started,
             len(agent_prompt),
             True,
             False,
             False,
             False,
-            False,
-            0.0,
+            "Local Danbooru/Anima lookup hints:" in agent_prompt,
             True,
         )
         return agent_prompt
@@ -6370,6 +6369,41 @@ def _canvas_anima_scene_prompt_locks(request):
     return {"subject_counts": counts, "subject_count_tags": tags, "required_prompt_tags": tags}
 
 
+_ANIMA_PROMPT_PROCESS_MARKER = re.compile(
+    r"(?im)^[ \t]*(?:"
+    r"let me (?:look up|check|search)\b"
+    r"|(?:\*\*)?[ \t]*(?:tag|danbooru)\s+(?:lookup|search)\s+results?\s*:?(?:\*\*)?"
+    r"|(?:\*\*)?[ \t]*(?:analysis|reasoning)\s*:?(?:\*\*)?"
+    r")[^\r\n]*$"
+)
+_ANIMA_FINAL_PROMPT_HEADING = re.compile(
+    r"(?im)^[ \t]*(?:\*\*)?[ \t]*(?:final prompt|final image prompt|最终提示词)"
+    r"\s*:[ \t]*(?:\*\*)?[ \t]*(?P<inline>[^\r\n]*)$"
+)
+
+
+def _canvas_anima_strip_prompt_process(text):
+    """Keep only the final prompt when a model leaks lookup narration into it."""
+    value = str(text or "").replace("\r\n", "\n").strip()
+    if not value:
+        return ""
+    process_markers = list(_ANIMA_PROMPT_PROCESS_MARKER.finditer(value))
+    if not process_markers:
+        return value
+
+    final_sections = [
+        match for match in _ANIMA_FINAL_PROMPT_HEADING.finditer(value)
+        if match.start() > process_markers[0].start()
+    ]
+    if final_sections:
+        final_section = final_sections[-1]
+        inline_prompt = str(final_section.group("inline") or "").strip()
+        trailing_prompt = value[final_section.end():].lstrip("\n").strip()
+        return "\n".join(part for part in (inline_prompt, trailing_prompt) if part).strip()
+
+    return value[:process_markers[0].start()].strip()
+
+
 def _canvas_anima_prompt_head_parts(head):
     start = 0
     for match in _ANIMA_PROMPT_HEAD_DELIMITER.finditer(head):
@@ -6382,7 +6416,8 @@ def _canvas_anima_prompt_head_parts(head):
 def _canvas_preserve_anima_scene_prompt(action, request):
     """Normalize standalone controls while keeping the English scene draft."""
     original = _canvas_action_prompt_text(action)
-    text_without_loras = LORA_TAG_PATTERN.sub("", original).strip()
+    clean_prompt = _canvas_anima_strip_prompt_process(original)
+    text_without_loras = LORA_TAG_PATTERN.sub("", clean_prompt).strip()
     if not text_without_loras or re.search(r"[\u3400-\u9fff]", text_without_loras):
         return action
 

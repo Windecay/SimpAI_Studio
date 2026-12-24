@@ -285,6 +285,7 @@
         }
     }, {root:$("#scroll"), rootMargin:"480px"});
     const collapsedJobs = new Set(), expandedJobs = new Set();
+    const autoCollapsedJobs = new Set(), deliveredJobs = new Set();
     const sampling = new IntersectionObserver(entries => {
         for (const {target, isIntersecting} of entries) {
             target.classList.toggle("nearby", isIntersecting);
@@ -423,6 +424,8 @@
     }
     window.layoutIllustrations = chat => {
         if (!chat || chat !== current || chat.roleplay) return;
+        const previousDelivery = new Set(deliveredJobs);
+        deliveredJobs.clear();
         const byTurn = new Map(), incomplete = new Set(), missing = new Map();
         const repaired = new Set([...jobs.values()].filter(j => j.chat === chat.id && j.replaces_image &&
             j.state === "done" && j.assets?.length).map(j => j.replaces_image));
@@ -448,11 +451,33 @@
             if (item.job || item.jobInput) return;
             if (item.role === "user") turn = item.turnId;
             else if (item.role === "assistant" && turn) {
-                transcript.illustrate(messages.children[i]?.querySelector(".reply-text"), byTurn.get(turn) || [],
-                                      outputButton, !incomplete.has(turn), missing.get(turn));
+                const host = messages.children[i]?.querySelector(".reply-text");
+                transcript.illustrate(host, byTurn.get(turn) || [], outputButton,
+                                      !incomplete.has(turn), missing.get(turn));
+                for (const match of host?.delivery?.matchAll(/chat-image:([\w-]+):\d+/g) || []) {
+                    deliveredJobs.add(match[1]);
+                }
                 turn = null;
             }
         });
+        for (const job of jobs.values()) {
+            if (job.chat !== chat.id || job.state !== "done" || !job.assets?.length) continue;
+            const delivered = deliveredJobs.has(job.id);
+            let cardChanged = previousDelivery.has(job.id) !== delivered;
+            if (delivered && !collapsedJobs.has(job.id) && !expandedJobs.has(job.id)) {
+                collapsedJobs.add(job.id);
+                autoCollapsedJobs.add(job.id);
+                cardChanged = true;
+            } else if (!delivered && autoCollapsedJobs.delete(job.id)) {
+                collapsedJobs.delete(job.id);
+                cardChanged = true;
+            }
+            if (cardChanged) {
+                const item = chat.turns.find(turn => turn.job === job.id);
+                const card = messages.querySelector(`.job[data-job="${CSS.escape(job.id)}"]`);
+                if (item && card) card.replaceWith(window.jobCard(item));
+            }
+        }
     };
     function outputs(job, row, controls) {
         const gallery = node("div", "", "job-gallery");
@@ -586,13 +611,19 @@
         unavailable:"Unavailable", connected:"Connected"};
     const service = () => medium.value === "cloud" ? "cloud" : medium.value === "workflow" ? "comfy" : "studio";
     let connections = {}, lastStatus = "";
+    const cloudStatusByChat = new Map();
     function showServices() {
         const selected = service(), create = $("#create");
         const state = key => (key === selected && studio.dataset.blocked) || connections[key] || "offline";
         const cloud = selected === "cloud" && !studio.hidden;
+        if (cloud && current?.id) cloudStatusByChat.set(current.id, imageAPI.configured());
+        const cloudConfigured = cloud ? imageAPI.configured() : cloudStatusByChat.get(current?.id) === true;
+        const selectedState = selected === "cloud"
+            ? cloudConfigured ? "configured" : connections.cloud || "offline"
+            : state(selected);
         studio.toggleAttribute("data-image-api", cloud);
         const cloudLabel = cloud ? t(imageAPI.configured() ? "Image API configured" : "Image API not configured") : "";
-        const summary = [selected, state("studio"), state("comfy"), studio.dataset.label, cloudLabel].join("|");
+        const summary = [selected, state("studio"), state("comfy"), selectedState, studio.dataset.label, cloudLabel].join("|");
         if (summary === lastStatus) return;
         lastStatus = summary;
         const badges = (cloud ? [] : selected === "comfy" ? ["comfy","studio"] : ["studio","comfy"]).map(key => {
@@ -610,10 +641,9 @@
             badges.unshift(badge);
         }
         $("#creationServices").replaceChildren(...badges);
-        create.title = badges.map(badge => badge.textContent).join("  ·  ");
-        if (selected !== "cloud") create.dataset.state = state(selected);
-        else if (cloudLabel && imageAPI.configured()) create.dataset.state = "configured";
-        else delete create.dataset.state;
+        create.title = badges.length ? badges.map(badge => badge.textContent).join("  ·  ") :
+            selected === "cloud" ? t(cloudConfigured ? "Image API configured" : "Image API not configured") : "";
+        create.dataset.state = selectedState;
     }
     window.syncImageService = showServices;
     function clearAccess() {
@@ -892,9 +922,12 @@
             const history = sceneTask ? [] :
                 chat.turns.filter(x => !x.incomplete && !x.failed && !x.awaiting && x.text)
                     .slice(-24).map(x => ({role:x.role, content:x.text}));
+            const settingsChoice = $("#combination").value;
             const extra = task === "cloud" ? imageAPI.values() : direct ? {backend:task === "workflow" ? "comfy" : "studio", author,
                 json_text:fresh ? "" : editing?.text || await file.text()} :
-                {choose_profile:$("#combination").value === "profile", choose_lora:$("#combination").value === "lora"};
+                {choose_profile:["profile","profile_lora"].includes(settingsChoice),
+                 choose_lora:["lora","profile_lora"].includes(settingsChoice),
+                 reuse_session_loras:settingsChoice !== "no_session_loras"};
             if (serial !== generation || current !== chat) return;
             const imageTask = !refs.length ? "text_to_image" : refs.length === 1 ? "image_edit" : "multi_image_edit";
             const mission = window.missionPlanBinding?.(chat);
@@ -1024,6 +1057,7 @@
         const output = {...job.settings?.profile_output,...job.settings?.output};
         const policy = job.resolution_policy;
         const unit = t(policy?.video || job.settings?.video ? "MP/frame" : "MP");
+        const selectedLoras = job.settings?.selected_loras || [];
         const pixels = (w,h) => `${w} × ${h} · ${+(w*h/1e6).toFixed(3)} ${unit}`;
         const {width, height} = resolution.width ? resolution : output;
         const taskLabel = job.task !== "workflow" && [...medium.options].find(item => item.value === job.task)?.textContent;
@@ -1031,7 +1065,8 @@
             size_choice?.ratio || output.aspect_ratio, width && height && pixels(width,height),
             output.resolution_tier === "default" ? t("Provider default") : output.resolution_tier,
             (duration || parameters.scene_video_duration) && `${duration || parameters.scene_video_duration} s`,
-            parameters.scene_video_fps && `${parameters.scene_video_fps} fps`].filter(Boolean);
+            parameters.scene_video_fps && `${parameters.scene_video_fps} fps`,
+            ...selectedLoras.map(item => `${item.name} · ${item.weight}`)].filter(Boolean);
         if (summary.length) row.append(node("div", summary.join(" · "), "job-state job-spec"));
         const seed = job.run_seeds?.length ? job.run_seeds.map(v => `#${v.first_output}: ${v.seed}`).join(", ") : output.seed ?? parameters.seed;
         const fields = job.editable || {};
@@ -1234,8 +1269,9 @@
             submitting:"Generating with the image provider", stopped:"Stopped",
             uncertain:"Submission uncertain. Check provider history before retrying.",
             failed:reasons[job.error] || "Generation failed"};
+        const delivered = deliveredJobs.has(job.id);
         const completed = job.state === "done" && job.assets?.length
-            ? t("Result added to chat") : "";
+            ? t(delivered ? "Result added to chat" : "Generation completed.") : "";
         const retryable = job.state === "paused" && job.can_retry !== false;
         const label = job.state === "planning" && job.inference?.retry_limit ?
             t("Prompt truncated. Retrying with up to {n} tokens.").replace("{n}", job.inference.retry_limit) :
@@ -1255,7 +1291,10 @@
             row.append(node("div",t("Check the provider history first. Confirming this replacement submits a new request and may incur another charge."),"job-state job-check"));
         }
         if (["done","failed","stopped","uncertain"].includes(job.state)) {
-            if (job.state === "done" && !collapsedJobs.has(job.id) && !expandedJobs.has(job.id)) collapsedJobs.add(job.id);
+            if (job.state === "done" && delivered && !collapsedJobs.has(job.id) && !expandedJobs.has(job.id)) {
+                collapsedJobs.add(job.id);
+                autoCollapsedJobs.add(job.id);
+            }
             const fold = node("button", collapsedJobs.has(job.id) ? t("Expand card") : t("Collapse card"),
                               "job-collapse-toggle");
             fold.type = "button";
@@ -1265,7 +1304,11 @@
                 if (collapsedJobs.has(job.id)) {
                     collapsedJobs.delete(job.id);
                     expandedJobs.add(job.id);
-                } else collapsedJobs.add(job.id);
+                } else {
+                    collapsedJobs.add(job.id);
+                    expandedJobs.delete(job.id);
+                }
+                autoCollapsedJobs.delete(job.id);
                 const next = window.jobCard(item);
                 row.replaceWith(next);
             };
@@ -1397,27 +1440,66 @@
             return button;
         }
         if (job.state === "choosing") {
-            const choose = node("select"), lora = job.choice === "lora";
+            const lora = job.choice === "lora";
             const label = t(lora ? "Choose LoRA" : "Choose saved profile");
+            const choose = node("select");
             choose.ariaLabel = label;
             choose.append(new Option(label,""));
             job.options.forEach((item,index) => choose.append(new Option(
                 lora ? item.name : `${item.preset} · ${item.name}`, String(index))));
-            controls.append(choose);
-            const weight = node("input");
+            let apply;
+            let rows = [];
+            let validate = () => {};
             if (lora) {
-                weight.type = "number"; weight.step = "any"; weight.value = "1";
-                weight.ariaLabel = t("Weight");
-                const field = node("label", t("Weight") + " ");
-                field.append(weight);
-                controls.append(field);
+                rows = [];
+                const list = node("div", "", "lora-choice-list");
+                const add = node("button", t("Add another LoRA"), "lora-choice-add");
+                add.type = "button";
+                validate = () => {
+                    const indices = rows.map(({choose}) => choose.value).filter(Boolean);
+                    const unique = new Set(indices).size === indices.length;
+                    const ready = rows.length > 0 && unique && rows.every(({choose,weight}) =>
+                        !!choose.value && Number.isFinite(weight.valueAsNumber));
+                    if (apply) apply.disabled = !ready;
+                    add.disabled = rows.length >= 20;
+                    rows.forEach(({remove}) => { remove.hidden = rows.length === 1; });
+                };
+                function addRow() {
+                    const row = node("div", "", "lora-choice-row");
+                    const select = node("select"), weight = node("input"), remove = node("button");
+                    select.ariaLabel = label;
+                    select.append(new Option(label,""));
+                    job.options.forEach((item,index) => select.append(new Option(item.name, String(index))));
+                    weight.type = "number"; weight.step = "any"; weight.value = "1";
+                    weight.ariaLabel = t("Weight");
+                    remove.type = "button"; remove.textContent = t("Remove LoRA");
+                    remove.onclick = () => {
+                        rows.splice(rows.findIndex(item => item.row === row), 1);
+                        row.remove();
+                        validate();
+                    };
+                    select.onchange = weight.oninput = validate;
+                    const field = node("label", t("Weight") + " ");
+                    field.append(weight);
+                    row.append(select, field, remove);
+                    rows.push({row,choose:select,weight,remove});
+                    list.append(row);
+                    validate();
+                }
+                add.onclick = addRow;
+                addRow();
+                controls.append(list,add);
+            } else {
+                controls.append(choose);
+                choose.onchange = () => apply.disabled = !choose.value;
             }
             const select = action("Use and preview", "select", () => lora ?
-                {index:Number(choose.value),weight:weight.valueAsNumber} : {index:Number(choose.value)});
+                {selections:rows.map(({choose,weight}) => ({index:Number(choose.value),weight:weight.valueAsNumber}))} :
+                {index:Number(choose.value)});
+            apply = select;
             select.classList.add("primary");
-            const validate = () => select.disabled = !choose.value || (lora && !Number.isFinite(weight.valueAsNumber));
-            choose.onchange = weight.oninput = validate;
-            validate();
+            if (lora) validate();
+            else select.disabled = true;
         }
         if (job.can_track) action("Resume tracking", "track");
         if (job.can_load_controls) action("Edit settings", "load_controls");
@@ -1504,7 +1586,8 @@
         if (reading || !connected) return;
         grants = data.approvals || [];
         window.showGenerationGrants();
-        $("#create").hidden = !data.studio && !data.comfy && !data.cloud;
+        const hasBackend = !!(data.studio || data.comfy || data.cloud);
+        $("#create").hidden = false;
         $("#create").textContent = t(data.cloud || (data.comfy && data.studio) ? "Create" : data.comfy ? "ComfyD" : "Studio creation");
         const previousStudio = connections.studio;
         connections = data.connections || {};
@@ -1512,9 +1595,9 @@
             option.disabled = option.hidden = option.value === "cloud" ? !data.cloud :
                 option.value === "workflow" ? !data.comfy : !data.studio;
         }
-        if ($("#create").hidden || medium.selectedOptions[0]?.disabled) {
-            if (!studio.hidden) $("#dismiss").click();
-            medium.value = data.studio ? "text_to_image" : data.comfy ? "workflow" : "cloud";
+        if (medium.selectedOptions[0]?.disabled) {
+            if (!studio.hidden && hasBackend) $("#dismiss").click();
+            medium.value = data.studio ? "text_to_image" : data.comfy ? "workflow" : data.cloud ? "cloud" : "text_to_image";
             fallbackRoute = !data.studio;
         } else if (data.studio && fallbackRoute && studio.hidden) {
             medium.value = "text_to_image";

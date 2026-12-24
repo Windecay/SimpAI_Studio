@@ -304,7 +304,7 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 .creation-service:is([data-state=connected],[data-state=configured]),#create:is([data-state=connected],[data-state=configured]){--lamp:#16a877}
 .creation-service[data-state=connecting],#create[data-state=connecting]{--lamp:#449af4}
 .creation-service[data-state=pairing],#create[data-state=pairing]{--lamp:#ed9b12}
-.creation-service[data-state=unavailable],#create[data-state=unavailable]{--lamp:#e34d5d}
+.creation-service:is([data-state=offline],[data-state=unavailable]),#create:is([data-state=offline],[data-state=unavailable]){--lamp:#e34d5d}
 .creation-service[aria-current=true]{font-weight:600;color:var(--ink);padding:5px 10px;border-radius:9px;background:color-mix(in srgb,var(--lamp) 13%,var(--panel))}
 .creation-service[aria-current=true]::before{width:10px;height:10px}
 #creation[data-blocked] #creationBar{padding:10px 12px;background:var(--tint);border:1px solid color-mix(in srgb,var(--primary) 55%,var(--line));border-radius:10px}
@@ -504,6 +504,11 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 .job .job-actions label{display:flex;align-items:center;gap:6px;margin:0;font-size:13px;color:var(--muted);white-space:nowrap}
 .job .job-actions :is(button,select,input){margin:0;font-size:13px;min-height:34px;line-height:1.5}
 .job .job-actions select{field-sizing:content;max-width:100%;padding:5px 7px}
+.job .job-actions .lora-choice-list{display:flex;flex-direction:column;gap:6px;flex:1 1 100%;min-width:min(100%,20em)}
+.job .job-actions .lora-choice-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.job .job-actions .lora-choice-row>select{flex:1 1 16em;min-width:min(100%,12em)}
+.job .job-actions .lora-choice-row label input{width:6em}
+.job .job-actions .lora-choice-row button,.job .job-actions .lora-choice-add{color:var(--muted)}
 .job .job-actions button,.job .job-output-tools button{white-space:nowrap;padding:6px 10px;margin:0;font-size:13px}
 .job .job-buttons .job-interrupt{color:var(--error);border:1px solid currentColor;font-weight:600}
 .job .job-buttons .job-interrupt::before{content:"";display:inline-block;width:9px;height:9px;margin-right:7px;border-radius:2px;background:currentColor}

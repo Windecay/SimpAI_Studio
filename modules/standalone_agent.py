@@ -1296,10 +1296,13 @@ class Agent:
                                     "continue it. Do not draft or submit a replacement.")
             if registry.get("generation_services"):
                 instruction += (
-                    "\nCheck generation_services when unclear. Use available help and model tools for requirements. "
+                    "\nFor every explicit image or video creation request, call generation_services alone before any "
+                    "planner or task-card tool. Use available help and model tools for requirements. "
                     "Treat studio=connected as a reachable Studio endpoint. If studio_generation=needs_pairing, "
                     "say that Studio is connected but this chat lacks generation authorization; do not tell the user "
-                    "to start or connect Studio again. Follow the returned guidance and ready flag."
+                    "to start or connect Studio again. If ready=false, do not plan, submit, loop, or ask the user to "
+                    "repeat the same request; give the concrete next step from guidance and wait for a backend or "
+                    "authorization change. Recheck after the user says it is ready. Plan only when ready=true."
                 )
             if intent == "diagnose":
                 instruction += (

@@ -194,7 +194,7 @@
           </select>
           <button type="button" id="imageSettings" hidden aria-haspopup="dialog">Configure image API</button>
           <select id="preset" aria-label="Preset"></select>
-          <select id="combination" aria-label="Model settings"><option value="">Preset defaults</option><option value="profile">Choose saved profile</option><option value="lora">Choose LoRA</option></select>
+          <select id="combination" aria-label="Model settings"><option value="">Preset defaults (reuse session LoRAs)</option><option value="no_session_loras">Preset defaults (no session LoRAs)</option><option value="profile">Choose saved profile</option><option value="lora">Choose LoRAs</option><option value="profile_lora">Choose saved profile + LoRAs</option></select>
           <select id="workflowMode" hidden aria-label="Workflow action"><option value="original">Use original JSON</option><option value="edit">Edit with Agent</option><option value="new">Write with Agent</option></select>
           <input id="workflow" type="file" hidden accept=".json" aria-label="ComfyD workflow">
           <button id="workflowFile" type="button" hidden></button>

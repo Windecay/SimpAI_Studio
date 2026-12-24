@@ -346,6 +346,45 @@ class Jobs:
                 return
             self.change(job, job["state"], resource_phase=phase)
 
+    def session_lora_selections(self, job):
+        """Find the newest explicit LoRA selection for this chat and exact preset theme."""
+        with self.lock:
+            candidates = []
+            for previous in self.items.values():
+                if (previous is job or previous.get("chat") != job.get("chat")
+                        or previous.get("binding") != job.get("binding")):
+                    continue
+                plan = previous.get("plan") or {}
+                preset_id = plan.get("preset_id")
+                if not preset_id:
+                    continue
+                items = previous.get("selected_loras") or []
+                if not items and isinstance(previous.get("selected_lora"), str):
+                    match = TAG_PATTERN.fullmatch(previous["selected_lora"])
+                    if match:
+                        try:
+                            weight = float(match[2])
+                        except ValueError:
+                            continue
+                        if math.isfinite(weight):
+                            items = [{"name":match[1], "weight":weight}]
+                if not isinstance(items, list) or not items:
+                    continue
+                checked = []
+                for item in items:
+                    if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
+                            or not item["name"] or ":" in item["name"] or "<" in item["name"] or ">" in item["name"]
+                            or type(item.get("weight")) not in (int, float) or not math.isfinite(item["weight"])):
+                        checked = []
+                        break
+                    checked.append({"name":item["name"], "weight":float(item["weight"])})
+                if checked:
+                    candidates.append({
+                        "preset_id":preset_id, "theme":str(plan.get("theme") or ""), "items":checked,
+                        "selected_at":previous.get("selected_loras_selected_at", previous.get("created", 0)),
+                    })
+            return sorted(candidates, key=lambda item: item["selected_at"] or 0, reverse=True)
+
     def change(self, job, state, *, child=None, **changes):
         with self.lock:
             if self.items.get(job["id"]) is not job:
@@ -415,7 +454,8 @@ class Jobs:
                 raise ConnectionError("job_changed")
             if job["preset"] == preset:
                 return False
-            if job.get("selected_profile") or job.get("selected_lora") or job["plan"].get("parameter_profile"):
+            if (job.get("selected_profile") or job.get("selected_lora") or job.get("selected_loras")
+                    or job["plan"].get("parameter_profile")):
                 raise ConnectionError("preset_settings_bound")
             self.change(job, "planning", preset=preset, requested_preset=preset, plan=None, prompt="",
                         preview=None, messages=[], snapshot="", repeat_plan=None, repeat_preview=None,
@@ -670,7 +710,8 @@ class Jobs:
                     "chat", "binding", "model", "task", "preset", "requested_preset", "instruction", "lang",
                     "history", "system_prompt", "control_vector", "vector_digest", "followup", "auto_review", "source_names",
                     "iterate", "goal", "output_folder", "sources", "source_types", "inputs", "selected_profile",
-                    "selected_lora", "image_count", "batch_total", "prompt_skills", "messages", "cloud",
+                    "selected_lora", "selected_loras", "selected_loras_selected_at",
+                    "image_count", "batch_total", "prompt_skills", "messages", "cloud",
                     "cloud_binding", "cloud_route", "cast", "versions", "cast_reference_video",
                     "mission_id", "mission_step_id") if k in job}
                 job.update(id=uuid.uuid4().hex, created=time.time(), state="planning")
@@ -824,6 +865,10 @@ class Jobs:
                 if job["task"] != "workflow" and job.get("plan"):
                     data["settings"] = {k: job["plan"][k] for k in ("parameter_profile", "theme", "output") if k in job["plan"]}
                     data["settings"].update(job.get("card_fields") or {})
+                    if job.get("selected_loras"):
+                        data["settings"]["selected_loras"] = [
+                            {"name": item["name"], "weight": item["weight"]}
+                            for item in job["selected_loras"]]
                     if job["task"] in planner.VIDEO_GENERATION_TASKS:
                         data["settings"]["video"] = True
                     if job.get("size_choice"):
@@ -1126,13 +1171,26 @@ class Jobs:
                     or status.get("standalone_comfy") == "connected"
                     or status.get("direct_image_configured") is True
                 )
+                if (not status["ready"] and status["studio"] in ("offline", "unavailable")
+                        and status["standalone_comfy"] != "connected"
+                        and status["direct_image_configured"] is not True):
+                    guidance.append(
+                        "当前没有可用的生图后端。请先在启动器启动或重新连接 Studio，或启动独立 ComfyD 并配置它的地址；"
+                        "也可以在「创作」里配置本会话的直连生图 API。完成一项后再检查连接，不要反复创建任务或要求用户重发同一句。"
+                        if cn else
+                        "No image-generation backend is available. Start or reconnect Studio in the launcher, start standalone "
+                        "ComfyD and configure its address, or configure this chat's direct Image API in Create. Recheck after "
+                        "one option is ready; do not keep planning jobs or ask the user to repeat the same request.")
                 status["guidance"] = guidance
                 return status
             registry.register("generation_services",
                 "Check Studio, standalone ComfyD and this chat's direct image API configuration. "
                 "A chat model is not an image backend. `studio=connected` means the Studio endpoint is reachable. "
                 "`studio_generation=needs_pairing` means Studio is already connected but this chat lacks the generation "
-                "scope; never describe that state as disconnected. Configured does not mean tested or authorized.",
+                "scope; never describe that state as disconnected. Configured does not mean tested or authorized. "
+                "Call this alone before planning an explicit image or video request. If ready is false, stop and explain "
+                "the returned next step; do not repeatedly retry, create a draft, or ask the user to resend the same request. "
+                "After the user changes a backend or authorization, check again.",
                 {"type": "object", "properties": {}, "additionalProperties": False}, services, timeout_ms=30000)
         if records:
             def generation_log(args, context):
@@ -1447,8 +1505,12 @@ class Jobs:
                         media.task_for(job["instruction"], job["task"], source_types, explicit=True)
                     if not isinstance(body.get("profile_hint", ""), str) or len(body.get("profile_hint", "")) > 200:
                         raise ValueError("profile_hint")
+                    reuse_session_loras = body.get("reuse_session_loras", True)
+                    if type(reuse_session_loras) is not bool:
+                        raise ValueError("reuse_session_loras")
                     job.update(requested_preset=job["preset"], profile_hint=body.get("profile_hint", ""),
-                               choose_profile=body.get("choose_profile") is True, choose_lora=body.get("choose_lora") is True)
+                               choose_profile=body.get("choose_profile") is True, choose_lora=body.get("choose_lora") is True,
+                               reuse_session_loras=reuse_session_loras)
                     if self.backend == "studio" and not casting and not sample and job["task"] == "text_to_image":
                         from modules.standalone_creation import image_count
                         count = 1 if repeat_one else image_count(job["instruction"])
@@ -1574,18 +1636,32 @@ class Jobs:
                     self.approvals.active.pop(key, None)
                     raise
             elif op == "select" and state == "choosing":
-                index = body.get("index")
-                if type(index) is not int or not 0 <= index < len(job["options"]):
-                    raise ValueError("index")
-                selection = job["options"][index]
                 if job["choice"] == "profile":
+                    index = body.get("index")
+                    if type(index) is not int or not 0 <= index < len(job["options"]):
+                        raise ValueError("index")
+                    selection = job["options"][index]
                     self.change(job, "planning", selected_profile=selection, options=[], choice="")
                 else:
-                    weight = body.get("weight", 1)
-                    if type(weight) not in (int, float) or not math.isfinite(weight):
-                        raise ValueError("weight")
-                    tag = f"<lora:{selection['name']}:{weight}>"
-                    self.change(job, "planning", selected_lora=tag, options=[], choice="")
+                    selections = body.get("selections")
+                    if selections is None:
+                        # Accept cards opened by an older browser bundle until it refreshes.
+                        selections = [{"index": body.get("index"), "weight": body.get("weight", 1)}]
+                    if not isinstance(selections, list) or not 1 <= len(selections) <= 20:
+                        raise ValueError("selections")
+                    selected_loras, seen = [], set()
+                    for item in selections:
+                        if not isinstance(item, dict) or set(item) != {"index", "weight"}:
+                            raise ValueError("selections")
+                        index, weight = item["index"], item["weight"]
+                        if (type(index) is not int or not 0 <= index < len(job["options"])
+                                or index in seen or type(weight) not in (int, float) or not math.isfinite(weight)):
+                            raise ValueError("selections")
+                        seen.add(index)
+                        selected_loras.append({"name": job["options"][index]["name"], "weight": float(weight)})
+                    self.change(job, "planning", selected_loras=selected_loras, selected_lora=None,
+                                selected_loras_selected_at=time.time(),
+                                options=[], choice="")
             elif op == "track" and state == "stopped" and self.backend == "studio":
                 if (body.get("chat") != job["chat"] or body.get("revision") != job["revision"]
                         or not job.get("run_id") or not job.get("status_url") or job.get("percent") == 1
@@ -1612,6 +1688,7 @@ class Jobs:
                 if (self.backend == "studio" and job.get("source_turn") and job.get("error") == "preset_not_found"
                         and suggested and not job.get("plan") and not job.get("run_id") and not job.get("preview")
                         and not job.get("iteration") and not job.get("selected_profile") and not job.get("selected_lora")
+                        and not job.get("selected_loras")
                         and job["task"] in media.TASKS and not tuple(planner.preset_directives(job["instruction"]))
                         and suggested.casefold() not in job["instruction"].casefold()
                         and not any(suggested.casefold() in m["content"].casefold()
@@ -1620,7 +1697,8 @@ class Jobs:
                 if not job.get("iteration") and job.get("error") in ("parameter_profile_changed", "parameter_profile_missing"):
                     reset.update(selected_profile=None, choose_profile=True)
                 if not job.get("iteration") and job.get("error") == "lora_unavailable":
-                    reset.update(selected_lora=None, choose_lora=True)
+                    reset.update(selected_lora=None, selected_loras=None, selected_loras_selected_at=None,
+                                 choose_lora=True)
                 if job.get("assets") and (cloud or len(job["assets"]) == job.get("batch_total")):
                     self.change(job, _result_state(job))
                     return {}
@@ -1823,7 +1901,10 @@ class Jobs:
             for key, spec in controls.items():
                 spec["current"] = previous_values.get(key, spec.get("default"))
         else:
-            plan, selection = studio.resolve_plan(job)
+            if self.backend == "studio":
+                plan, selection = studio.resolve_plan(job, reusable_loras=self.session_lora_selections(job))
+            else:
+                plan, selection = studio.resolve_plan(job)
             if selection:
                 if job.get("sample"):
                     raise ConnectionError("incompatible_preset")
@@ -1950,13 +2031,22 @@ class Jobs:
                      r"(?:i(?:'ve| have)|we(?:'ve| have)) (?:generated|created|submitted|finished)|"
                      r"(?:your|the) (?:images?|videos?) (?:are|is|have been|has been) (?:ready|generated))", prompt, re.I):
             raise ConnectionError("needs_prompt")
-        if TAG_PATTERN.search(prompt):
-            # Only a verified user choice can attach a separate LoRA.
-            prompt = TAG_PATTERN.sub("", prompt).strip()
-            if not job.get("selected_lora"):
+        selected_tags = []
+        for item in job.get("selected_loras") or []:
+            if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
+                    or not item["name"] or ":" in item["name"] or "<" in item["name"] or ">" in item["name"]
+                    or type(item.get("weight")) not in (int, float) or not math.isfinite(item["weight"])):
                 raise ConnectionError("lora_unavailable")
+            selected_tags.append(f"<lora:{item['name']}:{item['weight']:g}>")
         if job.get("selected_lora"):
-            prompt = f"{prompt} {job['selected_lora']}"
+            selected_tags.append(job["selected_lora"])
+        if TAG_PATTERN.search(prompt):
+            # Only LoRAs selected from the current Studio catalog may be attached.
+            prompt = TAG_PATTERN.sub("", prompt).strip()
+            if not selected_tags:
+                raise ConnectionError("lora_unavailable")
+        if selected_tags:
+            prompt = f"{prompt} {' '.join(selected_tags)}".strip()
         if guidance.get("duration_seconds"):
             prompt = settings.retime(prompt, guidance["duration_seconds"])
         if len(prompt) > 16000:
