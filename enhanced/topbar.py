@@ -2499,6 +2499,8 @@ def _build_regen_manifest_for_generation(
     }
 
     if is_scene_generation:
+        if backend_params.get("h3_guide_spec"):
+            ui_values["h3_guide_spec"] = backend_params["h3_guide_spec"]
         ui_values.update({
             "scene_theme": scene_theme,
             "scene_additional_prompt": scene_additional_prompt,
@@ -2748,7 +2750,7 @@ def _generation_model_state_with_payload(current_state=None, payload=None):
     return result
 
 
-def process_before_generation(state_params, seed_random, image_seed, backend_params, scene_theme, scene_canvas_image, scene_input_image1, scene_input_image2, scene_input_image3, scene_input_image4, scene_additional_prompt, scene_additional_prompt_2, scene_var_number, scene_var_number2, scene_var_number3, scene_var_number4, scene_var_number5, scene_var_number6, scene_var_number7, scene_var_number8, scene_var_number9, scene_var_number10, scene_steps, scene_switch_option1, scene_switch_option2, scene_switch_option3, scene_switch_option4, scene_aspect_ratio, scene_image_number, scene_video, scene_audio, scene_original_video_path, active_video_source, sam3_input_video, sam3_original_video_path, sam3_mask_video, overwrite_width=None, overwrite_height=None, resolution_multiplier=1.0, resolution_quantize_step=None, resolution_edit_mode=None, resolution_original_input=False, sam3_trim_payload=None, overwrite_step=None, scene_director_enabled=False, scene_director_state=None, scene_video_duration=None, scene_reference_video=None, scene_reference_video_original_path=None, scene_video_trim_payload=None, scene_reference_video_trim_payload=None, scene_input_image5=None, scene_input_image6=None, scene_input_image7=None, scene_input_image8=None, scene_reference_video2=None, scene_reference_video2_original_path=None, scene_reference_video2_trim_payload=None, scene_audio2=None, scene_audio3=None, current_model_params_state=None, models_js_payload=None, no_model_modal_checkbox=None, trellis_file=None):
+def process_before_generation(state_params, seed_random, image_seed, backend_params, scene_theme, scene_canvas_image, scene_input_image1, scene_input_image2, scene_input_image3, scene_input_image4, scene_additional_prompt, scene_additional_prompt_2, scene_var_number, scene_var_number2, scene_var_number3, scene_var_number4, scene_var_number5, scene_var_number6, scene_var_number7, scene_var_number8, scene_var_number9, scene_var_number10, scene_steps, scene_switch_option1, scene_switch_option2, scene_switch_option3, scene_switch_option4, scene_aspect_ratio, scene_image_number, scene_video, scene_audio, scene_original_video_path, active_video_source, sam3_input_video, sam3_original_video_path, sam3_mask_video, overwrite_width=None, overwrite_height=None, resolution_multiplier=1.0, resolution_quantize_step=None, resolution_edit_mode=None, resolution_original_input=False, sam3_trim_payload=None, overwrite_step=None, scene_director_enabled=False, scene_director_state=None, scene_video_duration=None, scene_reference_video=None, scene_reference_video_original_path=None, scene_video_trim_payload=None, scene_reference_video_trim_payload=None, scene_input_image5=None, scene_input_image6=None, scene_input_image7=None, scene_input_image8=None, scene_reference_video2=None, scene_reference_video2_original_path=None, scene_reference_video2_trim_payload=None, scene_audio2=None, scene_audio3=None, current_model_params_state=None, models_js_payload=None, no_model_modal_checkbox=None, trellis_file=None, h3_guide_spec=None):
     from modules import ideogram46
 
     from modules import scene_director_h3
@@ -2765,6 +2767,7 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
         engine_type=state_params.get("engine_type", "image"),
         ))
     _forward_preset_native_process(state_params, backend_params)
+    backend_params.pop("h3_guide_spec", None)
     backend_params.pop("trellis_glb", None)
     backend_params.pop("sampling_sigmas", None)
     state_upscale_model = str(state_params.get("upscale_model") or "").replace("\\", os.sep).replace("/", os.sep).lstrip(os.sep)
@@ -3365,6 +3368,21 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
             scene_image_number=scene_image_number,
             scene_steps=None,
             ))
+        if h3_guide_spec:
+            from modules import minimax_h3_guides
+            if minimax_h3_guides.supported(backend_params["task_method"]):
+                try:
+                    sources = {"scene_video": video_effective, "scene_reference_video": reference_video_effective}
+                    durations = {
+                        slot: resolution_preprocess._probe_video_duration(sources[slot])
+                        for slot in minimax_h3_guides.source_slots(backend_params["task_method"])
+                        if isinstance(sources[slot], str) and os.path.isfile(sources[slot])
+                    }
+                    minimax_h3_guides.bind(backend_params, h3_guide_spec, {
+                        slot for slot in minimax_h3_guides.GUIDE_SLOTS if backend_params.get(slot) is not None
+                    }, durations)
+                except ValueError as exc:
+                    raise gr.Error(str(exc)) from exc
         if scene_method == "trellis2_texturing":
             from enhanced.simpleai import _get_local_comfyd_input_dir
             from modules.trellis_texturing import stage_glb

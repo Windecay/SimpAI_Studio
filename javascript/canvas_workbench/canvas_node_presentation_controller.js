@@ -181,6 +181,19 @@
             });
         }
 
+        function syncInputGroups(node, nodeEl) {
+            let changed = false;
+            for (const group of nodeEl.querySelectorAll?.('[data-input-group]') || []) {
+                if (group.hasAttribute('data-compact')) continue;
+                const expanded = node.ui?.input_groups?.[group.dataset.inputGroup] === true;
+                if (group.dataset.expanded === String(expanded)) continue;
+                group.dataset.expanded = String(expanded);
+                group.querySelector('[data-input-toggle]').setAttribute('aria-expanded', String(expanded));
+                changed = true;
+            }
+            if (changed) source.refreshLayout?.(node.id, { portsChanged: true });
+        }
+
         function syncParamValues(node, nodeEl) {
             const active = nodeEl.ownerDocument?.activeElement;
             visibleParams(node);
@@ -188,6 +201,10 @@
             if (!nodeEl.__presentationFields) nodeEl.__presentationFields = Array.from(nodeEl.querySelectorAll?.('[data-node-param]') || []);
             nodeEl.__presentationFields.forEach(field => {
                 const key = field.getAttribute('data-node-param');
+                if (key === 'h3_guide_spec') {
+                    if (source.syncH3Guides?.(node, nodeEl)) source.refreshLayout?.(node.id, { portsChanged: true });
+                    return;
+                }
                 const param = params.get(key);
                 if (!param && !Object.prototype.hasOwnProperty.call(node.params || {}, key)) return;
                 const value = param ? source.presetParamValue?.(node, param) : node.params[key];
@@ -302,6 +319,8 @@
                 if (preview.dataset.state !== state.state) preview.dataset.state = state.state;
                 observeMedia(nodeEl);
             }
+            source.syncInputSources?.(nodeEl);
+            syncInputGroups(node, nodeEl);
             syncParamValues(node, nodeEl);
         }
 
@@ -309,6 +328,15 @@
             if (!['preset', 'classic'].includes(node?.type)) return false;
             if (typeof source.getNode === 'function' && source.getNode(node.id) !== node) return true;
             const nodeEl = button?.closest?.('[data-node-id]');
+            if (action === 'toggle-input-group') {
+                const group = button?.closest?.('[data-input-group]');
+                if (!group || !nodeEl) return true;
+                const id = group.dataset.inputGroup;
+                const expanded = button.getAttribute('aria-expanded') !== 'true';
+                source.commitUi?.(node, { input_groups: { ...node.ui?.input_groups, [id]: expanded } });
+                syncInputGroups(node, nodeEl);
+                return true;
+            }
             if (action.startsWith('toggle-param-group:')) {
                 const id = action.slice('toggle-param-group:'.length);
                 const section = button?.closest?.('[data-param-group]');

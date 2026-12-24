@@ -78,9 +78,13 @@
                 const slots = node.type === 'preset'
                     ? sourceCall(nodeSource, 'getVisibleUploadSlots', [], node)
                     : sourceCall(nodeSource, 'getVisibleClassicUploadSlots', [], node);
-                rows += slots.filter(slot => hasIncomingEdge(node, 'upload', slot.key)).length;
+                const uploads = slots.filter(slot => hasIncomingEdge(node, 'upload', slot.key));
                 const configKinds = sourceCall(nodeSource, 'getPresetConfigKinds', []);
-                rows += configKinds.filter(kind => hasIncomingEdge(node, 'config', kind)).length;
+                const configs = configKinds.filter(kind => hasIncomingEdge(node, 'config', kind));
+                if (node.type === 'preset' && sourceCall(nodeSource, 'groupUploadInputs', false, node, slots)) {
+                    return new Set(uploads.map(slot => nodeSource.getUploadSlotMediaKind(slot.key))).size + Number(!!configs.length);
+                }
+                rows += uploads.length + configs.length;
             }
             return clamp(rows, 0, 10);
         }

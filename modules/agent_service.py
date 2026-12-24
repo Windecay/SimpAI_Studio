@@ -736,6 +736,11 @@ class AgentService:
                                "group": "generation", "interactive": not field.get("readOnly", False)})
         method = info.get("task_method") or entry.get("task_method") or ""
         from modules import yue2_music
+        from modules import minimax_h3_guides
+        if minimax_h3_guides.supported(method):
+            field = minimax_h3_guides.parameter_schema((lang or context.state.get("__lang")) == "cn")
+            properties["h3_guide_spec"] = field
+            parameters.append({"id": "h3_guide_spec", "type": "object", "label": field["title"], "default": None})
         parameter_schema = {"type": "object", "properties": properties, "additionalProperties": False}
         if yue2_music.method_key(method) == yue2_music.REARRANGE and "scene_additional_prompt_2" in properties:
             properties["scene_additional_prompt_2"].update(minLength=1, maxLength=yue2_music.MAX_ABC_LENGTH)
@@ -1200,6 +1205,10 @@ class AgentService:
             if not field or field.get("readOnly"):
                 raise AgentAPIError("invalid_parameter", f"Parameter '{key}' is unavailable or read-only for this preset/theme.", 422)
             kind = field["type"]
+            if key == "h3_guide_spec":
+                if not isinstance(value, dict):
+                    raise AgentAPIError("invalid_parameter", "h3_guide_spec must be an object.", 422)
+                continue
             valid = (type(value) in {int, float} and math.isfinite(value)) if kind == "number" else type(value) is bool if kind == "boolean" else isinstance(value, str)
             if not valid:
                 raise AgentAPIError("invalid_parameter", f"Parameter '{key}' must have type {kind}.", 422)
@@ -1433,6 +1442,12 @@ class AgentService:
                 break
             plan = next_plan
         self._validate_parameters(request.parameters, spec)
+        from modules import minimax_h3_guides
+        if node["params"].get("h3_guide_spec") is not None:
+            try:
+                minimax_h3_guides.bind_picture_references(plan, node["params"], spec["task_method"])
+            except ValueError as exc:
+                raise AgentAPIError("invalid_parameter", str(exc), 422) from exc
         plan["model_status"] = "ready" if status.get("ready") else "missing"
         requirements = list(plan.get("interaction_requirements") or [])
         refs = {item["ref"]: source for item, source in zip(manifest, request.inputs)}
@@ -1473,6 +1488,7 @@ class AgentService:
         guide = spec["prompt_guidance"]
         # Existing image/video transforms may intentionally have no text prompt.
         validation = validate(final_prompt, guide, request.instruction) if final_prompt or plan["task"] == "text_to_image" else {"state": "pass", "checks": [], "guidance_url": guide["guidance_url"]}
+        minimax_h3_guides.validate_picture_labels(plan, final_prompt, validation)
         plan["prompt_validation"] = validation
         if validation["state"] == "block" and plan["status"] == "ready":
             plan["status"] = "needs_prompt"
@@ -1481,7 +1497,7 @@ class AgentService:
     def plan(self, request, context):
         plan, spec, node, refs, status = self._prepare(request, context)
         unbound = [ref for ref in refs if ref not in {item["ref"] for item in plan.get("media_bindings") or []}]
-        self._sources(plan, refs, context, allow_missing=True)
+        self._sources(plan, refs, context, node, allow_missing=True)
         if plan["status"] == "ready":
             from modules import asset_lifecycle
             try:
@@ -1538,7 +1554,7 @@ class AgentService:
                  ("cloud_image_generate", "scene_cloud_image_generate"))
                     or generation_binding(context.user_id) != request.expected_cloud_binding):
                 raise AgentAPIError("preview_changed", "Image API settings changed. Preview again.", 409)
-        sources = self._sources(plan, refs, context)
+        sources = self._sources(plan, refs, context, node)
         if len(sources) != len(request.inputs):
             raise AgentAPIError("unbound_inputs", "Some inputs cannot be used by the selected task. Remove them or choose another preset.", 422)
         result = _backend_ok(self.backend.submit({
@@ -1562,7 +1578,7 @@ class AgentService:
         return {**self._public_run(result, context), "preset_id": snapshot["preset_id"],
                 "plan": copy.deepcopy(snapshot["plan"])}
 
-    def _sources(self, plan, refs, context, allow_missing=False):
+    def _sources(self, plan, refs, context, node, allow_missing=False):
         sources = {}
         for binding in plan["media_bindings"]:
             source = refs[binding["ref"]]
@@ -1579,6 +1595,12 @@ class AgentService:
             if mask and binding["slot"] != "scene_canvas_image":
                 raise AgentAPIError("invalid_mask_binding", "Attach the mask to the canvas image input.", 422)
             sources[binding["slot"]] = {"node_id": binding["ref"], "type": source.type, "asset": asset, "mask": mask}
+        if "picture_references" in plan:
+            from modules import minimax_h3_guides
+            try:
+                minimax_h3_guides.preview_timeline(plan, node, sources)
+            except ValueError as exc:
+                raise AgentAPIError("invalid_parameter", str(exc), 422) from exc
         return sources
 
     def _public_run(self, result, context):

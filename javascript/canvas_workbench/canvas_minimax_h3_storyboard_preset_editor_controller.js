@@ -86,7 +86,8 @@
             const visibleSlots = call(nodeSource, 'getVisibleUploadSlots', [], target);
             const slotOrder = call(nodeSource, 'getSlotOrder', []);
             const slots = (Array.isArray(visibleSlots) ? visibleSlots : [])
-                .slice().sort((a, b) => slotOrder.indexOf(a.key) - slotOrder.indexOf(b.key))
+                .filter(slot => !window.SimpAIH3Guides?.has(target.params?.h3_guide_spec, slot.key))
+                .sort((a, b) => slotOrder.indexOf(a.key) - slotOrder.indexOf(b.key))
                 .map(slot => ({
                     key: slot.key,
                     kind: call(nodeSource, 'getUploadSlotMediaKind', '', slot.key),
@@ -226,6 +227,7 @@
                     const references = call(nodeSource, 'h3StoryboardVlmReferencesForPreset', [], current);
                     const referenceSnapshot = references.map(reference => ({
                         node: reference.node, kind: reference.kind, slot: reference.slot, token: reference.token,
+                        guideFrame: reference.guide?.frame, guideStrength: reference.guide?.strength,
                         asset: selectedReferenceAsset(reference.node), fields: Object.assign({}, selectedReferenceAsset(reference.node)),
                         assets: reference.node?.assets, selected: reference.node?.selected_asset_index
                     }));
@@ -238,6 +240,7 @@
                                 const saved = referenceSnapshot[index];
                                 return reference.node === saved.node && reference.kind === saved.kind
                                     && reference.slot === saved.slot && reference.token === saved.token
+                                    && reference.guide?.frame === saved.guideFrame && reference.guide?.strength === saved.guideStrength
                                     && selectedReferenceAsset(reference.node) === saved.asset && reference.node?.assets === saved.assets
                                     && reference.node?.selected_asset_index === saved.selected
                                     && Object.keys(selectedReferenceAsset(reference.node) || {}).length === Object.keys(saved.fields).length
@@ -291,7 +294,7 @@
                         const compilerContext = Object.assign({}, promptTarget.prompt_compiler_context, {
                             video_reference_index: motionReferenceIndex,
                             motion_picture_index: call(nodeSource, 'h3StoryboardMotionPictureIndex', 0,
-                                prompt, motionReference?.token || '', references.filter(reference => reference.kind === 'image').length
+                                prompt, motionReference?.token || '', references.filter(reference => reference.kind === 'image' && !reference.guide).length
                             ),
                             video_requested: true,
                             video_used: true,

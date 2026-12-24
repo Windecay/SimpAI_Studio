@@ -162,6 +162,9 @@ def guidance(entry, spec, lang, context=None, *, applied_models=None):
             "guidance_url": f"{API_PREFIX}/prompts/guidance?" + urlencode({"preset_id": entry["name"], "theme": spec["theme"], "lang": lang}),
             "generation_defaults": {"styles": entry.get("default_styles") or [], "prompt": entry.get("default_prompt") or "", "negative_prompt": entry.get("default_prompt_negative") or ""},
             "workflow": workflow}
+    guide_field = spec.get("parameter_schema", {}).get("properties", {}).get("h3_guide_spec")
+    if guide_field:
+        result["workflow"] += " " + guide_field["description"]
     if key in {"flux3_natural", "ph3_image"}:
         result.update(preferred_prompt_language="en", requires_final_prompt=False)
     if compiler and compiler.get("route") == "image_reference":

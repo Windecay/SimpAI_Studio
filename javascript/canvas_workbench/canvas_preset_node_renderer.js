@@ -185,13 +185,156 @@
             return `<button type="button" class="sai-node-primary sai-preset-primary-run" data-preset-primary-run data-node-action="run" title="${run}" aria-label="${run}" ${disabled || ''}><i class="fa-solid fa-play" aria-hidden="true"></i></button>`;
         }
 
-        function getSlotOrderHint(slotKey, node) {
-            if (getUploadSlotMediaKind(slotKey) === 'video') return 'video';
-            if (getUploadSlotMediaKind(slotKey) === 'audio') return 'audio';
+        function getSlotOrderHint(slotKey, node, options) {
+            if (getUploadSlotMediaKind(slotKey) !== 'image') return '';
+            if (options) return window.SimpAIH3Guides.canvasRole(options, slotKey);
             const visible = node?.type === 'classic' ? getVisibleClassicUploadSlots(node) : getVisibleUploadSlots(node);
             const imageSlots = visible.filter(slot => getUploadSlotMediaKind(slot.key) !== 'video' && getUploadSlotMediaKind(slot.key) !== 'audio');
             const idx = imageSlots.findIndex(slot => slot.key === slotKey);
             return idx >= 0 ? `#${idx + 1}` : '';
+        }
+
+        function inputBindings(node, type) {
+            const edges = (getProject()?.edges || []).filter(edge => edge.to === node.id && edge.type === type);
+            return Object.fromEntries(edges.map(edge => [edge.slot, edge.from]));
+        }
+
+        function groupUploadInputs(node, slots) {
+            if (node.type !== 'preset') return false;
+            const method = getPresetThemeInfo(node).task_method || node.runtime?.task_method || '';
+            return slots.length >= 4 || !!window.SimpAIH3Guides?.supported(method);
+        }
+
+        function renderInputGroup(node, kind, items, summary, guideOptions) {
+            const [name, icon] = {
+                config: [t('Configuration', '配置'), 'sliders'],
+                image: [t('Images', '图片'), 'image'],
+                video: [t('Videos', '视频'), 'film'],
+                audio: [t('Audio', '音频'), 'wave-square']
+            }[kind];
+            const compact = node.collapsed && groupUploadInputs(node, getVisibleUploadSlots(node));
+            const expanded = !compact && node.ui?.input_groups?.[kind] === true;
+            const connected = items.filter(item => item.bound).length;
+            const groupClass = kind === 'config' ? 'sai-config-strip' : 'sai-preset-slots';
+            const keep = compact && connected ? ' sai-collapsed-keep' : '';
+            return `<section class="sai-input-group ${groupClass}${keep}" data-input-group="${kind}" data-expanded="${expanded}" ${compact ? 'data-compact' : ''} ${guideOptions ? 'data-canvas-guides' : ''}>
+  <button type="button" class="sai-input-heading${keep}" ${compact ? 'disabled' : 'data-input-toggle data-node-action="toggle-input-group"'} aria-expanded="${expanded}">
+    <span data-input-anchor aria-hidden="true"></span><i class="fa-solid fa-${icon}" aria-hidden="true"></i>
+    <strong>${escapeHtml(name)}</strong><span class="sai-input-count" data-connected="${!!connected}">${connected}/${items.length}</span>
+    <span class="sai-input-summary">${summary}</span>${guideOptions ? '<span data-guide-count></span>' : ''}
+    <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+  </button>
+  ${guideOptions ? window.SimpAIH3Guides.canvasBridge(guideOptions) : ''}
+  ${items.map(item => item.html).join('')}
+</section>`;
+        }
+
+        function renderConfigInputs(node) {
+            const bindings = inputBindings(node, 'config');
+            const kinds = getPresetConfigKinds();
+            if (!kinds.length) return '';
+            const inputs = kinds.map(kind => {
+                const id = bindings[kind] || node[kind === 'advanced' ? 'generation_config' : `${kind}_config`]?.source_node_id;
+                const bound = id && getNode(id);
+                return { bound, html: renderPresetConfigPortRow(node, kind, bound) };
+            });
+            const labels = { models: t('Models', '模型'), styles: t('Styles', '风格'), resolution: t('Resolution', '分辨率'), advanced: t('Advanced', '高级') };
+            const summary = inputs.map((item, i) => `<span data-bound="${!!item.bound}">${escapeHtml(labels[kinds[i]] || kinds[i])}</span>`).join('');
+            return renderInputGroup(node, 'config', inputs, summary);
+        }
+
+        function slotLabel(info, guided) {
+            const { key } = info;
+            if (guided) {
+                const index = window.SimpAIH3Guides.slots.indexOf(key);
+                if (index >= 0) return t('Image {number}', '图 {number}').replace('{number}', index + 1);
+            }
+            const labels = {
+                scene_video: t('Scene video', '场景视频'),
+                scene_reference_video: t('Reference video', '参考视频'),
+                scene_reference_video2: t('Additional reference video', '附加参考视频'),
+                scene_audio: `${t('Audio', '音频')} 1`, scene_audio2: `${t('Audio', '音频')} 2`, scene_audio3: `${t('Audio', '音频')} 3`
+            };
+            if (labels[key] && (guided || !info.label || /^(Scene (Audio|Video)|(?:Additional )?Reference Video)( \d)?$/i.test(info.label))) return labels[key];
+            return localizeCanvasLabel(info.label || getSlotLabels()[key] || key);
+        }
+
+        function sourceSummary(titles) {
+            return [...new Set(titles.filter(Boolean))].join(' · ');
+        }
+
+        // Upstream edits don't change the preset's render key. Patch just the
+        // source labels and thumbnails so an active guide editor keeps focus.
+        function syncInputSources(nodeEl) {
+            const changedGroups = new Set();
+            for (const label of nodeEl.querySelectorAll('[data-input-source]')) {
+                const slot = label.closest('[data-slot-row]')?.dataset.slotRow;
+                const upstream = getNode(label.dataset.inputSource);
+                const source = slot ? resolveSlotNode(upstream, slot) : upstream;
+                const title = source?.title || source?.id || '';
+                if (label.textContent !== title) {
+                    label.textContent = title;
+                    label.title = title;
+                    const group = label.closest('.sai-preset-slots[data-input-group]');
+                    if (group) changedGroups.add(group);
+                }
+                const thumb = label.previousElementSibling;
+                if (!thumb?.classList.contains('sai-input-thumb')) continue;
+                const src = uploadSource.getInputThumbnail?.(source) || '';
+                const img = thumb.firstElementChild;
+                if ((img.getAttribute('src') || '') === src) continue;
+                if (src) img.setAttribute('src', src);
+                else img.removeAttribute('src');
+                thumb.hidden = !src;
+            }
+            for (const group of changedGroups) {
+                const titles = Array.from(group.querySelectorAll('[data-input-source]'), label => label.textContent);
+                group.querySelector('.sai-input-summary').textContent = sourceSummary(titles);
+            }
+        }
+
+        function renderUploadInputs(node, slots, options) {
+            const inspector = options?.owner === 'inspector';
+            const bindings = { ...node.upload_slots, ...inputBindings(node, 'upload') };
+            const grouped = groupUploadInputs(node, slots);
+            const groups = new Map();
+            slots.forEach((info, index) => {
+                const slot = info.key;
+                const kind = getUploadSlotMediaKind(slot);
+                const id = bindings[slot];
+                const source = id && resolveSlotNode(getNode(id), slot);
+                const bound = !!id;
+                const label = slotLabel(info, options);
+                const key = escapeHtml(slot);
+                const guideImage = options && window.SimpAIH3Guides.slots.includes(slot);
+                const hint = getSlotOrderHint(slot, node, options);
+                const thumb = source && kind === 'image' && uploadSource.getInputThumbnail?.(source);
+                const keep = inspector ? '' : collapsedKeepClass(node, 'upload', slot);
+                const title = source?.title || source?.id || '';
+                const html = `<div class="sai-input-entry${keep}" data-bound="${bound}" ${guideImage ? `data-guide-port="${key}"` : ''} ${guideImage && window.SimpAIH3Guides.has(options.spec, slot) ? 'data-h3-guide-image' : ''}>
+  <div class="sai-preset-slot" ${inspector ? '' : `data-slot-row="${key}" aria-description="${escapeHtml(slotPortTitle(slot))}"`}>
+    ${inspector ? '' : `<button type="button" class="sai-node-handle sai-node-handle-in" data-handle-in="${key}" data-slot-index="${index}" title="${escapeHtml(slotPortButtonTitle(slot))}"></button>`}
+    <span>${escapeHtml(label)}${guideImage || hint ? `<em ${hint ? '' : 'hidden'}>${escapeHtml(hint)}</em>` : ''}</span>
+    ${bound && kind === 'image' ? `<span class="sai-input-thumb" ${thumb ? '' : 'hidden'}><img ${thumb ? `src="${escapeHtml(thumb)}"` : ''} alt="" loading="lazy" decoding="async" draggable="false"></span>` : ''}
+    ${bound ? `<b data-input-source="${escapeHtml(id)}" title="${escapeHtml(title)}">${escapeHtml(title)}</b>` : ''}
+    ${!bound && !inspector ? `<small>${escapeHtml(slotPortHintText(slot))}</small>` : ''}
+  </div>
+  ${guideImage ? `<div class="h3-guide-panel h3-guide-footer">${window.SimpAIH3Guides.canvasFooter(options, slot)}</div>` : ''}
+</div>`;
+                if (!groups.has(kind)) groups.set(kind, []);
+                groups.get(kind).push({ bound, html, title, index });
+            });
+            const all = Array.from(groups.values()).flat().sort((a, b) => a.index - b.index);
+            if (inspector) return `<div class="sai-inspector-guides" data-canvas-guides data-guide-options="${escapeHtml(JSON.stringify(options))}">${window.SimpAIH3Guides.canvasBridge(options)}${all.map(item => item.html).join('')}</div>`;
+            if (!grouped) return all.length ? `<div class="sai-preset-slots">${all.map(item => item.html).join('')}</div>` : '';
+            return Array.from(groups, ([kind, items]) => {
+                const guides = kind === 'image' && options;
+                const connected = items.filter(item => item.bound);
+                const summary = connected.length
+                    ? sourceSummary(connected.map(item => item.title))
+                    : guides ? t('Images 6–9 can be guides', '图 6–9 可设为引导图') : '';
+                return renderInputGroup(node, kind, items, escapeHtml(summary), guides);
+            }).join('');
         }
 
         function getPresetSpecialControllerKind(node) {
@@ -529,6 +672,39 @@
     </div>`;
         }
 
+        function h3GuideOptions(node, method, owner) {
+            const guides = window.SimpAIH3Guides;
+            if (!guides?.supported(method)) return null;
+            const bindings = Object.fromEntries(uploadSource.getPresetUploadRunEdges(node).map(edge => [edge.slot, edge.from]));
+            const sourceDurations = /h3_(transition|loop)_/.test(method)
+                ? ['scene_video', 'scene_reference_video'].map(slot => {
+                    const source = getNode(bindings[slot]);
+                    const asset = source?.assets?.[source.selected_asset_index || 0] || source?.asset;
+                    return Number(asset?.duration);
+                }) : [];
+            return {
+                owner, method, sourceDurations, cn: t('en', 'cn') === 'cn', disabled: !!node.locked, spec: node.params?.h3_guide_spec,
+                duration: Number(node.params?.scene_video_duration || 5),
+                overlap: Number(node.params?.scene_var_number5 || .75),
+                available: guides.slots.filter(slot => bindings[slot])
+            };
+        }
+
+        function syncH3Guides(node, container, owner) {
+            const panel = container?.querySelector('[data-canvas-guides]');
+            if (!panel) return;
+            const method = getPresetThemeInfo(node).task_method || node.runtime?.task_method || '';
+            const options = h3GuideOptions(node, method, owner);
+            if (!options) return;
+            window.SimpAIH3Guides.refreshPanel(panel, options);
+            // Toggle edits update the footer before the hidden field fires.
+            // Recalculate the following ports even if the outer height is fixed.
+            const layout = JSON.stringify([options.available, options.spec?.guides?.map(item => item.slot)]);
+            const changed = panel.dataset.guideLayout !== undefined && panel.dataset.guideLayout !== layout;
+            panel.dataset.guideLayout = layout;
+            return changed;
+        }
+
         function renderPresetInspector(node) {
             const schema = getPresetSchema(node);
             const themes = Array.isArray(schema.themes) ? schema.themes : [];
@@ -536,6 +712,9 @@
             const params = getVisiblePresetParams(node);
             const uploadSlots = getVisibleUploadSlots(node);
             const taskMethod = getPresetThemeInfo(node).task_method || node.runtime?.task_method || '';
+            const guideOptions = h3GuideOptions(node, taskMethod, 'inspector');
+            const inputs = guideOptions ? uploadSlots.filter(({key}) => node.upload_slots?.[key] ||
+                guideOptions.available.includes(key) || window.SimpAIH3Guides.has(guideOptions.spec, key)) : uploadSlots;
             return `
     <div class="sai-inspector-section">
       <h3>${escapeHtml(t('Preset Node', '预设节点'))}</h3>
@@ -549,6 +728,7 @@
     </div>
     <div class="sai-inspector-section">
       <h3>${escapeHtml(t('Parameters', '参数'))}</h3>
+      ${guideOptions && inputs.length ? renderUploadInputs(node, inputs, guideOptions) : ''}
       <div class="sai-preset-param-list">${params.map(param => renderPresetParamControl(node, param, 'data-inspector-param')).join('')}</div>
     </div>
     <div class="sai-inspector-section">
@@ -571,10 +751,10 @@
       <div class="sai-inspector-kv"><span>${escapeHtml(t('Mode', '模式'))}</span><b>${escapeHtml(node.generation_config?.mode || 'preset_default')}</b></div>
       <button type="button" class="sai-inline-config-btn" data-inspector-action="advanced-config"><i class="fa-solid fa-sliders"></i><span>${escapeHtml(t('Add/select Advanced Config', '添加/选择高级配置'))}</span></button>
     </div>
-    <div class="sai-inspector-section">
+    ${guideOptions ? '' : `<div class="sai-inspector-section">
       <h3>${escapeHtml(t('Input Slots', '输入槽'))}</h3>
-      ${uploadSlots.map(slot => `<div class="sai-inspector-kv"><span>${escapeHtml(localizeCanvasLabel(slot.label || getSlotLabels()[slot.key] || slot.key))}</span><b>${escapeHtml(getNode(node.upload_slots?.[slot.key])?.title || notConnectedText())}</b></div>`).join('')}
-    </div>
+      ${uploadSlots.map(slot => `<div class="sai-inspector-kv"><span>${escapeHtml(slotLabel(slot))}</span><b>${escapeHtml(getNode(node.upload_slots?.[slot.key])?.title || notConnectedText())}</b></div>`).join('')}
+    </div>`}
     <div class="sai-inspector-actions">
       <button type="button" data-inspector-action="run"><i class="fa-solid fa-play"></i><span>${escapeHtml(t('Run', '运行'))}</span></button>
       <button type="button" data-inspector-action="duplicate"><i class="fa-solid fa-copy"></i><span>${escapeHtml(t('Duplicate', '复制'))}</span></button>
@@ -717,9 +897,7 @@ ${enhanceOrder === 'After Last Enhancement' ? `<label class="sai-node-field"><sp
 </div>
 <div data-preset-model-status>${renderPresetModelStatusHtml(node)}</div>
 <label class="sai-node-field sai-node-theme"><span>${escapeHtml(t('Mode', '模式'))}</span><select data-classic-mode>${modes.map(m => `<option value="${escapeHtml(m.key)}" ${m.key === mode ? 'selected' : ''}>${escapeHtml(m.icon)} ${escapeHtml(m.label)}</option>`).join('')}</select></label>
-<div class="sai-config-strip">
-  ${getPresetConfigKinds().map(kind => renderPresetConfigPortRow(node, kind)).join('')}
-</div>
+${renderConfigInputs(node)}
 <div class="sai-preset-slots">${inputSlotsHtml}${uovSlotHtml}${inpaintSlotHtml}${enhanceSlotHtml}</div>
 ${(mode === 'ip' && ipMax > 1) ? `<label class="sai-node-field sai-node-range"><span>${escapeHtml(t('IP Images', 'IP 图像'))}</span><div class="sai-range-pair"><input data-classic-param="ip_count" type="range" min="1" max="${ipMax}" step="1" value="${escapeHtml(ipSlots)}"><input data-classic-param="ip_count" type="number" min="1" max="${ipMax}" step="1" value="${escapeHtml(ipSlots)}"></div></label>` : ''}
 <div class="sai-preset-param-list">${renderPresetParamGroups(node)}</div>
@@ -735,13 +913,13 @@ ${presentationSource.renderInlinePreviewHtml?.(node) || ''}
         }
 
         function renderPresetNodeHtml(node) {
-            const slots = node.upload_slots || {};
             const schema = getPresetSchema(node);
             const themes = Array.isArray(schema.themes) ? schema.themes : [];
             const theme = getPresetTheme(node);
             const params = getVisiblePresetParams(node);
             const uploadSlots = getVisibleUploadSlots(node);
             const taskMethod = getPresetThemeInfo(node).task_method || node.runtime?.task_method || '';
+            const guideOptions = h3GuideOptions(node, taskMethod, 'node');
             return `
 <div class="sai-node-head">
   <span class="sai-node-kind">${escapeHtml(t('Scene', '场景'))}</span>
@@ -761,26 +939,12 @@ ${presentationSource.renderInlinePreviewHtml?.(node) || ''}
 </div>
 ${themes.length ? `<label class="sai-node-field sai-node-theme"><span>${escapeHtml(localizeCanvasLabel(schema.theme_title || 'Theme'))}</span><select data-node-theme>${themes.map(item => `<option value="${escapeHtml(item)}" ${item === theme ? 'selected' : ''}>${escapeHtml(themeLabel(schema, item))}</option>`).join('')}</select></label>` : ''}
 <div data-preset-model-status>${renderPresetModelStatusHtml(node)}</div>
-<div class="sai-config-strip">
-  ${getPresetConfigKinds().map(kind => renderPresetConfigPortRow(node, kind)).join('')}
-</div>
+${renderConfigInputs(node)}
 ${renderStyleTransferPresetController(node)}
 ${renderLivePortraitVideoExpressionPresetController(node)}
 ${renderLtx23GuidePresetController(node)}
 ${renderMiniMaxH3StoryboardPresetController(node)}
-<div class="sai-preset-slots">
-${uploadSlots.map((slotInfo, index) => {
-            const slot = slotInfo.key;
-            const boundNode = slots[slot] ? resolveSlotNode(getNode(slots[slot]), slot) : null;
-            const orderHint = getSlotOrderHint(slot, node);
-            return `<div class="sai-preset-slot${collapsedKeepClass(node, 'upload', slot)}" data-slot-row="${slot}" title="${escapeHtml(slotPortTitle(slot))}">
-  <button type="button" class="sai-node-handle sai-node-handle-in" data-handle-in="${slot}" data-slot-index="${index}" title="${escapeHtml(slotPortButtonTitle(slot))}"></button>
-  <span>${orderHint ? `<em>${escapeHtml(orderHint)}</em> ` : ''}${escapeHtml(localizeCanvasLabel(slotInfo.label || getSlotLabels()[slot] || slot))}</span>
-  <b>${boundNode ? escapeHtml(boundNode.title || boundNode.id) : escapeHtml(notConnectedText())}</b>
-  <small>${escapeHtml(slotPortHintText(slot))}</small>
-</div>`;
-        }).join('')}
-</div>
+${renderUploadInputs(node, uploadSlots, guideOptions)}
 ${renderPresetSpecialController(node)}
 <div class="sai-preset-param-list">${renderPresetParamGroups(node, params)}</div>
 <div class="sai-node-foot" data-preset-live-status hidden></div>
@@ -789,6 +953,10 @@ ${presentationSource.renderInlinePreviewHtml?.(node) || ''}
         }
 
         return {
+            syncH3Guides,
+            syncInputSources,
+            slotLabel,
+            groupUploadInputs,
             renderClassicInspector,
             renderPresetInspector,
             renderClassicNodeHtml,

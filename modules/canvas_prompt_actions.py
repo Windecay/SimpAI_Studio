@@ -49,7 +49,7 @@ def _preset_context(node, state):
         if isinstance(selected_models.get(key), str):
             next_state[key] = selected_models[key]
     resources = {key: copy.deepcopy(params[key]) for key in (
-        "scene_video_duration", "scene_additional_prompt", "scene_additional_prompt_2",
+        "scene_video_duration", "scene_additional_prompt", "scene_additional_prompt_2", "h3_guide_spec", "scene_var_number5",
     ) if key in params}
     return next_state, resources
 
@@ -62,8 +62,13 @@ def _input_media(payload, state, resources):
     sources = {**(node.get("upload_slot_sources") or {}), **(payload.get("asset_sources") or {})}
     media_slots = {"scene_video", "scene_audio", "scene_audio2", "scene_audio3",
                    "scene_reference_video", "scene_reference_video2"}
+    skipped = set()
+    if resources.get("h3_guide_spec"):
+        from modules import minimax_h3_guides as h3
+        if h3.supported(state.get("task_method")):
+            skipped = {item["slot"] for item in h3.normalize_guides(resources["h3_guide_spec"]) if not item["strength"]}
     for slot, source in sources.items():
-        if slot not in prompt_actions.PROMPT_ACTION_SCENE_IMAGE_SLOTS and slot not in media_slots:
+        if slot in skipped or (slot not in prompt_actions.PROMPT_ACTION_SCENE_IMAGE_SLOTS and slot not in media_slots):
             continue
         resolved = canvas_workbench_assets.materialize_node_asset(payload.get("project_id") or "default", state, source)
         asset = resolved.get("asset_ref") or {}
@@ -77,6 +82,8 @@ def _input_media(payload, state, resources):
                 images[slot] = {"image": path, "mask": mask["path"]}
         else:
             resources[slot] = path
+            if resources.get("h3_guide_spec") and slot in ("scene_video", "scene_reference_video") and asset.get("duration"):
+                resources.setdefault("h3_source_durations", {})[slot] = asset["duration"]
     return images
 
 

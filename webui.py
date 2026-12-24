@@ -5339,6 +5339,8 @@ with shared.gradio_root:
                                 scene_input_image6 = gr.Image(label='Upload prompt image(7)', value=None, sources=['upload'], type='numpy', image_mode='RGBA', show_label=True, height=180, buttons=["fullscreen"], min_width=0, elem_id="scene_input_image6")
                                 scene_input_image7 = gr.Image(label='Upload prompt image(8)', value=None, sources=['upload'], type='numpy', image_mode='RGBA', show_label=True, height=180, buttons=["fullscreen"], min_width=0, elem_id="scene_input_image7")
                                 scene_input_image8 = gr.Image(label='Upload prompt image(9)', value=None, sources=['upload'], type='numpy', image_mode='RGBA', show_label=True, height=180, buttons=["fullscreen"], min_width=0, elem_id="scene_input_image8")
+                            h3_guide_spec = gr.Textbox(value="", elem_id="h3_guide_spec", elem_classes=["sai-gradio-hidden-bridge"])
+                            gr.HTML('<div data-h3-guides="main"></div>', elem_id="h3_guide_controls")
                         with gr.Accordion("📦 Batch", open=False, visible=True, elem_id="scene_batch_accordion", elem_classes=["simpai-mounted-hidden"]) as scene_batch_accordion:
                             gr.HTML(batch_utils.scene_batch_schema_html(), visible="hidden", elem_id="scene_batch_schema")
                             scene_batch_target = gr.Radio(label="Batch Target", choices=batch_utils.scene_batch_all_choices(), value="scene_input_image1", elem_id="scene_batch_target")
@@ -10708,6 +10710,8 @@ with shared.gradio_root:
                 reference_video2_original_path,
                 director_enabled,
                 director_state,
+                guide_spec,
+                guide_overlap,
                 state,
                 state_is_generating,
             ):
@@ -10762,6 +10766,8 @@ with shared.gradio_root:
                             "scene_reference_video2_original_path": reference_video2_original_path,
                             "director_enabled": director_enabled,
                             "director_state": director_state,
+                            "h3_guide_spec": guide_spec,
+                            "scene_var_number5": guide_overlap,
                         },
                     )
                 except Exception as exc:
@@ -10815,6 +10821,8 @@ with shared.gradio_root:
                     scene_reference_video2_original_path,
                     scene_director_enabled,
                     scene_director_state,
+                    h3_guide_spec,
+                    scene_var_number5,
                     state_topbar,
                     state_is_generating,
                 ],
@@ -11508,7 +11516,7 @@ with shared.gradio_root:
             scene_input_image5, scene_input_image6, scene_input_image7, scene_input_image8,
             scene_reference_video, scene_reference_video_original_path, scene_reference_video_trim_payload,
             scene_reference_video2, scene_reference_video2_original_path, scene_reference_video2_trim_payload,
-            scene_audio2, scene_audio3, scene_video_trim_payload
+            scene_audio2, scene_audio3, scene_video_trim_payload, h3_guide_spec,
         ] + scene_generation_model_ctrls + ctrls + [model_params_state, resolution_multiplier, resolution_quantize_step, state_topbar]
         scene_batch_region_indices = {
             "scene_additional_prompt": scene_batch_generation_inputs.index(scene_additional_prompt),
@@ -11662,7 +11670,10 @@ with shared.gradio_root:
                 is_scene,
                 state_params.get("engine_type") if isinstance(state_params, dict) else None,
             )
-            return topbar.update_topbar_js_params(state_params, include_canvas_catalogs=False)[0]
+            params = topbar.update_topbar_js_params(state_params, include_canvas_catalogs=False)[0]
+            if "__regen_h3_guide_spec" in state_params:
+                params["__regen_h3_guide_spec"] = state_params.pop("__regen_h3_guide_spec")
+            return params
 
         metadata_import_outputs = reset_preset_layout + reset_preset_func + scene_frontend_ctrls + load_data_outputs + [state_topbar]
         metadata_import_button.click(trigger_metadata_import, inputs=[metadata_input_image, state_is_generating, state_topbar], outputs=metadata_import_outputs + [model_params_state], queue=False, show_progress=True) \
@@ -12631,7 +12642,7 @@ with shared.gradio_root:
             scene_input_image5, scene_input_image6, scene_input_image7, scene_input_image8,
             scene_reference_video2, scene_reference_video2_original_path, scene_reference_video2_trim_payload,
             scene_audio2, scene_audio3,
-            model_params_state, models_js_payload, no_model_modal_checkbox, trellis_file,
+            model_params_state, models_js_payload, no_model_modal_checkbox, trellis_file, h3_guide_spec,
         ]
         scene_switch_option3_input_index = scene_generation_inputs.index(scene_switch_option3)
         scene_region_submit_indices = {
@@ -14360,6 +14371,8 @@ with shared.gradio_root:
     ]
     parameter_profile_snapshot_names = ["params_backend", "state_topbar", "model_params_state"] + reset_preset_func_names + [name for name, _ in parameter_profile_snapshot_named_inputs] + ["random_aspect_ratio", "use_resolution_override", "resolution_original_input"] + scene_preset_save_names
     parameter_profile_snapshot_inputs = [params_backend, state_topbar, model_params_state] + reset_preset_func + [output for _, output in parameter_profile_snapshot_named_inputs] + [random_aspect_ratio_checkbox, use_resolution_override_checkbox, resolution_original_input_checkbox] + scene_preset_save_ctrls
+    parameter_profile_snapshot_names.append("h3_guide_spec")
+    parameter_profile_snapshot_inputs.append(h3_guide_spec)
 
     def _normalize_reset_params_model_bridge_result(result, state_params):
         if not isinstance(result, (list, tuple)):
@@ -14444,6 +14457,8 @@ with shared.gradio_root:
         if metadata is None:
             return skipped
         result = toolbox.reset_params_by_image_meta_with_state(metadata, load_state, is_generating, inpaint_mode)
+        # The guarded prompt response owns profile restoration, including Guide edits.
+        load_state.pop("__regen_h3_guide_spec", None)
         result = _normalize_reset_params_model_bridge_result(result, load_state) + parameter_profiles.resolution_extra_updates(metadata)
         if not parameter_profiles.ui_profile_load_is_current(ticket, state_params, load_guard):
             return skipped
@@ -14458,7 +14473,8 @@ with shared.gradio_root:
                     update["value"] = value
                 result[index] = skip_component_update()
             prompt_values.append(update)
-        prompt_result = json.dumps({"request": ticket["client_request"], "values": prompt_values}, ensure_ascii=False)
+        prompt_result = json.dumps({"request": ticket["client_request"], "values": prompt_values,
+                                    "h3_guide_spec": metadata.get("h3_guide_spec")}, ensure_ascii=False)
         return result + [prompt_result]
 
     system_params.change(
@@ -14801,7 +14817,7 @@ with shared.gradio_root:
         *ctrls, *load_data_outputs, *scene_params, *reset_preset_func,
         *workspace_media_sources, *workspace_trim_sources, seed_random, ip_advanced,
         random_aspect_ratio_checkbox, use_resolution_override_checkbox, resolution_original_input_checkbox,
-        uov_batch_folder, enhance_batch_folder, scene_batch_folder, scene_batch_target,
+        uov_batch_folder, enhance_batch_folder, scene_batch_folder, scene_batch_target, h3_guide_spec,
     ]
     workspace_specs = collect_workspace_components(shared.gradio_root, workspace_parameter_components)
     workspace_video_specs = {
@@ -15255,6 +15271,7 @@ def _canvas_workbench_standalone_html(request: Request):
     css_paths = [
         webpath("css/video_region_selector.css"),
         webpath("css/style.css"),
+        webpath("css/minimax_h3_guides.css"),
         webpath("css/chat_documents.css"),
         webpath("css/vlm_model_picker.css"),
         webpath("css/studio_help.css"),
@@ -15288,6 +15305,7 @@ def _canvas_workbench_standalone_html(request: Request):
         webpath("javascript/gaussian_studio_editor.js"),
         webpath("javascript/liveportrait_expression_editor.js"),
         webpath("javascript/ltx_guide_editor.js"),
+        webpath("javascript/minimax_h3_guides.js"),
         webpath("javascript/minimax_h3_storyboard_editor.js"),
         webpath("javascript/canvas_workbench/registry.js"),
         webpath("javascript/canvas_workbench/vlm_chat.js"),

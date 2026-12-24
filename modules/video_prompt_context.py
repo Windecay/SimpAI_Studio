@@ -145,7 +145,7 @@ def request_budget(vlm, instruction=""):
         estimated_text = estimate_text_tokens(instruction)
         reserve = 4096 + max(0, estimated_text - 1024)
         image_limit = min(image_limit, max(0, (context - reserve) // image_tokens))
-        if getattr(vlm, "is_llamacpp", False) is not True and getattr(vlm, "backend", "") != "comfy_textgen":
+        if getattr(vlm, "is_llamacpp", False) is not True and getattr(vlm, "backend", "") not in ("comfy_textgen", "strata"):
             image_limit = min(image_limit, 1)
     return {
         "max_images": image_limit, "max_request_bytes": byte_limit,

@@ -36,19 +36,137 @@ def windows_system_proxy(url):
 
 
 class _StudioImageHTTPAdapter(requests.adapters.HTTPAdapter):
+    """Try configured proxies and direct access until one route carries the request."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._preferred_routes = {}
+
+    def _ordered_routes(self, url):
+        routes = []
+        if not _is_loopback(url) and not requests.utils.should_bypass_proxies(url, no_proxy=None):
+            seen = set()
+            sources = (("environment", getattr(urllib_request, "getproxies_environment", None)),
+                       ("system", getattr(urllib_request, "getproxies_registry", None)))
+            for source, getter in sources:
+                if getter is None:
+                    continue
+                try:
+                    proxy = requests.utils.select_proxy(url, getter() or {})
+                except (OSError, TypeError, ValueError):
+                    proxy = None
+                proxy = str(proxy or "").strip().rstrip("/")
+                hostname = (urlsplit(url).hostname or "").rstrip(".")
+                bypass_registry = getattr(urllib_request, "proxy_bypass_registry", None)
+                if source == "system" and bypass_registry and bypass_registry(hostname):
+                    proxy = None
+                if proxy and proxy not in seen:
+                    seen.add(proxy)
+                    routes.append((source, proxy))
+        routes.append(("direct", None))
+        parsed = urlsplit(url)
+        key = (parsed.scheme.lower(), parsed.netloc.lower())
+        preferred = self._preferred_routes.get(key)
+        if preferred in routes:
+            routes.remove(preferred)
+            routes.insert(0, preferred)
+        return key, routes
+
     def send(self, request, **kwargs):
-        if not requests.utils.select_proxy(request.url, kwargs.get("proxies")):
-            proxy = windows_system_proxy(request.url)
-            if proxy:
-                kwargs["proxies"] = {urlsplit(request.url).scheme: proxy}
-        return super().send(request, **kwargs)
+        key, routes = self._ordered_routes(request.url)
+        method = request.method.upper()
+        failed_routes = []
+        for index, route in enumerate(routes):
+            _, proxy = route
+            attempt_kwargs = dict(kwargs)
+            attempt_kwargs["proxies"] = (
+                {urlsplit(request.url).scheme: proxy} if proxy else {}
+            )
+            try:
+                response = super().send(request, **attempt_kwargs)
+            except requests.RequestException as error:
+                failed_routes.append(route[0])
+                remaining = index + 1 < len(routes)
+                if remaining and _can_try_next_route(error, method):
+                    continue
+                if not remaining and len(failed_routes) > 1 and _can_try_next_route(error, method):
+                    raise _StudioImageRoutesExhausted(failed_routes) from error
+                raise
+
+            remaining = index + 1 < len(routes)
+            if _response_failed_before_provider(response, method) and remaining:
+                failed_routes.append(route[0])
+                response.close()
+                continue
+            self._preferred_routes[key] = route
+            return response
+
+        raise _StudioImageRoutesExhausted(failed_routes)
+
+
+class _StudioImageRoutesExhausted(requests.ConnectionError):
+    """Every route failed while the request was still safe to retry."""
+
+    def __init__(self, failed_routes):
+        self.failed_routes = tuple(failed_routes)
+        super().__init__("Direct connection and all available proxy routes failed.")
+
+
+def _is_loopback(url):
+    hostname = (urlsplit(url).hostname or "").rstrip(".")
+    return hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "::")
+
+
+def _can_try_next_route(error, method):
+    if method in ("GET", "HEAD", "OPTIONS"):
+        return isinstance(error, (requests.ConnectionError, requests.Timeout))
+    return (
+        isinstance(error, (
+            requests.exceptions.ConnectTimeout,
+            requests.exceptions.ProxyError,
+            requests.exceptions.SSLError,
+        ))
+        or _failed_before_request(error)
+    )
+
+
+def _failed_before_request(error):
+    """Recognize connection setup failures, never a reset after an upload starts."""
+
+    setup_errors = {
+        "NameResolutionError",
+        "NewConnectionError",
+        "ConnectTimeoutError",
+    }
+    pending = [error]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if type(current).__name__ in setup_errors:
+            return True
+        if isinstance(current, BaseException):
+            pending.extend(current.args)
+        for attribute in ("reason", "original_error", "__cause__", "__context__"):
+            nested = getattr(current, attribute, None)
+            if nested is not None:
+                pending.append(nested)
+    return False
+
+
+def _response_failed_before_provider(response, method):
+    if response.status_code == 407:
+        return True
+    return method in ("GET", "HEAD", "OPTIONS") and response.status_code in (502, 503, 504)
 
 
 def studio_image_session():
     session = requests.Session()
-    if hasattr(urllib_request, "getproxies_registry"):
-        session.mount("https://", _StudioImageHTTPAdapter())
-        session.mount("http://", _StudioImageHTTPAdapter())
+    adapter = _StudioImageHTTPAdapter()
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
     return session
 
 
@@ -512,7 +630,8 @@ def _onethingai_http_error(response, lang):
 
 
 def _onethingai_request_error(error, lang):
-    if isinstance(error, (requests.exceptions.ProxyError, requests.exceptions.SSLError, requests.ConnectTimeout)):
+    if isinstance(error, (_StudioImageRoutesExhausted, requests.exceptions.ProxyError,
+                          requests.exceptions.SSLError, requests.ConnectTimeout)):
         return _request_exception_message(error, lang)
     if isinstance(error, requests.Timeout):
         return _onethingai_text(lang, "OneThingAI request timed out. The submitted task was not resubmitted.")
@@ -614,7 +733,12 @@ def _transparent_parameter_error(response, lang):
 
 
 def _request_exception_message(error, lang=None):
-    if isinstance(error, requests.exceptions.ProxyError):
+    if isinstance(error, _StudioImageRoutesExhausted):
+        message = (
+            "Could not connect to the image provider through direct connection or any available proxy. "
+            "Check the API Base URL and network settings on the Studio host."
+        )
+    elif isinstance(error, requests.exceptions.ProxyError):
         message = "The Studio host could not connect through its system proxy. Check the proxy settings."
     elif isinstance(error, requests.exceptions.SSLError):
         message = "Could not verify the image provider's HTTPS connection. Check the service address and proxy certificate."

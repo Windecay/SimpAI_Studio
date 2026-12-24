@@ -139,14 +139,21 @@
             const nodeEl = nodesLayer.querySelector(`[data-node-id="${cssEscape(nodeId)}"]`);
             if (!nodeEl) return;
             const slots = node.type === 'classic' ? getVisibleClassicUploadSlots(node) : getVisibleUploadSlots(node);
+            let bindingsChanged = false;
             slots.forEach((slotInfo) => {
                 const slot = slotInfo.key;
                 const row = nodeEl.querySelector(`[data-slot-row="${cssEscape(slot)}"]`);
                 if (!row) return;
+                if (row.closest?.('.sai-input-entry')) {
+                    const shown = row.querySelector('[data-input-source]')?.dataset.inputSource || '';
+                    if (shown !== (node.upload_slots?.[slot] || '')) bindingsChanged = true;
+                    return;
+                }
                 const boundNode = node.upload_slots?.[slot] ? uploadSource(getNode(node.upload_slots[slot]), slot) : null;
                 const label = row.querySelector('b');
                 if (label) label.textContent = boundNode ? (boundNode.title || boundNode.id) : notConnectedText();
             });
+            return bindingsChanged;
         }
 
         function syncPresetSpecialViewersForNode(nodeId) {
@@ -159,11 +166,13 @@
             const kind = getControllerKind(node);
             const nodesLayer = getNodesLayer();
             if (!node || !kind || !nodesLayer) return;
-            refreshPresetUploadSlotsDom(node.id);
+            const bindingsChanged = refreshPresetUploadSlotsDom(node.id);
             refreshPresetSpecialControllerDom(node.id);
             if (options?.syncViewer) syncPresetSpecialViewersForNode(node.id);
             const nodeEl = nodesLayer.querySelector(`[data-node-id="${cssEscape(node.id)}"]`);
-            if (nodeEl && options?.renderKey !== false) nodeEl.__simpaiRenderKey = nodeRenderKey(node);
+            // Let the normal render pass replace changed input rows around
+            // the existing iframe. Viewer-only edits can reuse the whole node.
+            if (!bindingsChanged && nodeEl && options?.renderKey !== false) nodeEl.__simpaiRenderKey = nodeRenderKey(node);
         }
 
         function syncPresetSpecialViewersForAssetNode(sourceNodeId) {

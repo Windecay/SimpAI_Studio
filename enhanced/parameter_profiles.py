@@ -32,6 +32,7 @@ _UI_LOAD_LOCK = threading.Lock()
 _PROFILE_SAVE_LOCK = threading.Lock()
 
 _SCENE_PROFILE_CONTROL_KEYS = (
+    "h3_guide_spec",
     "scene_theme",
     "scene_additional_prompt",
     "scene_additional_prompt_2",
@@ -478,6 +479,11 @@ def _scene_ui_values(values: dict[str, Any], preset_prepared: dict[str, Any] | N
     for key in _SCENE_PROFILE_CONTROL_KEYS:
         if key in values:
             result[key] = values.get(key)
+    if "h3_guide_spec" in result:
+        from modules.minimax_h3_guides import document
+        guides = document(result.pop("h3_guide_spec"))
+        if guides:
+            result["h3_guide_spec"] = guides
     if "overwrite_step" in values:
         result["overwrite_step"] = values.get("overwrite_step")
     elif "scene_steps" in values:

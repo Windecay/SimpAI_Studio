@@ -126,14 +126,41 @@
             const nodesLayer = sourceCall(domSource, 'getNodesLayer', null);
             const selector = sourceCall(domSource, 'getInputPortHandleSelector', '');
             if (!nodesLayer || !selector) return null;
+            // A direct drop on a folded header takes priority over neighboring
+            // ports within the snap radius, especially when zoomed out.
+            const hit = getDocument()?.elementFromPoint?.(clientX, clientY);
+            const group = hit?.closest?.('[data-input-group][data-expanded="false"] .sai-input-heading')?.parentElement;
+            if (group && nodesLayer.contains(group)) {
+                const anchor = group.querySelector('[data-input-anchor]');
+                let compatible = false;
+                for (const handle of group.querySelectorAll(selector)) {
+                    const target = nodeCall('getConnectionTargetFromHandle', null, handle);
+                    if (!target || !isConnectionTargetCompatible(connectState.from, target)) continue;
+                    compatible = true;
+                    if (!handle.closest('[data-bound="true"]')) return { ...target, handle: anchor };
+                }
+                return { handle: anchor, blocked: compatible ? 'occupied' : 'incompatible' };
+            }
             const candidates = nodesLayer.querySelectorAll(selector);
             const radius = spatialCall('getConnectionSnapRadiusPx', 36);
             let nearest = null;
             let nearestDistance = radius * radius;
+            const bundles = new Set();
             candidates.forEach(handle => {
                 const target = nodeCall('getConnectionTargetFromHandle', null, handle);
                 if (!target || !isConnectionTargetCompatible(connectState.from || '', target)) return;
-                const rect = handle.getBoundingClientRect();
+                let rect = handle.getBoundingClientRect();
+                if (!rect.width && !rect.height) {
+                    const group = handle.closest?.('[data-input-group][data-expanded="false"]');
+                    if (!group || bundles.has(group) || handle.closest('[data-bound="true"]')) return;
+                    const anchor = group.querySelector('[data-input-anchor]');
+                    if (!anchor) return;
+                    // First compatible vacant slot in visual order. Replacing
+                    // a connection requires targeting the expanded port.
+                    bundles.add(group);
+                    rect = anchor.getBoundingClientRect();
+                    target.handle = anchor;
+                }
                 if (!rect.width && !rect.height) return;
                 const dx = (rect.left + rect.width / 2) - clientX;
                 const dy = (rect.top + rect.height / 2) - clientY;
@@ -429,7 +456,7 @@
             }
             const tappedOutput = connectState.requireDrag && !connectState.moved;
             const snapTarget = tappedOutput ? null : findNearestConnectionTarget(evt.clientX, evt.clientY);
-            const connected = !!(snapTarget && connectSourceToTarget(connectState.from, snapTarget));
+            const connected = !!(snapTarget && !snapTarget.blocked && connectSourceToTarget(connectState.from, snapTarget));
             const menuWorld = clientToWorld(evt.clientX, evt.clientY);
             const pendingFromId = connectState.from;
             const characterPort = connectState.characterPort;
@@ -437,6 +464,12 @@
             clearConnectionTargetHighlights();
             renderCall('renderTempEdge', undefined, null);
             removeConnectionListeners();
+            if (snapTarget?.blocked) {
+                uiCall('showToast', undefined, snapTarget.blocked === 'occupied'
+                    ? t('No free matching input. Expand the group to replace a connection.', '没有可用的空槽，请展开后指定要替换的输入。')
+                    : t('This group does not accept that input type.', '当前组不支持这种输入类型。'));
+                return;
+            }
             if (tappedOutput || (characterPort && !connected)) return;
             if (connected) renderCall('renderAll', undefined);
             else {

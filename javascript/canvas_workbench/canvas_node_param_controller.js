@@ -91,12 +91,14 @@
             return field?.type === 'checkbox' ? !!field.checked : field?.value;
         }
 
-        function updateNodeParam(nodeId, key, value, inputType) {
+        function updateNodeParam(nodeId, key, value, inputType, fromInspector = false) {
             const node = getNode(nodeId);
             if (!node || nodeCall('isNodeLocked', false, node)) return false;
             historyCall('pushHistoryBatch', undefined, `node-param:${nodeId}:${key}`, 'Edit node parameter');
             const paramsPatch = {};
-            if (inputType === 'checkbox') {
+            if (key === 'h3_guide_spec') {
+                paramsPatch[key] = JSON.parse(value);
+            } else if (inputType === 'checkbox') {
                 paramsPatch[key] = !!value;
             } else if (inputType === 'number') {
                 const parsed = Number(value);
@@ -105,6 +107,12 @@
                 paramsPatch[key] = value;
             }
             Object.assign(node, buildNodeParamsPatch(node, { paramsPatch }));
+            if (key === 'h3_guide_spec' || (['scene_video_duration', 'scene_var_number5'].includes(key)
+                && window.SimpAIH3Guides?.supported(node.runtime?.task_method))) {
+                if (fromInspector) renderCall('syncH3GuideInspector', undefined, node);
+                uiStateCall('mutate', undefined, { inspector: !fromInspector });
+                return true;
+            }
             if (key === 'seed_random') {
                 uiStateCall('mutate', undefined, { inspector: true });
                 return true;
@@ -854,7 +862,7 @@
                 }));
                 return true;
             }
-            updateNodeParam(nodeId, paramKey, fieldValue(field), field.type);
+            updateNodeParam(nodeId, paramKey, fieldValue(field), field.type, true);
             return true;
         }
 

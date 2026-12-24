@@ -63,7 +63,10 @@
             const counts = { image: 0, video: 0, audio: 0 };
             const tokenNames = { image: 'Picture', video: 'Video', audio: 'Audio' };
             const slotOrder = getSlotOrder();
-            return getPresetUploadRunEdges(node)
+            const spec = node.params?.h3_guide_spec;
+            const guides = window.SimpAIH3Guides;
+            const guideInputs = new Map();
+            const references = getPresetUploadRunEdges(node)
                 .slice()
                 .sort((left, right) => slotOrder.indexOf(left?.slot || '') - slotOrder.indexOf(right?.slot || ''))
                 .map(edge => {
@@ -71,6 +74,10 @@
                     const sourceNode = uploadSource(getNode(edge?.from), edge?.slot);
                     const asset = sourceNode?.type === 'result' ? getSelectedResultAsset(sourceNode) : sourceNode?.asset;
                     if (!sourceNode || !asset || !tokenNames[kind]) return null;
+                    if (kind === 'image' && guides?.has(spec, edge.slot)) {
+                        guideInputs.set(edge.slot, { kind, slot: edge.slot, node: sourceNode, asset, token: '', role: 'timeline_guide' });
+                        return null;
+                    }
                     counts[kind] += 1;
                     return {
                         kind,
@@ -82,13 +89,40 @@
                     };
                 })
                 .filter(Boolean);
+            const enabled = spec?.guides?.filter(item => item.strength !== 0);
+            if (!guides || !enabled?.length) return references;
+            const method = call(nodeSource, 'getPresetThemeInfo', {}, node)?.task_method || node.runtime?.task_method || '';
+            if (!guides.supported(method)) return references;
+            const options = {
+                owner: 'node', spec: { guides: enabled }, method, available: [...guideInputs.keys()],
+                cn: call(runtimeSource, 'runtimeUiLang', '') !== 'en',
+                duration: Number(node.params.scene_video_duration || 5), overlap: Number(node.params.scene_var_number5 || .75),
+                sourceDurations: ['scene_video', 'scene_reference_video'].map(slot =>
+                    Number(references.find(ref => ref.slot === slot)?.asset.duration))
+            };
+            const status = guides.statuses(options);
+            const timed = enabled.map(item => {
+                const { frame, label, error } = status[item.slot];
+                if (error) throw new Error(label);
+                return { ...guideInputs.get(item.slot), guide: { frame, strength: item.strength ?? 1, label } };
+            }).sort((a, b) => a.guide.frame - b.guide.frame);
+            // Put all stills before video samples so visual indices are independent of the sampling budget.
+            return [...references.filter(ref => ref.kind === 'image'), ...timed,
+                ...references.filter(ref => ref.kind !== 'image')];
         }
 
         function h3StoryboardVlmReferenceSummary(references, language, motionReferenceSlot) {
             const currentLanguage = call(runtimeSource, 'runtimeUiLang', '');
             const isEnglish = String(language || currentLanguage || '').toLowerCase() === 'en';
             const motionSlot = String(motionReferenceSlot || 'scene_reference_video').trim();
-            return (Array.isArray(references) ? references : []).map(reference => {
+            const items = Array.isArray(references) ? references : [];
+            const lines = items.map((reference, index) => {
+                if (reference.guide) {
+                    const { label, strength } = reference.guide;
+                    return isEnglish
+                        ? `Visual input ${index + 1}: unnumbered timeline guide · ${label} · strength ${strength}`
+                        : `视觉输入 ${index + 1}：时间轴引导图 · ${label} · 强度 ${strength}`;
+                }
                 const asset = reference.asset || {};
                 const details = [
                     reference.label,
@@ -120,7 +154,13 @@
                     ? 'attached ' + reference.kind + ' reference'
                     : '已连接' + (reference.kind === 'image' ? '图片' : '视频') + '参考';
                 return reference.token + ': ' + availability + suffix;
-            }).join('\n');
+            });
+            if (items.some(item => item.guide)) {
+                lines.push(isEnglish
+                    ? 'Use the guides in time order for pose, action and camera continuity. Favor closer matches at higher strengths. Never assign them Picture or Subject labels or output guide settings.'
+                    : '按时间顺序观察引导图，用自然语言衔接姿态、动作与运镜。强度越高越贴近该时刻的画面。不要给引导图分配 Picture 或 Subject 编号，也不要写出引导参数。');
+            }
+            return lines.join('\n');
         }
 
         function h3StoryboardMotionPictureIndex(prompt, motionReferenceToken, pictureCount) {
@@ -153,7 +193,7 @@
             const refs = { image: [], video: [], audio: [] };
             const slotOrder = getSlotOrder();
             getPresetUploadRunEdges(node)
-                .slice()
+                .filter(edge => !window.SimpAIH3Guides?.has(node.params?.h3_guide_spec, edge?.slot))
                 .sort((left, right) => slotOrder.indexOf(left?.slot || '') - slotOrder.indexOf(right?.slot || ''))
                 .forEach(edge => {
                     const kind = getUploadSlotMediaKind(edge?.slot || '');

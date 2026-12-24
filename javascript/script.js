@@ -8943,6 +8943,7 @@ function createParameterProfileLoadGuard() {
                 return [skip(), skip()];
             }
             pending = null;
+            window.SimpAIH3Guides?.restoreMain(result.h3_guide_spec);
             return result.values;
         },
     };

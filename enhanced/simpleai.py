@@ -285,6 +285,9 @@ class ComfyTaskParams(_NativeComfyTaskParams):
 
     @staticmethod
     def _finalize_prompt(flow_name, prompt, params):
+        if params.get("h3_guide_spec"):
+            from modules.minimax_h3_guides import configure_workflow
+            configure_workflow(prompt, params["h3_guide_spec"], flow_name)
         if flow_name == "scene_direct3d_v3":
             from modules.direct3d_v3 import apply_sampling_settings, apply_view_inputs
             prompt = apply_sampling_settings(apply_view_inputs(prompt), params)

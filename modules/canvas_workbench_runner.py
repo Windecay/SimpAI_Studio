@@ -17,6 +17,7 @@ from modules import canvas_workbench_assets
 from modules import asset_lifecycle
 from modules import canvas_workbench_director
 from modules import minimax_h3_prompt_compiler
+from modules import regen_manifest
 from modules import yue2_music
 from enhanced import parameter_profiles
 from modules.access_mode import user_can_generate
@@ -30,13 +31,10 @@ except Exception:
     api_params = None
 
 CANVAS_EXTRA_BACKEND_ARGS = (
-    "moss_spectrum",
-    "pe_model",
-    "pe_applied_prompt",
-    "ideogram46_original_size",
-    "lora_stack",
-    "lora_stack_target",
+    # AsyncTask registers these before unpacking the positional backend values.
+    *regen_manifest.EXTRA_BACKEND_ARGS,
     "upscale_model",
+    "moss_spectrum",
     "keep_vlm_model_loaded",
     "cloud_config_name",
     "cloud_protocol",
@@ -44,16 +42,7 @@ CANVAS_EXTRA_BACKEND_ARGS = (
     "cloud_api_key",
     "cloud_model",
     "cloud_transparent_background",
-    "simpleai_regen_manifest",
-    "scene_video_duration",
-    "scene_additional_prompt_2",
-    "reference_video2",
-    "audio2",
-    "audio3",
-    "scene_input_image5",
-    "scene_input_image6",
-    "scene_input_image7",
-    "scene_input_image8",
+    "ideogram46_original_size",
 )
 
 
@@ -1899,6 +1888,11 @@ def build_canvas_task_args_preview(payload, materialized_inputs, state_params):
             params_backend[key] = _number_value(value)
     if "scene_video_duration" in scene_params:
         params_backend["scene_video_duration"] = _number_value(scene_params.get("scene_video_duration"))
+    if params.get("h3_guide_spec"):
+        from modules import minimax_h3_guides
+        durations = {item["slot"]: (item.get("asset_ref") or {}).get("duration")
+                     for item in materialized_inputs if item.get("slot") in minimax_h3_guides.source_slots(task_method)}
+        minimax_h3_guides.bind(params_backend, params["h3_guide_spec"], _materialized_input_slots(materialized_inputs), durations)
     for index in range(1, 5):
         key = f"scene_switch_option{index}"
         if key in scene_params:

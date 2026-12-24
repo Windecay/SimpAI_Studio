@@ -2102,6 +2102,10 @@
             const entry = values[key];
             if (!entry || entry.signature !== signature) return;
             visited.add(id);
+            if (id === 'h3_guide_spec') {
+                window.SimpAIH3Guides?.restoreMain(entry.value);
+                return;
+            }
             // The accepted snapshot is authoritative while Gradio repaints.
             // Reading the DOM here can capture a not-yet-updated default.
             if (window.rememberScenePresetControlValue(id, entry.value)) remembered += 1;

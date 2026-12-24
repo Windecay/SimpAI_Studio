@@ -1292,3 +1292,28 @@ Original采用输入尺寸作为基准，继续执行已有量化、倍率和预
 当 `visual_library.sample_runs=true` 时，新建还可带 `samples`，最多一张定妆照和一段试音。每项包含 `kind`（`image` / `audio`）、`run_id` 和 `asset_id`；声音卡另可传 `sample_text` 保存台词。除新建权限外还要求 `characters.read`。服务按身份逐项查询已完成的图片或 Qwen TTS 任务，核实唯一输出、素材 ID、种类和文件校验值，再复制到角色资产目录。仅持有素材 ID 不足以挂入角色卡。制作样本本身仍走 `simpai.routes.preview` / `simpai.runs.submit` 和 `simpai.tts.preview` / `simpai.tts.submit`，分别确认，复用 Studio 任务队列与生成权限。
 
 独立 Agent 的剧本写卡只返回可编辑草稿。用户选定角色后，视频规划按角色顺序绑定素材、读取预置规范并预览，提示词模型只拿到文字与素材代号。确认提交仍要求原有生成权限，提交前复核身份、选卡版本和路线预览。详情见[剧本选角](standalone-roleplay.md#用当前模型写卡)。
+
+### H3 时间轴引导图（实验）
+
+仅在预置详情的 `parameter_schema.properties` 提供 `h3_guide_spec` 时传递。沿用原图片上传和素材 ID。按普通输入顺序绑定时，第 6 至 9 张图片分别对应 `scene_input_image5` 至 `scene_input_image8`；稀疏绑定时可把某张图片输入的 `ref` 设为配置中的槽位名，无需填满前面的槽位。这些是工作流输入名，导演台的每个分镜可独立选择素材池中的任意图片。下列请求片段只使用一张普通参考图和一张引导图：
+
+```json
+{
+  "inputs": [
+    {"ref": "boat", "type": "image"},
+    {"ref": "scene_input_image5", "type": "image"}
+  ],
+  "parameters": {
+    "h3_guide_spec": {
+      "schema_version": 1,
+      "guides": [
+        {"slot": "scene_input_image5", "position_mode": "percent", "position_value": 50, "strength": 0.8}
+      ]
+    }
+  }
+}
+```
+
+预览时核对 `plan.picture_references`（示例中只有 `boat` 能使用 `<Picture 1>`）、`plan.h3_frame_count` 和 `plan.h3_guides`。提交前给每张图补上当前身份的 `asset_id`。切换为引导图后不要引用它原来的 Picture 编号；在正文描述对应时刻的动作即可。修改配置后使用新的 `request_id`。
+
+位置模式 `frame` 使用从 0 开始的整数帧号，`percent` 使用 0–100，按 `round(percent / 100 * (frame_count - 1))` 换算。全能参考以 H3 对齐帧数为准，续写以新增片段为准；转场和循环以含两侧上下文的生成窗口为准，短源视频以实际可用上下文为限。启用的引导图不能同帧，首尾条件可以重叠。强度 0 保留配置但不编码、不参与编号，省略强度按 1（原生）读取；中间值越低约束越弱，非线性，整次采样不变。空 `guides` 或不配置时沿用原路径。

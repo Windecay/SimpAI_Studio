@@ -211,10 +211,17 @@
                 fallbackTarget: visualFallbackTarget,
                 imagesOnly: referenceImagesOnly,
                 referenceNodes: opts.referenceNodes,
+                referenceEntries: opts.referenceEntries,
+                preserveReferenceDuplicates: opts.preserveReferenceDuplicates,
                 referenceDescriptors: opts.referenceDescriptors,
                 includeCanvasAgentReferences: opts.includeCanvasAgentReferences,
                 maxSources: opts.maxReferenceSources
             });
+            if (opts.referenceEntries?.some(entry => entry.guide) && assetSources.length !== opts.referenceEntries.length) {
+                return { ok: false, error: runtimeUiLang() === 'en'
+                    ? 'Reconnect missing visuals before optimizing the storyboard.'
+                    : '部分图片或视频未接入，请重新连接后再优化分镜。' };
+            }
             const explicitReferenceSummary = String(opts.referenceSummary || '').trim();
             const referenceSummary = explicitReferenceSummary || (assetSources.length ? canvasAgentReferenceSummaryText(null) : '');
             const motionReferenceToken = String(opts.motionReferenceToken || '').trim();

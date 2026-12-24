@@ -263,6 +263,17 @@ class SimpAIMiniMaxH3MotionContext(io.ComfyNode):
             }
             for offset, block in zip(offsets, blocks)
         ]
+        # The actual context can be shorter than 22 frames. Guide positions are
+        # relative to the visible continuation, after MotionContextTrim.
+        for guide in conditioning[0][1].get("minimax_keyframes", []):
+            if not guide.get("continuation_relative"):
+                continue
+            frame = span + guide["resolved_frame_index"]
+            if frame >= target_frame_count:
+                raise ValueError("H3 Guide falls outside the continuation")
+            shifted = dict(guide, resolved_frame_index=frame)
+            del shifted["continuation_relative"]
+            keyframes.append(shifted)
         values = {
             "minimax_keyframes": keyframes,
             "minimax_frame_count": target_frame_count,

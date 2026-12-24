@@ -4818,6 +4818,10 @@ function refresh_topbar_status_js(system_params) {
     const normalizedIncomingPreset = normalizePresetName(preset);
     const normalizedPendingPreset = normalizePresetName(topbarPendingPreset);
     if (system_params.__regen_preset_restore) {
+        if (Object.hasOwn(system_params, "__regen_h3_guide_spec")) {
+            window.SimpAIH3Guides?.restoreMain(system_params.__regen_h3_guide_spec);
+            delete system_params.__regen_h3_guide_spec;
+        }
         topbarPendingPreset = null;
         topbarPendingPresetUntil = 0;
         try { clearTimeout(topbarOptimisticTimer); } catch (e) {}
@@ -7263,6 +7267,7 @@ function reconcileSceneAuxControlsFromValues(isScene, theme, taskMethod, disvisi
         ? (langSource.scene_frontend || { divisible: langSource.__scene_divisible || [] })
         : null;
     syncSceneMediaSlotLabels(langSource);
+    window.SimpAIH3Guides?.syncMain(langSource, isScene ? taskText : '');
     syncSceneSourceVideoLayout(isScene, langSource);
     const sam3Decision = sceneSam3VisibilityDecision(sceneFrontend, theme, taskMethod);
     const showCamera = !!(isScene && themeText.includes("multiangle") && !hidden.has("camera_control_accordion"));

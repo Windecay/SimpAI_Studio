@@ -2507,6 +2507,7 @@
         ];
         const imageRefs = imageSlots.flatMap((item) => {
             if (hidden.has(item.slot)) return [];
+            if (root.SimpAIH3Guides?.isMainGuide(item.slot)) return [];
             const info = item.info ? item.info() : sceneMediaInfo(item.id, 'img');
             return info.available ? [Object.assign({}, item, { preview: info.preview })] : [];
         });
@@ -2557,7 +2558,8 @@
         const images = ['scene_canvas_image', ...Array.from({ length: 8 }, (_, index) => `scene_input_image${index + 1}`)];
         const audios = ['scene_audio', 'scene_audio2', 'scene_audio3'];
         return [
-            ...images.filter(key => !hidden.has(key)).slice(0, limits.image).map(key => ({ key, kind: 'image' })),
+            ...images.filter(key => !hidden.has(key) && !root.SimpAIH3Guides?.isMainGuide(key))
+                .slice(0, limits.image).map(key => ({ key, kind: 'image' })),
             ...audios.filter(key => !hidden.has(key)).slice(0, limits.audio).map(key => ({ key, kind: 'audio' }))
         ];
     }
@@ -4020,6 +4022,7 @@
         document.addEventListener('input', (event) => {
             if (event.target === positivePromptField()
                     || event.target?.matches?.('[data-scene-director-field="prompt"]')
+                    || event.target === bridgeInput('h3_guide_spec')
                     || event.target === bridgeInput('minimax_h3_storyboard_scene_state')
                     || event.target?.closest?.('#scene_canvas,#scene_input_image1,#scene_input_image2,#scene_input_image3,#scene_input_image4,#scene_input_image5,#scene_input_image6,#scene_input_image7,#scene_input_image8,#scene_video,#scene_reference_video,#scene_reference_video2,#scene_audio,#scene_audio2,#scene_audio3')) {
                 syncSceneControl(languageState());

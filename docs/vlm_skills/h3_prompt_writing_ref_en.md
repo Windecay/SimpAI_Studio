@@ -17,6 +17,10 @@ Number pictures, videos, and audio independently. Use only tokens that actually 
 
 - `<Subject N>`: a reusable character, object, environment, or style definition.
 - `<Picture N>`: a concrete image, appearance, composition, or endpoint-frame anchor.
+  Studio timeline Guides never receive a Picture label, even at strength 0.
+  In Director, each shot or transition selects its own Guides independently of pool numbering.
+  Use only the consecutive labels in the current inventory. Read attached guides in time order and describe how the poses, action, framing and camera movement connect. Match higher-strength guides more closely; skip guides at strength zero.
+  Do not create `<Subject N>` entries for guides or copy visual input numbers or guide settings into the prompt. Continuation guides are timed from the start of the new clip; transition and loop guides include both boundary windows.
 - `<Video N>`: a complete video, motion pattern, editing rhythm, or shot-structure reference.
 - `<Audio N>`: an independent audio, vocal quality, dialogue, or rhythm reference.
 

@@ -1068,6 +1068,10 @@ def _apply_regen_manifest(parsed_parameters, state_params, manifest):
         elif isinstance(task_method, list):
             task_method = task_method[0] if task_method else ""
         state_params["task_method"] = task_method
+        from modules import minimax_h3_guides
+        if minimax_h3_guides.supported(task_method):
+            # Loading an older result of the same preset must also clear any live Guides.
+            state_params["__regen_h3_guide_spec"] = minimax_h3_guides.document(ui_values.get("h3_guide_spec"))
     elif "scene_frontend" in state_params:
         del state_params["scene_frontend"]
 

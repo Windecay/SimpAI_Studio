@@ -139,7 +139,13 @@
                 handle = nodesLayer.querySelector(selector);
             }
             if (!handle) return null;
-            const rect = handle.getBoundingClientRect();
+            let rect = handle.getBoundingClientRect();
+            // A folded input group keeps its real ports for the graph, but
+            // routes their wires to the one visible point on its header.
+            if (!rect.width && !rect.height) {
+                const anchor = handle.closest?.('[data-input-group][data-expanded="false"]')?.querySelector('[data-input-anchor]');
+                if (anchor) rect = anchor.getBoundingClientRect();
+            }
             if (!rect.width && !rect.height) return null;
             return call(
                 viewportSource,

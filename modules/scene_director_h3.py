@@ -10,6 +10,8 @@ import uuid
 from functools import lru_cache
 from pathlib import Path
 
+from modules import minimax_h3_guides as h3_guides
+
 
 SCHEMA = "simpai.h3_director.v1"
 META_INDEX = 14
@@ -138,6 +140,8 @@ def route_backend(segment, width, height):
         backend["scene_switch_option1"] = False
     if segment["mode"] == "transition":
         backend["scene_var_number5"] = segment["overlap"]
+    if segment.get("h3_guide_spec") and segment["mode"] in ("reference", "continue", "transition"):
+        backend["h3_guide_spec"] = copy.deepcopy(segment["h3_guide_spec"])
     if segment["mode"] == "avatar":
         backend["scene_var_number5"] = segment["driver"]["source_start"]
     elif segment["mode"] == "motion":
@@ -177,6 +181,67 @@ def driver_settings(meta, mode):
         driver.update(strength=number(settings.get("strength"), 1),
                       **{key: settings.get(key) is True for key in ("depth", "pose", "smoothing")})
     return driver
+
+
+def _director_guides(saved):
+    # Keep pool identities in the editor and out of the workflow document.
+    raw = json.loads(saved) if isinstance(saved, str) else copy.deepcopy(saved)
+    bindings = {}
+    if isinstance(raw, dict) and isinstance(raw.get("guides"), list):
+        for item in raw["guides"]:
+            if isinstance(item, dict) and "source_ref" in item and item.get("slot") in h3_guides.GUIDE_SLOTS:
+                bindings[item["slot"]] = item.pop("source_ref")
+    return h3_guides.document(raw), bindings
+
+
+def _bind_guides(segment, meta):
+    if segment["mode"] not in ("reference", "continue", "transition") or not meta.get("h3_guide_spec"):
+        return
+    try:
+        spec, bindings = _director_guides(meta["h3_guide_spec"])
+    except ValueError:
+        # A partially edited field must not block work on unrelated shots.
+        segment["guide_error"] = "settings"
+        return
+    if not spec:
+        return
+    sources = {}
+    for item in spec["guides"]:
+        slot = item["slot"]
+        # Only older drafts without source_ref used the corresponding pool number.
+        ref = bindings.get(slot, f"image_{h3_guides.IMAGE_SLOTS.index(slot) + 1}")
+        if not isinstance(ref, str) or not re.fullmatch(r"image_[1-9]", ref) or ref in sources:
+            segment["guide_error"] = "source"
+            return
+        sources[ref] = slot
+    segment["h3_guide_spec"] = spec
+    remaining = iter(slot for slot in h3_guides.IMAGE_SLOTS if slot not in sources.values())
+    for image in segment["images"]:
+        slot = sources.get(image["source_ref"])
+        if slot:
+            image.update(role="guide", slot=slot)
+        else:
+            image["slot"] = next(remaining, None)
+
+
+def _guide_error(segment, state, count=None):
+    if segment.get("guide_error") == "settings":
+        return text(state, "Check the guide positions and strengths.", "请检查引导图的位置和强度设置。")
+    if segment.get("guide_error") == "source":
+        return text(state, "Select a different pool image for each guide.", "请为每张引导图选择不同的素材池图片。")
+    spec = segment.get("h3_guide_spec")
+    if not spec:
+        return ""
+    bound = {image.get("slot") for image in segment["images"] if image["role"] == "guide"}
+    if any(item["slot"] not in bound and item["strength"] > 0 for item in spec["guides"]):
+        return text(state, "Select the missing guide image.", "缺少引导图，请重新选择图片。")
+    if count is None:
+        count = h3_guides.frame_count(round(segment["end"] - segment["start"], 3), segment["task_method"])
+    try:
+        h3_guides.resolve_guides(spec, count, bound)
+    except ValueError as exc:
+        return text(state, str(exc), f"请检查引导图位置：帧号须为 0–{count - 1}，启用的引导图不能落在同一帧。")
+    return ""
 
 
 def build_runtime(rows, width, height, fps, duration, media_sources, state, editor=None):
@@ -235,6 +300,7 @@ def build_runtime(rows, width, height, fps, duration, media_sources, state, edit
         profiles = ("Basic",) if mode in DRIVER_MODES else ("Basic", "2 pass")
         if mode in MODES and segment["sampling_profile"] in profiles:
             _, _, segment["task_method"], segment["prompt_compiler"] = route(segment)
+        _bind_guides(segment, meta)
         segments.append(segment)
         raw_transition = meta.get("transition")
         if isinstance(raw_transition, dict):
@@ -255,6 +321,7 @@ def build_runtime(rows, width, height, fps, duration, media_sources, state, edit
                           for ref in _refs(raw_transition.get("audio"), "audio")],
                 "video": [],
             })
+            _bind_guides(transitions[-1], raw_transition)
     if any(item["enabled"] for item in transitions):
         fps = 24
     return {
@@ -330,6 +397,10 @@ def transition_errors(runtime, state, target_ids=None):
               or any(ref["source_ref"].startswith("previous_segment") for ref in item["images"] + item["audio"])):
             error = text(state, "Transitions accept up to 9 pictures and 3 standalone audio references.",
                          "转场最多引用 9 张图片和 3 个独立音频，不能使用上一段尾帧作为图片引用。")
+        if not error and (item.get("h3_guide_spec") or item.get("guide_error")):
+            layout = transition_layout(runtime, item)
+            used = layout["left"] + layout["gap"] + layout["right"]
+            error = _guide_error(item, state, used + (5 - used) % 17)
         if error:
             if target_ids is None or item["id"] in target_ids:
                 errors.append(error)
@@ -401,6 +472,8 @@ def validation(runtime, state, target_ids=None):
             error = text(state, "The source shot must exist before this shot.", "来源分镜必须存在，并位于本段之前。")
         elif any(v["source_ref"].startswith("previous_segment") for v in images + videos) and not segment.get("source_segment_id"):
             error = text(state, "No preceding shot result is available.", "本段没有可引用的前置分镜。")
+        if not error:
+            error = _guide_error(segment, state)
         if not error and mode in DRIVER_MODES:
             kind = "audio" if mode == "avatar" else "video"
             ref = segment[kind][0]["source_ref"]
@@ -431,6 +504,8 @@ def request_signature(segment, runtime):
         "media": {ref: media.get(ref) for ref in refs if not ref.startswith("previous_segment")},
         "generation_settings": runtime.get("generation_settings", {}),
     }
+    if segment.get("h3_guide_spec"):
+        request["h3_guide_spec"] = segment["h3_guide_spec"]
     if segment["mode"] in DRIVER_MODES:
         request["driver"] = segment["driver"]
     if segment["mode"] == "transition":

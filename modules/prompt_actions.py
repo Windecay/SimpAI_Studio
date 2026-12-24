@@ -632,20 +632,63 @@ def _prompt_action_director_media_value(runtime, ref):
 def _prompt_action_director_image_entries(runtime, segment, max_images=None):
     entries = []
     refs = _prompt_action_media_refs(segment.get("images") if isinstance(segment, dict) else [])
+    slots = {}
+    if isinstance(segment, dict) and segment.get("h3_guide_spec"):
+        slots = {item["source_ref"]: item["slot"] for item in segment["images"] if item["role"] != "guide"}
+        refs = list(slots)
     if max_images is not None:
         refs = refs[:max(0, int(max_images))]
-    if not refs:
-        return entries, refs
-    try:
-        from modules.util import normalize_gradio_image_value
-    except Exception:
-        normalize_gradio_image_value = None
     for ref in refs:
         value = _prompt_action_director_media_value(runtime, ref)
-        image = normalize_gradio_image_value(value) if normalize_gradio_image_value is not None else None
-        if image is not None:
-            entries.append((ref, image))
+        if value is not None or ref in slots:
+            # Normalize once with the other inputs. The editor checks slots, the director uses pool IDs.
+            entries.append((slots.get(ref, ref), value))
     return entries, refs
+
+
+def _prompt_action_h3_guides(spec, inputs, context, resources, runtime, segment, state):
+    """Resolve the unnumbered stills on the same local timeline as generation."""
+    from modules import minimax_h3_guides as h3
+
+    enabled = [item for item in h3.normalize_guides(spec) if item["strength"] > 0]
+    if not enabled:
+        return [], []
+    method = context["task_method"]
+    duration = context["target_duration_seconds"] or 5
+    overlap = resources.get("scene_var_number5") or .75
+    durations = dict(resources.get("h3_source_durations") or {})
+    if segment is not None:
+        by_slot = {item["slot"]: item["source_ref"] for item in segment["images"] if item["role"] == "guide"}
+        inputs = {item["slot"]: _prompt_action_director_media_value(runtime, by_slot.get(item["slot"]))
+                  for item in enabled}
+        if segment.get("mode") == "transition":
+            overlap = segment["overlap"]
+            shots = {s["id"]: s for s in runtime["segments"]}
+            for slot, key in zip(h3.source_slots(method), ("from_segment_id", "to_segment_id")):
+                shot = shots[segment[key]]
+                durations[slot] = shot["end"] - shot["start"]
+    elif context.get("is_video_transition"):
+        for source in context["transition_sources"]:
+            slot, path = source["slot"], source["path"]
+            if path and not durations.get(slot):
+                from enhanced import resolution_preprocess
+                durations[slot] = resolution_preprocess._probe_video_duration(path)
+    count = h3.frame_count(duration, method, overlap, durations)
+    resolved = h3.resolve_guides({"guides": enabled}, count)
+    resolved.sort(key=lambda item: item["frame_index"])
+    entries, missing = _prompt_action_normalize_image_entries([
+        (item["slot"], inputs.get(item["slot"])) for item in resolved
+    ])
+    if missing:
+        from modules import scene_director_h3
+        raise ValueError(scene_director_h3.text(state, "A timeline guide is missing or unreadable. Reconnect the image.",
+                                                 "引导图未接入或无法读取，请重新选择图片。"))
+    descriptors = [
+        {**{key: item[key] for key in ("slot", "position_mode", "position_value", "strength", "frame_index")},
+         "frame_count": count, "seconds": round(item["frame_index"] / 24, 3)}
+        for item in resolved
+    ]
+    return [image for _, image in entries], descriptors
 
 
 def _prompt_action_normalize_image_entries(entries):
@@ -718,6 +761,20 @@ def _prompt_action_visual_analysis_intent(input_text):
     return ""
 
 
+def prompt_action_scene_resources(state, scene_resources, options):
+    """Use the same Director target for prompt compilation and visual inputs."""
+    resources = dict(scene_resources or {})
+    transition_id = options.get("director_transition_id")
+    if transition_id:
+        from modules import scene_director_h3
+        runtime = resources.get("director_state")
+        if not resources.get("director_enabled") or not scene_director_h3.is_runtime(runtime):
+            raise ValueError(scene_director_h3.text(
+                state, "The director transition is unavailable.", "导演台转场不可用。"))
+        resources["director_state"] = dict(runtime, active_transition_id=str(transition_id))
+    return resources
+
+
 def h3_director_prompt_state(state, scene_resources=None, input_text=""):
     from modules import scene_director_h3
 
@@ -753,15 +810,7 @@ def h3_director_prompt_state(state, scene_resources=None, input_text=""):
 
 def prepare_prompt_action_resources(state, input_images, scene_resources=None, input_text="", options=None):
     opts = normalize_prompt_action_options(options)
-    resources = dict(scene_resources or {})
-    if opts.get("director_transition_id"):
-        runtime = resources.get("director_state")
-        if not resources.get("director_enabled") or not isinstance(runtime, dict) or runtime.get("schema") != "simpai.h3_director.v1":
-            from modules import scene_director_h3
-
-            raise ValueError(scene_director_h3.text(
-                state, "The director transition is unavailable.", "导演台转场不可用。"))
-        resources["director_state"] = dict(runtime, active_transition_id=str(opts["director_transition_id"]))
+    resources = prompt_action_scene_resources(state, scene_resources, opts)
     data = h3_director_prompt_state(state, resources, input_text)
     data = data if isinstance(data, dict) else {}
     scene_mode = prompt_action_mode(data) == "scene"
@@ -783,6 +832,16 @@ def prepare_prompt_action_resources(state, input_images, scene_resources=None, i
     media_profile = _prompt_action_media_profile(data) if scene_mode else {}
     hidden = _prompt_action_hidden_scene_slots(data) if scene_mode else set()
     image_map = _prompt_action_image_map(input_images)
+    guide_spec = None
+    guide_inputs = {}
+    if resources.get("h3_guide_spec") and not resources.get("director_enabled"):
+        from modules.minimax_h3_guides import guide_slots, supported
+        if supported(task_method):
+            guide_spec = resources["h3_guide_spec"]
+            for slot in guide_slots(guide_spec):
+                value = image_map.pop(slot, None)
+                if slot not in hidden:
+                    guide_inputs[slot] = value
     masked_image_edit = (
         scene_mode
         and _prompt_action_h3_r2i(task_method)
@@ -832,6 +891,9 @@ def prepare_prompt_action_resources(state, input_images, scene_resources=None, i
     if director_segment and director_runtime.get("schema") == "simpai.h3_director.v1":
         from modules import scene_director_h3
 
+        guide_spec = director_segment.get("h3_guide_spec")
+        if director_segment.get("guide_error"):
+            raise ValueError(scene_director_h3.text(data, "Check this shot's guide settings.", "请检查当前分镜或转场的引导图设置。"))
         if director_segment.get("mode") in scene_director_h3.DRIVER_MODES:
             from modules.scene_director_webui import _h3_prepare_driver_input
 
@@ -1286,6 +1348,18 @@ def prepare_prompt_action_resources(state, input_images, scene_resources=None, i
             "reference_video_present": False,
             "motion_picture_index": 0,
         })
+    if guide_spec and image_policy != "forbidden":
+        guide_images, guides = _prompt_action_h3_guides(
+            guide_spec, guide_inputs, context, resources, director_runtime, director_segment, data,
+        )
+        if guides:
+            if unresolved_image_slots:
+                from modules import scene_director_h3
+                raise ValueError(scene_director_h3.text(data, "A reference is unreadable. Reconnect it before expanding.",
+                                                        "参考图无法读取，请重新接入后再扩写。"))
+            # Only ordinary references belong in image_descriptors and the compiler's Picture inventory.
+            images.extend(guide_images)
+            context["h3_guide_descriptors"] = guides
     return images, context
 
 
@@ -1776,8 +1850,32 @@ def _prompt_action_role_label(role):
     return key.replace("_", " ") or "image"
 
 
+def _h3_guide_media_note(meta, offset):
+    guides = meta.get("h3_guide_descriptors")
+    if not guides:
+        return ""
+    timeline = "the current clip"
+    if meta.get("is_video_transition"):
+        timeline = "the aligned transition including both boundary windows, not just the inserted middle"
+    elif "h3_r2c_" in meta.get("task_method", ""):
+        timeline = "the new continuation only, starting after the source ends"
+    lines = [
+        f"Unnumbered timeline guides for {timeline} (24 fps, frames 0–{guides[0]['frame_count'] - 1}). "
+        "Read the visible poses, framing and scene states in time order. Describe the lead-in, movement between "
+        "states and follow-through in natural language, preserving the user's intent and numbered identities. "
+        "Higher strength favors closer alignment; lower strength allows freer motion. "
+        "Never assign guides Picture or Subject labels or copy input numbers, guide settings or strength into the prompt."
+    ]
+    for index, item in enumerate(guides, offset + 1):
+        percent = f"{item['position_value']:g}%, " if item["position_mode"] == "percent" else ""
+        lines.append(f"Visual input {index}: timeline guide at {percent}frame {item['frame_index']} "
+                     f"({item['seconds']:.2f} s), strength {item['strength']:g}.")
+    return "\n".join(lines)
+
+
 def prompt_action_media_note(media_meta):
     meta = media_meta if isinstance(media_meta, dict) else {}
+    descriptors = meta.get("image_descriptors") or []
     if meta.get("is_video_transition"):
         notes = [
             ("Both contact sheets show the tail and head of the same uploaded loop source. "
@@ -1792,7 +1890,7 @@ def prompt_action_media_note(media_meta):
             "of any supplied ambience, ongoing sounds and music toward the following boundary without "
             "claiming to hear specific words, instruments or melodies. Preserve boundary speech and timing."
         ]
-        for position, item in enumerate(meta.get("image_descriptors") or [], 1):
+        for position, item in enumerate(descriptors, 1):
             if item.get("analysis_only"):
                 notes.append(f"Visual input {position} is an analysis-only image, not a numbered reference.")
                 continue
@@ -1801,6 +1899,8 @@ def prompt_action_media_note(media_meta):
                 f"({_prompt_action_role_label(item.get('role'))}). Use compatible details in the inserted middle "
                 "while preserving the two source boundaries."
             )
+        if meta.get("h3_guide_descriptors"):
+            notes.append(_h3_guide_media_note(meta, len(descriptors)))
         for index in range(int(meta.get("audio_count") or 0)):
             notes.append(
                 f"<Audio {index + 1}> is a separately uploaded audio reference for the generated middle, "
@@ -1818,10 +1918,10 @@ def prompt_action_media_note(media_meta):
         return "\n".join(notes)
     video_parts = []
     image_parts = []
-    descriptors = meta.get("image_descriptors") if isinstance(meta.get("image_descriptors"), list) else []
     video_visual_count = int(meta.get("video_visual_count") or 1) if meta.get("video_used") else 0
     video_after_images = str(meta.get("video_visual_position") or "").strip().lower() == "after_images"
-    video_start_index = int(meta.get("video_visual_start_index") or (len(descriptors) + 1 if video_after_images else 1))
+    still_count = len(descriptors) + len(meta.get("h3_guide_descriptors") or [])
+    video_start_index = int(meta.get("video_visual_start_index") or (still_count + 1 if video_after_images else 1))
     if meta.get("video_used"):
         frame_count = int(meta.get("sampled_frames") or 0)
         video_source = str(meta.get("video_source") or "")
@@ -1950,6 +2050,8 @@ def prompt_action_media_note(media_meta):
                 "Visual input roles for the current preset: " + "; ".join(labels) + ". "
                 "Use each image only for its stated role."
             )
+    if meta.get("h3_guide_descriptors"):
+        image_parts.append(_h3_guide_media_note(meta, image_offset + len(descriptors)))
     parts = image_parts + video_parts if video_after_images else video_parts + image_parts
     observations = meta.get("video_observations")
     if isinstance(observations, list) and observations:
@@ -2001,6 +2103,12 @@ def prompt_action_resource_contract_note(media_meta):
     duration = meta.get("target_duration_seconds")
     if duration is not None:
         lines.append(f"- target_duration_seconds: {duration}")
+    if meta.get("h3_guide_descriptors"):
+        lines.append(
+            f"- Numbered pictures: {meta['generation_image_count']}. Additional timeline guides: "
+            f"{len(meta['h3_guide_descriptors'])}. Only numbered pictures define reference identities. "
+            "Use the unnumbered guides for timed visual states, never as additional Picture or Subject entries."
+        )
     analysis_only_count = int(meta.get("analysis_only_image_count") or 0)
     masked_image_edit = bool(meta.get("is_masked_image_edit"))
     if masked_image_edit:

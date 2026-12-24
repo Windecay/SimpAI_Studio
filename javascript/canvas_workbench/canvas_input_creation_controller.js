@@ -33,7 +33,7 @@
             const node = getNode(target?.toId);
             if (!node || !target) return t('Input', '输入');
             if (target.kind === 'upload') return call(portSource, 'getSlotLabel', '', node, target.slot);
-            if (target.kind === 'config') return `${target.slot} Config`;
+            if (target.kind === 'config') return call(portSource, 'configTitleForKind', `${target.slot} Config`, target.slot);
             if (target.kind === 'text') {
                 if (target.slot === 'negative_prompt') return t('Negative Prompt', '负向提示词');
                 if (target.slot === 'prompt') return t('Prompt', '提示词');

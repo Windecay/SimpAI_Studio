@@ -760,7 +760,9 @@
 
 .sai-canvas-viewport {
     position: relative;
-    overflow: hidden;
+    /* Native focus scrolling would move the stage independently of the
+       world-to-screen transform used by the ports and the edge renderer. */
+    overflow: clip;
     min-width: 0;
     min-height: 0;
     outline: none;
@@ -15382,6 +15384,145 @@ html.simpai-gallery-frost-enabled .sai-media-browser-node .sai-media-browser-mai
 .sai-preset-slot { min-height: 32px; }
 .sai-preset-slot > .sai-node-handle { left: calc(-15px - var(--sai-node-input-inset, 12px)); z-index: 2; }
 .sai-preset-slot b { font-size: 12px; font-weight: 400; color: var(--sai-canvas-muted); }
+/* Keep each connected port in the graph when its group is folded. */
+.sai-input-group {
+    --input-color: var(--sai-edge-image, #38bdf8);
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+    flex: 0 0 auto;
+}
+.sai-input-group[data-input-group="config"] { --input-color: #907ad6; }
+.sai-input-group + .sai-input-group { margin-top: -4px; }
+.sai-input-heading {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    min-height: 36px;
+    padding: 5px 10px;
+    border: 0;
+    border-radius: 7px;
+    box-shadow: inset 0 0 0 1px var(--sai-canvas-border);
+    background: color-mix(in srgb, var(--sai-canvas-surface) 80%, transparent);
+    color: var(--sai-canvas-text);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.sai-input-heading:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 1px var(--sai-canvas-accent); }
+.sai-input-heading > i:first-of-type { color: var(--input-color); width: 14px; }
+.sai-input-heading > i:last-child { width: 10px; font-size: 10px; color: var(--sai-canvas-muted); }
+.sai-input-heading[aria-expanded="true"] > i:last-child { transform: rotate(90deg); }
+.sai-input-heading > strong { font-weight: 600; }
+.sai-input-count, .sai-input-heading [data-guide-count] {
+    padding: 2px 6px;
+    border-radius: 5px;
+    color: var(--sai-canvas-muted);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.sai-input-count[data-connected="true"] { color: var(--sai-canvas-accent); }
+.sai-input-summary {
+    flex: 1;
+    min-width: 0;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11px;
+    color: var(--sai-canvas-muted);
+}
+.sai-input-summary span + span::before { content: ' · '; opacity: .55; }
+.sai-input-summary [data-bound="true"] { color: var(--sai-canvas-accent); }
+.sai-input-heading [data-input-anchor] {
+    position: absolute;
+    top: 50%;
+    left: calc(-1 * var(--sai-node-input-inset));
+    transform: translate(-50%, -50%);
+    width: 14px;
+    height: 14px;
+    box-sizing: border-box;
+    border-radius: 5px;
+    border: 2px solid var(--sai-canvas-panel);
+    box-shadow: 0 0 0 1px var(--input-color);
+    background: var(--input-color);
+}
+.sai-input-heading:has([data-connected="false"]) [data-input-anchor] { background: var(--sai-canvas-panel); }
+.sai-input-group:has([data-bound="false"] .is-connection-compatible) [data-input-anchor] {
+    background: var(--input-color);
+    outline: 3px solid var(--sai-canvas-accent-soft);
+    outline-offset: 2px;
+}
+.sai-input-group[data-expanded="false"]:has([data-bound="false"] .is-connection-compatible) .sai-input-heading {
+    box-shadow: inset 0 0 0 1px var(--input-color);
+    background: color-mix(in srgb, var(--input-color) 10%, var(--sai-canvas-surface));
+}
+.sai-input-heading[aria-expanded="true"] [data-input-anchor],
+.sai-input-group[data-expanded="false"] > :not(.sai-input-heading) { display: none; }
+.sai-canvas-node.is-collapsed:not(.is-collapse-expanded) > .sai-input-group:not([data-compact]) > .sai-collapsed-keep { display: grid; }
+.sai-canvas-node.is-collapsed:not(.is-collapse-expanded) > .sai-input-group { margin-block: 0; }
+.sai-canvas-node.is-collapsed:not(.is-collapse-expanded) > .sai-input-group[data-compact]:not(.sai-collapsed-keep) { display: none; }
+.sai-canvas-node-preset.is-collapsed:not(.is-collapse-expanded):has(> [data-compact]) {
+    gap: 4px;
+}
+.sai-canvas-node-preset.is-collapsed:not(.is-collapse-expanded):has(> [data-compact]) > :is(.sai-node-theme, [data-preset-model-status], .sai-preset-meta, .sai-preset-special-controller, .sai-node-foot) {
+    display: none;
+}
+.sai-input-group[data-compact] .sai-input-heading { min-height: 28px; padding-block: 2px; cursor: default; opacity: 1; }
+.sai-input-group[data-compact] .sai-input-heading > i:last-child { display: none; }
+.sai-input-group .sai-config-port-row { padding-inline: 10px; border-radius: 5px; }
+.sai-input-group .sai-config-port-row b {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 140px;
+    color: var(--sai-canvas-text);
+    font-weight: 400;
+}
+.sai-input-entry { min-width: 0; position: relative; border-radius: 6px; }
+.sai-input-entry > .sai-preset-slot {
+    display: flex;
+    border: 0;
+    padding: 3px 10px;
+    min-height: 30px;
+    background: transparent;
+    gap: 8px;
+}
+.sai-input-entry .sai-preset-slot > .sai-node-handle { left: calc(-14px - var(--sai-node-input-inset)); }
+.sai-input-entry[data-bound="false"] .sai-node-handle:not(.is-connection-compatible)::after {
+    background: var(--sai-canvas-panel);
+    box-shadow: 0 0 0 1.5px var(--sai-port-color);
+    transform: scale(.8);
+}
+.sai-input-entry[data-bound="false"] { color: var(--sai-canvas-muted); }
+.sai-input-entry[data-bound="true"], .sai-input-entry:hover { background: var(--sai-canvas-surface); }
+.sai-input-entry:hover .sai-preset-slot small,
+.sai-input-group .sai-config-port-row:hover small { display: block; margin-left: auto; color: var(--sai-canvas-accent); }
+.sai-input-entry > .sai-preset-slot > span:first-of-type { flex-shrink: 0; max-width: 60%; }
+.sai-input-entry[data-bound="false"] > .sai-preset-slot > span:first-of-type { max-width: 100%; }
+.sai-input-entry .sai-preset-slot b { font-weight: 500; color: var(--sai-canvas-text); margin-left: auto; }
+.sai-input-entry .sai-preset-slot em:not([hidden]) {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 3px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    color: var(--sai-canvas-accent);
+    background: var(--sai-canvas-accent-soft);
+}
+.sai-input-entry .sai-preset-slot em[hidden] { display: none; }
+.sai-input-thumb { position: relative; flex: 0 0 38px; height: 30px; border-radius: 4px; margin-left: auto; }
+.sai-preset-slot:has(.sai-input-thumb) { min-height: 36px; }
+.sai-input-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.sai-input-entry .sai-input-thumb:not([hidden]) + b { margin-left: 0; }
+.sai-inspector-guides { display: grid; gap: 4px; min-width: 0; }
+.sai-inspector-guides .sai-preset-slot { cursor: default; }
 .sai-node-param-group { min-width: 0; border-top: 1px solid var(--sai-canvas-border); }
 .sai-param-group-toggle {
     display: flex;

@@ -415,6 +415,7 @@
   "One or more returned images have no transparent pixels.": "返回的图片中有图片没有透明像素。",
   "Fetch models": "拉取模型",
   "The Studio host could not connect through its system proxy. Check the proxy settings.": "Studio 服务所在设备无法通过系统代理连接，请检查代理设置。",
+  "Could not connect to the image provider through direct connection or any available proxy. Check the API Base URL and network settings on the Studio host.": "直连和当前可用的代理都无法连接生图服务，请检查 API Base URL 以及 Studio 服务所在设备的网络设置。",
   "Could not verify the image provider's HTTPS connection. Check the service address and proxy certificate.": "无法验证生图服务的 HTTPS 连接，请检查服务地址和代理证书。",
   "Connecting to the image provider timed out. Check the network and system proxy on the Studio host.": "连接生图服务超时，请检查 Studio 服务所在设备的网络和系统代理。",
   "The image provider did not respond in time. Check the provider before retrying.": "生图服务未及时响应，请先查看服务商状态再重试。",

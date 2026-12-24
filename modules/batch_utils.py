@@ -762,7 +762,7 @@ def batch_run_scene(folder_path, upload_files, target, seed_random, image_seed, 
                     scene_input_image5=None, scene_input_image6=None, scene_input_image7=None, scene_input_image8=None,
                     scene_reference_video=None, scene_reference_video_original_path=None, scene_reference_video_trim_payload=None,
                     scene_reference_video2=None, scene_reference_video2_original_path=None, scene_reference_video2_trim_payload=None,
-                    scene_audio2=None, scene_audio3=None, scene_video_trim_payload=None,
+                    scene_audio2=None, scene_audio3=None, scene_video_trim_payload=None, h3_guide_spec=None,
                     *args, get_task_with_resolution_multiplier,
                     generate_clicked, worker, constants, html, get_welcome_image, api_params, topbar):
     if len(args) < 3:
@@ -954,6 +954,7 @@ def batch_run_scene(folder_path, upload_files, target, seed_random, image_seed, 
                     scene_reference_video2_trim_payload=media_values["scene_reference_video2_trim_payload"],
                     scene_audio2=media_values["scene_audio2"],
                     scene_audio3=media_values["scene_audio3"],
+                    h3_guide_spec=h3_guide_spec,
                     current_model_params_state=current_model_params_state,
                 )
             except Exception as e:

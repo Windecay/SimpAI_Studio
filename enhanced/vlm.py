@@ -9,6 +9,7 @@ import torch
 import shared
 import threading
 import time
+from contextvars import ContextVar
 import numpy as np
 import modules.config as config
 import modules.flags as flags
@@ -94,6 +95,7 @@ class PromptActionMissingAnswerError(RuntimeError):
 
 CUSTOM_VLM_IMAGE_MAX_SIDE = 1688
 CUSTOM_VLM_IMAGE_JPEG_QUALITY = 85
+_guide_webp_request = ContextVar("guide_webp_request", default=False)
 HUIHUI_QWEN35_MODEL_DIR = "Huihui-Qwen3.5-9B-abliterated"
 HUIHUI_QWEN35_MODELSCOPE_BASE = (
     "https://www.modelscope.cn/models/windecay/SimpAI_dev/resolve/master/"
@@ -425,13 +427,16 @@ def _superprompt_payload_from_state(state, target_override=None, use_scene_agent
     }, agent_prompt
 
 
+def _supports_multiple_prompt_images():
+    return VLM.is_llamacpp or VLM.backend in ("comfy_textgen", "strata") or VLM.is_custom_version()
+
+
 def _superprompt_image_input(input_images):
     if isinstance(input_images, (list, tuple)):
         images = [image for image in input_images if image is not None]
         if not images:
             return None
-        supports_multiple = VLM.is_llamacpp or VLM.backend == "comfy_textgen" or VLM.is_custom_version()
-        return images if supports_multiple and len(images) > 1 else images[0]
+        return images if _supports_multiple_prompt_images() and len(images) > 1 else images[0]
     return input_images
 
 
@@ -568,6 +573,11 @@ def _log_expansion_usage(metadata):
 def _custom_vlm_image_to_data_url(image):
     if image is None:
         return ""
+    if _guide_webp_request.get():
+        # Both segmented video analysis and the final rewrite use these same
+        # visual inputs. Keep byte estimates and transmitted images identical.
+        from modules.strata_runtime import image_url
+        return image_url(image, CUSTOM_VLM_IMAGE_MAX_SIDE)
     if isinstance(image, str) and os.path.exists(image):
         try:
             with Image.open(image) as source:
@@ -1656,7 +1666,7 @@ class VLM:
         return len(url.encode("utf-8")) + 256
 
     def prepare_video_input(self, images):
-        if len(images) > 1 and not (VLM.is_llamacpp or VLM.backend == "comfy_textgen" or VLM.is_custom_version()):
+        if len(images) > 1 and not _supports_multiple_prompt_images():
             raise video_prompt_context.VideoPromptContextError("The selected backend accepts one image only.")
         return images if len(images) > 1 else images[0]
 
@@ -2535,6 +2545,7 @@ class VLM:
         scene_resources=None,
     ):
         service_info = self.prompt_action_service_info(action_id, state)
+        webp_token = _guide_webp_request.set(False)
         try:
             with video_prompt_context.inference_slot(
                 self, enabled=(prompt_actions.get_prompt_action(action_id) or {}).get("media_policy")
@@ -2594,6 +2605,8 @@ class VLM:
                     "视频采样或分段分析未完成，已保留原提示词。"
                 ),
             }
+        finally:
+            _guide_webp_request.reset(webp_token)
         if not isinstance(result, dict):
             return result
         result = dict(result)
@@ -2621,9 +2634,14 @@ class VLM:
             return {"ok": False, "text": original, "action_id": action["id"], "error": "Prompt is empty."}
         action_options = prompt_actions.normalize_prompt_action_options(options)
         regional_edit = str(action_options.get("target_kind") or "") == "regional_prompt"
-        state_data = (state if isinstance(state, dict) else {}) if regional_edit else prompt_actions.h3_director_prompt_state(
-            state if isinstance(state, dict) else {}, scene_resources, original,
-        )
+        state_data = state if isinstance(state, dict) else {}
+        if not regional_edit:
+            try:
+                if action_options.get("director_transition_id"):
+                    scene_resources = prompt_actions.prompt_action_scene_resources(state_data, scene_resources, action_options)
+                state_data = prompt_actions.h3_director_prompt_state(state_data, scene_resources, original)
+            except ValueError as error:
+                return {"ok": False, "text": original, "action_id": action["id"], "error": str(error)}
         mode = prompt_actions.prompt_action_mode(state_data)
         if mode not in action.get("modes", []):
             return {"ok": False, "text": original, "action_id": action["id"], "error": "Prompt action is unavailable in this mode."}
@@ -2884,13 +2902,16 @@ class VLM:
                     "video_first_frame_path": video_first_frame_path,
                     "legacy_video_direct": True,
                 })
-            resource_images, resource_context = prompt_actions.prepare_prompt_action_resources(
-                state_data,
-                input_images,
-                resource_values,
-                input_text=original,
-                options=action_options,
-            )
+            try:
+                resource_images, resource_context = prompt_actions.prepare_prompt_action_resources(
+                    state_data,
+                    input_images,
+                    resource_values,
+                    input_text=original,
+                    options=action_options,
+                )
+            except ValueError as error:
+                return {"ok": False, "text": original, "action_id": action["id"], "error": str(error)}
         expected_slots_value = action_options.get("expected_generation_image_slots")
         if isinstance(expected_slots_value, (list, tuple)):
             expected_slots = []
@@ -3003,6 +3024,15 @@ class VLM:
             options=media_options,
             resource_context=resource_context,
         )
+        if media_meta.get("h3_guide_descriptors") and len(prepared_images) > 1 and not _supports_multiple_prompt_images():
+            return {
+                "ok": False, "text": original, "action_id": action["id"],
+                "error": ("当前模型只接收一张图片。请切换到支持多图的视觉模型，以便同时分析引导图和其他素材。"
+                          if str(state_data.get("__lang") or "cn").startswith(("cn", "zh")) else
+                          "Choose a multi-image vision model to analyze timeline guides together with other visuals."),
+            }
+        if media_meta.get("h3_guide_descriptors") and VLM.is_custom_version():
+            _guide_webp_request.set(True)
         if media_meta.get("video_used"):
             prepared_images, media_meta = video_prompt_context.analyze_video(
                 self, prepared_images, media_meta,
@@ -3031,6 +3061,7 @@ class VLM:
                 "used_first_frame_only",
                 "cache_hit",
                 "image_descriptors",
+                "h3_guide_descriptors",
                 "unresolved_image_slots",
                 "expected_generation_image_slots",
                 "actual_generation_image_slots",

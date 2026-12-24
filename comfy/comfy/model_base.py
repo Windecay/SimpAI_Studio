@@ -2342,8 +2342,15 @@ class MiniMaxH3(BaseModel):
     def _cond_latents(keyframes, refs):
         # condition latents in packed-layout order: keyframes, then references
         keyframes, refs = keyframes or [], refs or []
-        return {"cond_video_latents": [kf["latent"] for kf in keyframes if kf.get("latent") is not None] + [r["latent"] for r in refs if "latent" in r],
-                "cond_audio_latents": [kf["audio_latent"] for kf in keyframes if kf.get("audio_latent") is not None] + [r["audio_latent"] for r in refs if r.get("audio_latent") is not None]}
+        visual = [block for block in (*keyframes, *refs) if block.get("latent") is not None]
+        result = {"cond_video_latents": [block["latent"] for block in visual],
+                  "cond_audio_latents": [kf["audio_latent"] for kf in keyframes if kf.get("audio_latent") is not None] + [r["audio_latent"] for r in refs if r.get("audio_latent") is not None]}
+        if any("noise_aug" in block for block in visual):
+            result["visual_block_noise"] = [
+                (block["noise_aug"], block["noise_seed"]) if "noise_aug" in block else None
+                for block in visual
+            ]
+        return result
 
     def context_window_modality_dims(self, latent_shapes, dim):
         # audio is [B, C, 2, T], time on the last axis
@@ -2389,7 +2396,7 @@ class MiniMaxH3(BaseModel):
                         "resolved_frame_index": f + guide_starts[chunks[0]] - origin,
                         "latent": latent[:, :, chunks[0]:chunks[-1] + 5],
                     }
-                    for key in ("latent_y", "latent_x"):
+                    for key in ("latent_y", "latent_x", "noise_aug", "noise_seed"):
                         if key in kf:
                             cropped[key] = kf[key]
                     keyframes.append(cropped)
@@ -2410,7 +2417,7 @@ class MiniMaxH3(BaseModel):
                     audio = blk["audio_latent"][..., a0:a1]
                     blk.update(audio_latent=audio if audio.shape[-1] else None, ref_audio_t=audio.shape[-1])
             refs.append(blk)
-        payload = {k: v for k, v in payload.items() if k != "layout"}  # forward rebuilds it for the window
+        payload = {k: v for k, v in payload.items() if k not in ("layout", "visual_block_noise")}
         payload["keyframes"] = keyframes
         payload["refs"] = refs
         payload.update(self._cond_latents(keyframes, refs))

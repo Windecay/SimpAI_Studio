@@ -88,7 +88,8 @@
             const imageDescriptors = [];
             const videoDescriptors = [];
             const audioDescriptors = [];
-            const uploadEdges = node ? sortedUploadEdges(node) : [];
+            const uploadEdges = node ? sortedUploadEdges(node).filter(edge =>
+                !window.SimpAIH3Guides?.has(node.params?.h3_guide_spec, edge?.slot)) : [];
             if (node) {
                 uploadEdges.forEach((edge) => {
                     const kind = presetCall('getUploadSlotMediaKind', '', edge?.slot || '');

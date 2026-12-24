@@ -85,6 +85,9 @@
             if (saved.prompt_state && typeof saved.prompt_state === "object") {
                 meta.prompt_state = JSON.parse(JSON.stringify(saved.prompt_state));
             }
+            for (const key of ["h3_guide_spec", "mode_guides"]) {
+                if (saved[key] && typeof saved[key] === "object") meta[key] = JSON.parse(JSON.stringify(saved[key]));
+            }
             if (saved.mode_settings && typeof saved.mode_settings === "object") {
                 meta.mode_settings = {};
                 DRIVER_MODES.forEach(mode => { meta.mode_settings[mode] = driverSettings(saved, mode); });
@@ -100,7 +103,7 @@
         meta.source_segment_id = String(meta.source_segment_id || "");
         return meta;
     }
-    function shotCapability(capability, mode) {
+    function shotCapability(capability, mode, guideSpec) {
         if (!capability.h3Unified) return capability;
         if (DRIVER_MODES.includes(mode)) return {
             ...capability, h3Mode: mode, imagePolicy: "required", minImages: 1,
@@ -111,6 +114,8 @@
         };
         return {
             ...capability, h3Mode: mode,
+            h3GuideRefs: root.SimpAIH3Guides && ["reference", "continue"].includes(mode)
+                ? (guideSpec?.guides || []).map(root.SimpAIH3Guides.sourceRef) : null,
             imagePolicy: mode === "text" ? "forbidden" : "optional", minImages: 0,
             maxImages: mode === "text" ? 0 : mode === "first_frame" ? 1 : mode === "first_last" ? 2 : 9,
             audioPolicy: ["reference", "transition"].includes(mode) ? "optional" : "forbidden",
@@ -119,7 +124,31 @@
             maxVideos: mode === "continue" ? 1 : mode === "reference" ? 3 : 0,
         };
     }
+    function retainGuides(target, refs) {
+        const spec = target?.h3_guide_spec;
+        if (!spec || !root.SimpAIH3Guides) return;
+        const guides = spec.guides.filter(item => refs.includes(root.SimpAIH3Guides.sourceRef(item)));
+        if (guides.length) target.h3_guide_spec = { ...spec, guides };
+        else delete target.h3_guide_spec;
+    }
+    function guideImages(references) {
+        const pool = root.sceneDirectorMediaMap();
+        return { references, available: references.filter(ref => pool.get(ref)?.src || pool.get(ref)?.path) };
+    }
+    function syncShotGuides(rowNode) {
+        const guides = root.SimpAIH3Guides;
+        const picker = rowNode?.querySelector("[data-scene-director-ref-picker]");
+        const meta = rowNode?.__h3Meta || {};
+        if (!guides || !picker || !["reference", "continue"].includes(meta.mode)) return;
+        const time = key => Number(rowNode.querySelector(`[data-scene-director-field="${key}"]`)?.value || 0);
+        guides.refreshDirector(picker, {
+            owner: "director", method: meta.mode === "continue" ? "minimax_h3_r2c_cn" : "minimax_h3_r2v_cn",
+            spec: meta.h3_guide_spec, cn: text("en", "cn") === "cn", duration: time("end") - time("start"),
+            ...guideImages(root.sceneDirectorSelectedImageRefs(rowNode)),
+        });
+    }
     function syncShotControls(rowNode) {
+        syncShotGuides(rowNode);
         const mode = rowNode.querySelector('[data-h3-field="mode"]')?.value || rowNode.__h3Meta?.mode;
         const visibility = {image: mode !== "text", audio: ["reference", "avatar"].includes(mode), video: ["reference", "continue", "motion"].includes(mode)};
         const profile = rowNode.querySelector('[data-h3-field="sampling_profile"]');
@@ -198,11 +227,13 @@
     }
     function promptInventory(target) {
         const pool = root.sceneDirectorReadMediaState();
-        const images = target.row.slice(3, 12).filter(Boolean);
+        const guides = root.SimpAIH3Guides;
+        const images = target.row.slice(3, 12).filter(ref => ref && !guides?.bySource(target.meta.h3_guide_spec, ref));
         const audios = root.sceneDirectorMediaRefsFromValue(target.row[12], "audio");
         const videos = root.sceneDirectorMediaRefsFromValue(target.row[13], "video");
         const slots = {
-            image: ["scene_canvas_image", ...Array.from({length: 8}, (_, i) => `scene_input_image${i + 1}`)],
+            image: ["scene_canvas_image", ...Array.from({length: 8}, (_, i) => `scene_input_image${i + 1}`)]
+                .filter(slot => !guides?.has(target.meta.h3_guide_spec, slot)),
             audio: ["scene_audio", "scene_audio2", "scene_audio3"],
             video: ["scene_video", "scene_reference_video", "scene_reference_video2"],
         };
@@ -263,6 +294,7 @@
         };
         const limits = { image: cap.maxImages, audio: cap.maxAudios };
         const assignments = [], skipped = [], seen = new Set();
+        const reserved = ref => root.SimpAIH3Guides?.bySource(target.meta.h3_guide_spec, ref);
         for (const asset of card.media || []) {
             if (!asset.asset_id || seen.has(asset.asset_id)) continue;
             seen.add(asset.asset_id);
@@ -273,12 +305,12 @@
                 skipped.push({ asset_id: asset.asset_id, kind, reason: "unsupported_media_kind" });
                 continue;
             }
-            let ref = Object.keys(pool).find(key => key.startsWith(kind + "_") && pool[key]?.asset_id === asset.asset_id);
+            let ref = Object.keys(pool).find(key => key.startsWith(kind + "_") && !reserved(key) && pool[key]?.asset_id === asset.asset_id);
             if (ref && selected[kind].includes(ref)) continue;
             if (selected[kind].length >= limits[kind]) throw new Error("reference_capacity");
             if (!ref) {
                 ref = Array.from({length: kind === "image" ? 9 : 5}, (_, i) => `${kind}_${i + 1}`)
-                    .find(key => !pool[key]?.path && !pool[key]?.data_url && !pool[key]?.src && !pool[key]?.thumb &&
+                    .find(key => !reserved(key) && !pool[key]?.path && !pool[key]?.data_url && !pool[key]?.src && !pool[key]?.thumb &&
                         !root.sceneDirectorImageUploadPending?.(key));
                 if (!ref) throw new Error("reference_capacity");
                 pool[ref] = { asset_id: asset.asset_id };
@@ -313,6 +345,7 @@
         const current = promptTarget(null, segmentId);
         if (!current || current.meta.mode !== target.meta.mode) throw new Error("director_prompt_target_changed");
         if (root.sceneDirectorMediaStateField()?.value !== poolText ||
+                JSON.stringify(current.meta.h3_guide_spec) !== JSON.stringify(target.meta.h3_guide_spec) ||
                 JSON.stringify(current.row.slice(3, 14)) !== JSON.stringify(target.row.slice(3, 14))) throw new Error("media_slot_occupied");
         if (assignments.length) root.sceneDirectorWriteMediaState(pool);
         if (current.transition) {
@@ -732,12 +765,21 @@
         const pool = root.sceneDirectorMediaMap?.() || new Map();
         const references = ["image", "audio"].map(kind => {
             const selected = edge?.[kind === "image" ? "images" : "audio"] || [];
-            const refs = Array.from(new Set([...Array.from(pool.keys()).filter(ref => ref.startsWith(kind + "_") && pool.get(ref)?.src), ...selected]));
-            return `<fieldset><legend>${text(kind === "image" ? "Pictures" : "Audio", kind === "image" ? "\u56fe\u7247" : "\u97f3\u9891")}</legend>${refs.map(ref => {
+            const guides = kind === "image" ? root.SimpAIH3Guides : null;
+            const numbered = selected.filter(ref => !guides?.bySource(edge?.h3_guide_spec, ref));
+            const guideRefs = guides ? (edge?.h3_guide_spec?.guides || []).map(guides.sourceRef) : [];
+            const refs = Array.from(new Set([...Array.from(pool.keys()).filter(ref =>
+                ref.startsWith(kind + "_") && (pool.get(ref)?.src || pool.get(ref)?.path)), ...selected,
+                ...guideRefs.filter(ref => /^image_[1-9]$/.test(ref))]));
+            return `<fieldset ${guides ? "data-h3-edge-guides" : ""}><legend>${text(kind === "image" ? "Pictures" : "Audio", kind === "image" ? "\u56fe\u7247" : "\u97f3\u9891")}</legend>${refs.map(ref => {
                 const active = selected.includes(ref);
                 const item = pool.get(ref);
                 const blocked = !active && selected.length >= (kind === "image" ? 9 : 3);
-                return `<label class="h3-transition-reference ${active ? "is-used" : ""}"><input type="checkbox" data-h3-transition-ref="${ref}" ${active ? "checked" : ""} ${disabled || blocked ? "disabled" : ""}>${kind === "image" && item?.src ? `<img src="${escape(item.src)}" alt="">` : ""}<span>${escape(root.sceneDirectorMediaLabel(ref))}</span><small>${active ? text("Used", "\u5df2\u5f15\u7528") : text("Not used", "\u672a\u5f15\u7528")}</small></label>`;
+                const guide = guides?.bySource(edge?.h3_guide_spec, ref);
+                const role = guide ? text("Guide", "引导图") : !active ? text("Not used", "未引用")
+                    : guides ? `${text("Reference", "参考")} ${numbered.indexOf(ref) + 1}` : text("Used", "已引用");
+                const choice = `<label class="h3-transition-reference ${active ? "is-used" : ""}"><input type="checkbox" data-h3-transition-ref="${escape(ref)}" ${active ? "checked" : ""} ${disabled || blocked ? "disabled" : ""}>${kind === "image" && item?.src ? `<img src="${escape(item.src)}" alt="">` : ""}<span>${escape(root.sceneDirectorMediaLabel(ref))}</span><small>${escape(role)}</small></label>`;
+                return guides ? guides.directorCard(ref, choice, guide) : choice;
             }).join("") || `<span>${text("No uploaded media", "\u6682\u65e0\u5df2\u4e0a\u4f20\u7d20\u6750")}</span>`}</fieldset>`;
         }).join("");
         return `<div class="h3-transition-heading"><span>${escape(heading)}</span><div class="h3-transition-mode" role="group" aria-label="${text("Connection", "\u8fde\u63a5\u65b9\u5f0f")}">${[false, true].map(value => `<label><input type="radio" name="h3-connection-${meta.id}" data-h3-transition-field="enabled" value="${value}" ${enabled === value ? "checked" : ""} ${disabled ? "disabled" : ""}><span>${value ? text("H3 transition", "H3 \u8f6c\u573a") : text("Direct join", "\u76f4\u63a5\u62fc\u63a5")}</span></label>`).join("")}</div></div>
@@ -772,6 +814,16 @@
                 group.innerHTML = html;
                 if (open) group.querySelector("details")?.setAttribute("open", "");
                 group.__signature = html;
+            }
+            const picker = group.querySelector("[data-h3-edge-guides]");
+            if (picker && edge && root.SimpAIH3Guides) {
+                const sourceDurations = [owner, following].map(row => {
+                    const time = key => Number(row?.querySelector(`[data-scene-director-field="${key}"]`)?.value);
+                    return time("end") - time("start");
+                });
+                root.SimpAIH3Guides.refreshDirector(picker, { owner: "transition", method: "minimax_h3_transition_r2v_cn",
+                    spec: edge.h3_guide_spec, cn: text("en", "cn") === "cn", duration: edge.duration, overlap: edge.overlap,
+                    sourceDurations, disabled, ...guideImages(edge.images || []) });
             }
             const { result, version } = selectedResult(edge?.id, "transitions");
             const holder = group.querySelector("[data-h3-transition-results]");
@@ -820,6 +872,7 @@
             const selected = new Set(edge[kind] || []);
             if (input.checked) selected.add(ref); else selected.delete(ref);
             edge[kind] = Array.from(selected);
+            if (kind === "images") retainGuides(edge, edge.images);
         }
         owner.__h3Meta = { ...owner.__h3Meta, transition: edge };
         if (edge.enabled) {
@@ -916,6 +969,13 @@
             meta.mode_settings[mode] = settings;
         });
         if (meta.mode !== previousMode && MODES.includes(meta.mode)) {
+            if (meta.h3_guide_spec || meta.mode_guides) {
+                meta.mode_guides ||= {};
+                if (meta.h3_guide_spec) meta.mode_guides[previousMode] = meta.h3_guide_spec;
+                else delete meta.mode_guides[previousMode];
+                delete meta.h3_guide_spec;
+                if (meta.mode_guides[meta.mode]) meta.h3_guide_spec = meta.mode_guides[meta.mode];
+            }
             meta.mode_bindings = meta.mode_bindings || {};
             meta.mode_bindings[previousMode] = row.slice(3, 14);
             const bindings = meta.mode_bindings[meta.mode] || row.slice(3, 14);
@@ -1186,6 +1246,30 @@
         }
         if (!editor.__h3Bound) {
             editor.__h3Bound = true;
+            editor.addEventListener("h3-guide-edit", event => {
+                const edge = event.target.closest("[data-h3-transition-owner]");
+                const owner = edge
+                    ? Array.from(editor.querySelectorAll("[data-scene-director-shot]")).find(row => row.__h3Meta?.id === edge.dataset.h3TransitionOwner)
+                    : event.target.closest("[data-scene-director-shot]");
+                if (!owner?.__h3Meta) return;
+                const target = edge ? owner.__h3Meta.transition : owner.__h3Meta;
+                const { spec, toggle } = event.detail;
+                if (toggle && root.SimpAIH3Guides.bySource(spec, toggle)) {
+                    const refs = edge ? target.images || [] : root.sceneDirectorSelectedImageRefs(owner);
+                    if (!refs.includes(toggle)) {
+                        if (edge) target.images = [...refs, toggle];
+                        else root.sceneDirectorSetSelectedImageRefs(owner, [...refs, toggle]);
+                    }
+                }
+                if (spec.guides.length) target.h3_guide_spec = spec;
+                else delete target.h3_guide_spec;
+                root.sceneDirectorWriteRows(root.sceneDirectorRowsFromEditor(editor));
+                if (toggle) {
+                    if (edge) sync();
+                    else root.sceneDirectorRenderImageRefPicker(owner);
+                    (edge || owner).querySelector(`[data-guide-toggle="${toggle}"]`)?.focus({preventScroll: true});
+                }
+            });
             editor.addEventListener("change", event => {
                 if (event.target.matches("[data-h3-transition-field], [data-h3-transition-ref]")) {
                     changeTransition(editor, event.target);
@@ -1203,6 +1287,9 @@
                 }
             });
             editor.addEventListener("input", event => {
+                if (event.target.matches('[data-scene-director-field="start"], [data-scene-director-field="end"]')) {
+                    syncShotGuides(event.target.closest("[data-scene-director-shot]"));
+                }
                 if (event.target.matches('textarea[data-h3-transition-field], input[type="number"][data-h3-transition-field]')) changeTransition(editor, event.target);
                 if (event.target.matches("[data-h3-driver]")) {
                     root.sceneDirectorWriteRows(root.sceneDirectorRowsFromEditor(editor));
@@ -1230,7 +1317,7 @@
         }
     }
     return { META, MODES, capability, isFamily, metadata, defaultMode, driverSettings, editorProject, resetProject,
-        controls, collect, shotCapability, syncShotControls, referenceOptions, mediaButton, mainToolbar, timelineToolbar,
+        controls, collect, shotCapability, syncShotControls, syncShotGuides, retainGuides, referenceOptions, mediaButton, mainToolbar, timelineToolbar,
         transitionPlan, outputRows, transitionMarkup, transitionUpdate, timelineDrag, timelineGaps, gapTransition, snapTransitions,
         mediaWorkspaceMarkup, syncMediaWorkspace,
         canEditTimeline: () => !busy && !rendering,

@@ -3623,8 +3623,8 @@
         "cn": "必需：前一段视频。可选：1 至 9 张人物或外观参考图。此预置包不使用单独上传的音频。"
       },
       "keyPoint": {
-        "en": "Video Duration is the new segment length. Append Original Video includes the previous clip; turn it off to output only the continuation.",
-        "cn": "“视频时长”是新增片段长度。“拼接原视频”开启时输出前段与续写的合成结果，关闭时只输出续写片段。"
+        "en": "Video Duration is the new segment length. Append Original Video includes the previous clip; turn it off to output only the continuation. Guides start at frame 0 of the new segment and have no Picture number. Use pictures 6–9 in the main view or any four pool images per Director shot.",
+        "cn": "“视频时长”是新增片段长度。“拼接原视频”开启时输出前段与续写的合成结果，关闭时只输出续写片段。引导图以新增片段第 0 帧为起点，不占用 Picture 编号。主界面可用图 6–9，导演台每个续接分镜可从素材池任选最多 4 张。"
       },
       "steps": [
         {
@@ -3657,8 +3657,8 @@
         "cn": "为一段视频生成从结尾回到开头的连续过渡，直接输出一个可重复播放的循环。"
       },
       "inputs": {
-        "en": "Required: one source video. Optional: up to 9 reference pictures, matching Video Transition. Its tail and head supply both ends of the generated passage; reference pictures guide the new passage.",
-        "cn": "必需：一段源视频；可选：最多 9 张参考图，与视频过渡相同。原片结尾和开头分别作为新过渡的两端，参考图用于指导新增片段。"
+        "en": "Required: one source video. Optional: up to 9 pictures. The source tail and head anchor the return passage. Slots 6–9 can become timeline Guides. They do not receive Picture numbers or replace either endpoint.",
+        "cn": "必需：一段源视频；可选：最多 9 张图片。原片结尾和开头分别作为新过渡的两端。图 6–9 可转为时间轴引导图，不占用 Picture 编号，也不会替换两端的关键帧。"
       },
       "keyPoint": {
         "en": "Loop Extension Duration adds new footage; the final duration is the source plus that extension. Sources below 24 FPS are motion-interpolated to 24 FPS before generation. The source appears once. Picture and sound start from the middle of the source together, keeping the file boundary inside the original continuous footage.",
@@ -3671,8 +3671,8 @@
         "cn": "在两段视频之间生成新的画面和声音，让前段结尾逐步过渡到后段开头，适合衔接不同动作或镜头状态。"
       },
       "inputs": {
-        "en": "Required: the preceding and following videos. Optional pictures and audio can guide the inserted middle.",
-        "cn": "必需：前段视频和后段视频。可选图片与音频可作为中间过渡内容的参考。"
+        "en": "Required: the preceding and following videos. Optional pictures and audio guide the middle. Use pictures 6–9 in the main view or any four pool images per Director transition as Guides. They have no Picture number. The timeline includes both context windows; overlapping Guides preserve both endpoint conditions.",
+        "cn": "必需：前段视频和后段视频。可选图片与音频可作为中间过渡内容的参考。主界面可将图 6–9 转为引导图，导演台每个转场可从素材池任选最多 4 张。引导图不占用 Picture 编号。时间轴包含两侧上下文；与端点重叠时，两种条件同时保留。"
       },
       "keyPoint": {
         "en": "Inserted Transition Duration controls the new middle, not the full result. Include Both Source Videos controls whether both originals are retained in the output.",
@@ -3685,8 +3685,12 @@
         "cn": "结合图片、音频或视频参考生成新视频，适合需要同时参考人物外观、声音和运动内容的创作。提示词应说明各素材分别提供什么信息。"
       },
       "inputs": {
-        "en": "Reference media appropriate to the goal, plus a prompt describing their roles and the scene to generate.",
-        "cn": "与目标相关的参考素材，以及说明素材用途和目标画面的提示词。"
+        "en": "Add up to nine pictures. Use as Guide (experimental) is available on pictures 6–9 in the main view. In Director, choose up to four pool images independently for each shot using the switches below the thumbnails. Guides start at 50% with strength 0.80. Only ordinary references receive consecutive <Picture N> labels. Check the labels in your prompt.",
+        "cn": "最多上传九张图。主界面图 6–9 可分别“转为引导图”（实验）。导演台每个多模态参考分镜可从素材池任选最多 4 张，在缩略图下方打开“引导图”开关。初始位置为 50%、引导强度为 0.80。只有普通参考图按顺序连续编号为 <Picture N>，转换后请核对提示词里的编号。"
+      },
+      "keyPoint": {
+        "en": "Frame numbers start at 0. Percentages follow the aligned length. Lower Guide strength gives motion and transitions more freedom. The effect is non-linear and strength stays constant throughout sampling. At 0 the card is kept but the image is skipped. At 1 it uses native guidance. Two active image Guides cannot share a frame.",
+        "cn": "帧号从 0 开始，百分比随对齐后的视频长度变化。引导强度越低，动作和场景衔接越自由。效果非线性，整次采样强度不变，不随时间衰减。0 保留设置但跳过这张图，1 使用原生引导。两张启用的引导图不能落在同一帧。"
       }
     },
     "GeneralAPIImage": {

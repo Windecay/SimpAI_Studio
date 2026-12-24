@@ -7,6 +7,8 @@ import comfy.model_management as model_management
 import comfy.utils
 import node_helpers
 import nodes
+from comfy.ldm.minimax.model import VISUAL_COND_TIMESTEP
+from simpai_h3_guides import IMAGE_SLOTS, resolve_guides
 from comfy_api.latest import io
 from comfy_extras.nodes_minimax_h3 import (
     CANVAS_MULTIPLE,
@@ -14,6 +16,7 @@ from comfy_extras.nodes_minimax_h3 import (
     MiniMaxH3ReferenceToVideo,
     _encode_ref_audio,
     _empty_av_latent,
+    _resize,
     adapt_canvas,
     align_frame_count,
     video_latent_t,
@@ -378,6 +381,37 @@ def _resize_reference_video(video, width, height):
     return output
 
 
+def _split_guides(ref_images, spec, length, continuation_frames=0):
+    images = dict(ref_images or {})
+    frame_count = continuation_frames or align_frame_count(max(5, int(length)))
+    bindings = {slot: f"ref_image_{i}" for i, slot in enumerate(IMAGE_SLOTS)}
+    available = {slot for slot, name in bindings.items() if images.get(name) is not None}
+    guides = []
+    for item in resolve_guides(spec, frame_count, available):
+        image = images.pop(bindings[item["slot"]], None)
+        if item["strength"] > 0:
+            guides.append((item, image))
+    return images, guides
+
+
+def _with_guides(output, guides, vae, width, height, continuation_frames=0):
+    if not guides:
+        return output
+    positive, latent = output
+    keyframes = list(positive[0][1].get("minimax_keyframes", []))
+    for item, image in guides:
+        # Same single-frame crop and VAE input as MiniMaxH3AddGuide.
+        frames = _resize(image[:1], width, height, "center")
+        block = {"resolved_frame_index": item["frame_index"], "latent": vae.encode(frames)}
+        if continuation_frames:
+            block["continuation_relative"] = True
+        if item["strength"] < 1:
+            block.update(noise_aug=item["strength"] * VISUAL_COND_TIMESTEP, noise_seed=item["noise_seed"])
+        keyframes.append(block)
+    positive = node_helpers.conditioning_set_values(positive, {"minimax_keyframes": keyframes})
+    return io.NodeOutput(positive, latent)
+
+
 class SimpAIMiniMaxH3AdaptiveReference(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -394,6 +428,8 @@ class SimpAIMiniMaxH3AdaptiveReference(io.ComfyNode):
                 io.Int.Input("width", default=1344, min=32, max=nodes.MAX_RESOLUTION, step=32),
                 io.Int.Input("height", default=768, min=32, max=nodes.MAX_RESOLUTION, step=32),
                 io.Int.Input("length", default=124, min=5, max=3600, step=17),
+                io.String.Input("h3_guide_spec", optional=True, default="", advanced=True),
+                io.Int.Input("continuation_frames", optional=True, default=0, min=0, max=3600, advanced=True),
                 io.Combo.Input(
                     "ref_image_size",
                     options=["auto", "match", "max"],
@@ -490,9 +526,14 @@ class SimpAIMiniMaxH3AdaptiveReference(io.ComfyNode):
         ref_videos=None,
         ref_video_audios=None,
         ref_audios=None,
+        h3_guide_spec=None,
+        continuation_frames=0,
     ):
+        guides = []
+        if h3_guide_spec:
+            ref_images, guides = _split_guides(ref_images, h3_guide_spec, length, continuation_frames)
         if ref_image_size != "auto":
-            return MiniMaxH3ReferenceToVideo.execute(
+            output = MiniMaxH3ReferenceToVideo.execute(
                 clip=clip,
                 vae=vae,
                 audio_vae=audio_vae,
@@ -506,6 +547,7 @@ class SimpAIMiniMaxH3AdaptiveReference(io.ComfyNode):
                 ref_video_audios=ref_video_audios,
                 ref_audios=ref_audios,
             )
+            return _with_guides(output, guides, vae, width, height, continuation_frames)
 
         plan = _plan_references(
             width,
@@ -641,7 +683,7 @@ class SimpAIMiniMaxH3AdaptiveReference(io.ComfyNode):
                 conditioning,
                 {"minimax_refs": ref_blocks},
             )
-        return io.NodeOutput(conditioning, latent)
+        return _with_guides(io.NodeOutput(conditioning, latent), guides, vae, width, height, continuation_frames)
 
 
 NODE_CLASS_MAPPINGS = {

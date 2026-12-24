@@ -9,6 +9,8 @@ from .SimpAIMiniMaxH3AdaptiveReference import (
     SimpAIMiniMaxH3AdaptiveReference,
     _plan_references,
     _resize_reference_images,
+    _split_guides,
+    _with_guides,
 )
 
 
@@ -99,7 +101,7 @@ class SimpAIH3TransitionConditioning(io.ComfyNode):
         reference = SimpAIMiniMaxH3AdaptiveReference.define_schema()
         retained = {
             "clip", "vae", "audio_vae", "prompt", "reference_token_budget",
-            "max_image_long_edge", "ref_images", "ref_audios",
+            "max_image_long_edge", "ref_images", "ref_audios", "h3_guide_spec",
         }
         return io.Schema(
             node_id="SimpAIH3TransitionConditioning",
@@ -114,13 +116,16 @@ class SimpAIH3TransitionConditioning(io.ComfyNode):
     def execute(
         cls, transition, clip, vae, prompt, audio_vae=None,
         reference_token_budget=0, max_image_long_edge=DEFAULT_MAX_IMAGE_LONG_EDGE,
-        ref_images=None, ref_audios=None,
+        ref_images=None, ref_audios=None, h3_guide_spec=None,
     ):
         data = transition
         width, height, length = (data[key] for key in ("width", "height", "length"))
         first = _resize_images(data["first"][-data["left"]:][:1], width, height)
         last = _resize_images(data["second"][data["right"] - 1:data["right"]], width, height)
-        return _execute_hybrid_conditioning(
+        guides = []
+        if h3_guide_spec:
+            ref_images, guides = _split_guides(ref_images, h3_guide_spec, length)
+        output = _execute_hybrid_conditioning(
             clip=clip,
             vae=vae,
             prompt=prompt,
@@ -135,6 +140,7 @@ class SimpAIH3TransitionConditioning(io.ComfyNode):
             ref_images=ref_images,
             ref_audios=ref_audios,
         )
+        return _with_guides(output, guides, vae, width, height)
 
 
 NODE_CLASS_MAPPINGS = {"SimpAIH3TransitionConditioning": SimpAIH3TransitionConditioning}

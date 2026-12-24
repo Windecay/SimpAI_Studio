@@ -1686,7 +1686,10 @@ function sceneDirectorImageChoiceHtml(ref, selectedRefs, mediaMap, capability = 
         ? sceneDirectorText("Not selectable: current preset accepts up to {count} image(s)").replace("{count}", String(maxImages))
         : label;
     const unreferenced = capability.h3Unified && !active;
-    const role = active ? sceneDirectorImageRoleText(selectedIndex, selectedCount, capability)
+    const guides = capability.h3GuideRefs;
+    const numbered = guides?.length ? selectedRefs.filter(key => !guides.includes(key)) : selectedRefs;
+    const role = guides?.includes(ref) ? window.SimpAIH3Director.text("Guide", "引导图")
+        : active ? sceneDirectorImageRoleText(numbered.indexOf(ref), numbered.length, capability)
         : unreferenced ? window.SimpAIH3Director.text("Not used", "\u672a\u5f15\u7528") : "";
     const status = unreferenced
         ? window.SimpAIH3Director.text("Not referenced by this shot", "\u5f53\u524d\u5206\u955c\u672a\u5f15\u7528")
@@ -1698,7 +1701,8 @@ function sceneDirectorImageChoiceHtml(ref, selectedRefs, mediaMap, capability = 
     const caption = capability.h3Unified ? sceneDirectorImageLabel(ref) : ref;
     const accessibleLabel = capability.h3Unified
         ? ` aria-label="${sceneDirectorEscapeHtml(`${caption}: ${label} - ${status}`)}"` : "";
-    return `<button type="button" class="scene-director-ref-choice ${active ? "is-active" : ""} ${unreferenced ? "is-unreferenced" : ""} ${blockedByLimit ? "is-limit-disabled" : ""} ${src ? "has-image" : "is-empty"}" data-scene-director-ref-choice="${sceneDirectorEscapeHtml(ref)}" aria-pressed="${active ? "true" : "false"}"${accessibleLabel} title="${sceneDirectorEscapeHtml(title)}" ${disabled ? 'disabled aria-disabled="true"' : ""}>${preview}${role ? `<em class="scene-director-ref-role">${sceneDirectorEscapeHtml(role)}</em>` : ""}<small>${sceneDirectorEscapeHtml(caption)}</small></button>`;
+    const choice = `<button type="button" class="scene-director-ref-choice ${active ? "is-active" : ""} ${unreferenced ? "is-unreferenced" : ""} ${blockedByLimit ? "is-limit-disabled" : ""} ${src ? "has-image" : "is-empty"}" data-scene-director-ref-choice="${sceneDirectorEscapeHtml(ref)}" aria-pressed="${active ? "true" : "false"}"${accessibleLabel} title="${sceneDirectorEscapeHtml(title)}" ${disabled ? 'disabled aria-disabled="true"' : ""}>${preview}${role ? `<em class="scene-director-ref-role">${sceneDirectorEscapeHtml(role)}</em>` : ""}<small>${sceneDirectorEscapeHtml(caption)}</small></button>`;
+    return guides ? window.SimpAIH3Guides.directorCard(ref, choice, guides.includes(ref)) : choice;
 }
 
 function sceneDirectorImagePickerSignature(selectedRefs, mediaMap, capability) {
@@ -1717,6 +1721,7 @@ function sceneDirectorImagePickerSignature(selectedRefs, mediaMap, capability) {
         capability.minImages,
         capability.maxImages,
         capability.h3Mode || "",
+        capability.h3GuideRefs?.join(","),
         selectedRefs.join(","),
         imageState,
     ].join("\n");
@@ -1727,7 +1732,8 @@ function sceneDirectorRenderImageRefPicker(rowNode, mediaMap = sceneDirectorMedi
     const picker = rowNode.querySelector("[data-scene-director-ref-picker]");
     if (!picker) return;
     let capability = sceneDirectorCapability();
-    if (capability.h3Unified) capability = window.SimpAIH3Director.shotCapability(capability, rowNode.querySelector('[data-h3-field="mode"]')?.value || rowNode.__h3Meta?.mode);
+    if (capability.h3Unified) capability = window.SimpAIH3Director.shotCapability(capability,
+        rowNode.querySelector('[data-h3-field="mode"]')?.value || rowNode.__h3Meta?.mode, rowNode.__h3Meta?.h3_guide_spec);
     const selectedRefs = sceneDirectorNormalizeImageRefs(sceneDirectorSelectedImageRefs(rowNode), capability);
     const changed = sceneDirectorSetSelectedImageRefs(rowNode, selectedRefs, capability);
     const rowIndex = Number(rowNode.getAttribute("data-scene-director-index") || 0);
@@ -1740,16 +1746,24 @@ function sceneDirectorRenderImageRefPicker(rowNode, mediaMap = sceneDirectorMedi
     const noneDisabled = capability.imagePolicy === "required" || capability.imagePolicy === "forbidden";
     const noneLabel = sceneDirectorNoneChoiceLabel(capability, selectedRefs.length);
     const options = capability.h3Unified
-        ? window.SimpAIH3Director.referenceOptions("image", SCENE_DIRECTOR_IMAGE_OPTIONS, selectedRefs, mediaMap, rowIndex, capability.h3Mode)
+        ? window.SimpAIH3Director.referenceOptions("image", SCENE_DIRECTOR_IMAGE_OPTIONS,
+            selectedRefs.concat(capability.h3GuideRefs || []), mediaMap, rowIndex, capability.h3Mode)
         : SCENE_DIRECTOR_IMAGE_OPTIONS;
-    const nextHtml = [
-        `<button type="button" class="scene-director-ref-choice scene-director-ref-none ${selectedRefs.length ? "" : "is-active"}" data-scene-director-ref-choice="" aria-pressed="${selectedRefs.length ? "false" : "true"}" ${noneDisabled ? 'disabled aria-disabled="true"' : ""}><span>${sceneDirectorEscapeHtml(noneLabel)}</span></button>`,
-        ...options.filter(Boolean).map((ref) => sceneDirectorImageChoiceHtml(ref, selectedRefs, mediaMap, capability)),
-    ].join("");
     const signature = sceneDirectorImagePickerSignature(selectedRefs, mediaMap, capability);
     if (picker.dataset.sceneDirectorRefPickerSignature !== signature) {
-        picker.innerHTML = nextHtml;
+        const clear = rowNode.querySelector("[data-h3-clear-images]");
+        if (clear) {
+            clear.hidden = !capability.h3GuideRefs || !selectedRefs.length;
+            if (clear.hidden) clear.removeAttribute("data-scene-director-ref-choice");
+            else clear.dataset.sceneDirectorRefChoice = "";
+        }
+        picker.innerHTML = [
+            capability.h3GuideRefs ? "" : `<button type="button" class="scene-director-ref-choice scene-director-ref-none ${selectedRefs.length ? "" : "is-active"}" data-scene-director-ref-choice="" aria-pressed="${selectedRefs.length ? "false" : "true"}" ${noneDisabled ? 'disabled aria-disabled="true"' : ""}><span>${sceneDirectorEscapeHtml(noneLabel)}</span></button>`,
+            ...options.filter(Boolean).map((ref) => sceneDirectorImageChoiceHtml(ref, selectedRefs, mediaMap, capability)),
+        ].join("");
+        delete picker.dataset.guideOptions;
         picker.dataset.sceneDirectorRefPickerSignature = signature;
+        if (capability.h3Unified) window.SimpAIH3Director.syncShotGuides(rowNode);
     }
     return changed;
 }
@@ -2752,7 +2766,7 @@ function sceneDirectorUpdateRule(rowNode) {
 function sceneDirectorRenderShot(row, index, total, rows = []) {
     let capability = sceneDirectorCapability();
     const values = sceneDirectorNormalizeRowValues(row, capability, index);
-    if (capability.h3Unified) capability = window.SimpAIH3Director.shotCapability(capability, values[14]?.mode);
+    if (capability.h3Unified) capability = window.SimpAIH3Director.shotCapability(capability, values[14]?.mode, values[14]?.h3_guide_spec);
     const mediaMap = sceneDirectorMediaMap();
     const startNumber = Number(values[0]);
     const endMin = Number.isFinite(startNumber) ? Math.round((startNumber + capability.minSegmentDuration) * 1000) / 1000 : "";
@@ -2791,12 +2805,14 @@ function sceneDirectorRenderShot(row, index, total, rows = []) {
       </div>
       <label class="scene-director-shot-prompt"><span class="scene-director-shot-prompt-heading"><span>${sceneDirectorEscapeHtml(sceneDirectorText("Prompt"))}</span><span class="h3-prompt-actions">${h3.promptButtons()}<button type="button" class="h3-command" data-scene-director-action="prompt-tools" title="${sceneDirectorEscapeHtml(sceneDirectorText("Prompt Tools"))}" aria-label="${sceneDirectorEscapeHtml(sceneDirectorText("Prompt Tools"))}" ${String(values[2] || "").trim() ? "" : "disabled"}><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>${sceneDirectorEscapeHtml(sceneDirectorText("Prompt Tools"))}</span></button></span></span><textarea rows="3" data-scene-director-field="prompt">${sceneDirectorEscapeHtml(values[2])}</textarea></label>
       <div class="h3-shot-reference-grid">
-        <label class="scene-director-image-refs-field">
-          <span class="h3-reference-heading"><span>${sceneDirectorEscapeHtml(sceneDirectorText("Image refs"))}</span>${h3.mediaButton("image")}</span>
+        <div class="scene-director-image-refs-field">
+          <span class="h3-reference-heading"><span>${sceneDirectorEscapeHtml(sceneDirectorText("Image refs"))}</span>
+            <button type="button" class="h3-command h3-add-reference" data-h3-clear-images hidden>${h3.text("Clear selection", "清空引用")}</button>
+            ${h3.mediaButton("image")}</span>
           ${hiddenImageFields}
           <span class="scene-director-inherit-tail"><input type="checkbox" data-scene-director-inherit-tail ${inheritPreviousTail ? "checked" : ""} ${inheritDisabled ? 'disabled aria-disabled="true"' : ""}><span>${sceneDirectorEscapeHtml(sceneDirectorText("Inherit previous shot last frame"))}</span></span>
           <div class="scene-director-ref-picker" data-scene-director-ref-picker>${images.filter(Boolean).map(ref => sceneDirectorImageChoiceHtml(ref, imageRefs, mediaMap, capability)).join("")}</div>
-        </label>
+        </div>
         ${audioField}
         ${videoField}
       </div>
@@ -2921,6 +2937,7 @@ function sceneDirectorBindEditor() {
             let capability = sceneDirectorCapability();
             if (capability.h3Unified) capability = window.SimpAIH3Director.shotCapability(capability, rowNode.__h3Meta?.mode);
             const nextRefs = sceneDirectorNextImageRefs(ref, refs, capability);
+            if (capability.h3Unified) window.SimpAIH3Director.retainGuides(rowNode.__h3Meta, nextRefs);
             sceneDirectorSetSelectedImageRefs(rowNode, nextRefs, capability);
             sceneDirectorRenderImageRefPicker(rowNode);
             sceneDirectorUpdateRule(rowNode);

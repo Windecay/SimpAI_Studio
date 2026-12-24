@@ -1884,6 +1884,10 @@ def context_from_task(task):
     masked_source_image_present = bool(spatial_mask_present and canvas_image is not None)
     is_masked_image_edit = bool(masked_source_image_present and spatial_mask_present)
     images = [canvas_image, *reference_images]
+    if params.get("h3_guide_spec"):
+        from modules.minimax_h3_guides import IMAGE_SLOTS, guide_slots
+        excluded = guide_slots(params["h3_guide_spec"])
+        images = [image for slot, image in zip(IMAGE_SLOTS, images) if slot not in excluded]
     main_video = params.get("video")
     reference_video = None if is_video_loop else params.get("reference_video")
     reference_video2 = None if is_video_transition else params.get("reference_video2")

@@ -1109,6 +1109,7 @@ def canvas_custom_llm_run(
                 messages.append({"role": role, "content": content})
 
     image_parts = []
+    has_timeline_guides = any(ref.get("reference_role") == "timeline_guide" for ref in asset_refs or [] if isinstance(ref, dict))
     if supports_images:
         requested_video_frames = _clamp_int(params.get("video_frames", 8), 8, 1, 32)
         for ref in asset_refs or []:
@@ -1119,7 +1120,7 @@ def canvas_custom_llm_run(
             if not path or not os.path.exists(path):
                 continue
             try:
-                if local_client is not None:
+                if local_client is not None or has_timeline_guides:
                     from modules.strata_runtime import image_url
                     if mime.startswith("video/") or describe_media.media_type(path) == "video":
                         sheet, _ = describe_media.prepare_visual_input(
@@ -1165,6 +1166,11 @@ def canvas_custom_llm_run(
                     raise
                 logger.warning("Custom VLM image encode skipped: %s", exc)
 
+    if has_timeline_guides and len(image_parts) != len(asset_refs):
+        return {"ok": False, "error": "h3_visual_input_missing",
+                "details": ("部分素材未能发送，请检查参考素材、引导图和模型的视觉支持。"
+                            if params.get("output_chinese") else
+                            "Some visuals could not be sent. Check the references, timeline guides and model vision support.")}
     if image_parts:
         messages.append({"role": "user", "content": [{"type": "text", "text": prompt}] + image_parts})
     else:
@@ -1993,6 +1999,12 @@ def canvas_vlm_run(payload, stream_callback=None):
                 )
         visual_reference_manifest.append(manifest_item)
     _canvas_vlm_add_timing(params, "asset_materialize_decode", time.monotonic() - stage_started)
+    has_timeline_guides = any(item.get("role") == "timeline_guide" for item in visual_reference_manifest)
+    if has_timeline_guides and any(not item["available"] or not item["frames"] for item in visual_reference_manifest):
+        return {"ok": False, "error": "h3_visual_input_missing",
+                "details": ("部分素材无法读取，请检查参考素材、引导图和模型的视觉支持。"
+                            if params.get("output_chinese") else
+                            "Some visuals are unavailable. Check the references, timeline guides and model vision support.")}
 
     if visual_reference_manifest:
         params["visual_reference_manifest"] = visual_reference_manifest
@@ -2106,6 +2118,11 @@ def canvas_vlm_run(payload, stream_callback=None):
 
     image_input = None
     if images:
+        if has_timeline_guides and len(images) > 1 and not (VLM.is_llamacpp or VLM.backend == "comfy_textgen"):
+            return {"ok": False, "error": "h3_multi_image_required",
+                    "details": ("请切换到支持多图的视觉模型，以便同时分析引导图和其他素材。"
+                                if params.get("output_chinese") else
+                                "Choose a multi-image vision model to analyze guides with other visuals.")}
         image_input = images if (VLM.is_llamacpp or VLM.backend == "comfy_textgen") and len(images) > 1 else images[0]
     mtp_effective = bool(VLM.is_llamacpp and mtp_requested and image_input is None)
     mtp_disabled_reason = ""

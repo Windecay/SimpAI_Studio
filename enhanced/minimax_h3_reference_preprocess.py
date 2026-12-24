@@ -140,8 +140,12 @@ def build_frontend_reference_plan(
     if not video_sources:
         return None
 
+    from modules.minimax_h3_guides import IMAGE_SLOTS, guide_slots
+    excluded = guide_slots(params_backend.get("h3_guide_spec"))
     image_items = []
     for index, image in enumerate(reference_images or []):
+        if index < len(IMAGE_SLOTS) and IMAGE_SLOTS[index] in excluded:
+            continue
         size = _image_size(image)
         if size:
             image_items.append(

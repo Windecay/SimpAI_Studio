@@ -621,10 +621,16 @@ class MiniMaxH3Model(nn.Module):
     def _cond_video_rows(self, payload, device):
         """Concatenated visual condition rows (normalized latents -> patchified), with condition noise augmentation."""
         rows = []
-        aug = payload.get("visual_cond_noise_aug", VISUAL_COND_TIMESTEP)
-        seed = int(payload.get("seed", 0))
+        default_aug = payload.get("visual_cond_noise_aug", VISUAL_COND_TIMESTEP)
+        default_seed = int(payload.get("seed", 0))
+        overrides = payload.get("visual_block_noise")
+        latents = payload.get("cond_video_latents", [])
+        if overrides is not None and len(overrides) != len(latents):
+            raise ValueError("MiniMax H3 visual noise count does not match the condition latents")
         # every condition intentionally restarts the same RNG stream
-        for z in payload.get("cond_video_latents", []):
+        for index, z in enumerate(latents):
+            override = overrides[index] if overrides is not None else None
+            aug, seed = override if override is not None else (default_aug, default_seed)
             r = patchify_video(z.to(torch.float32), self.patch_size)
             if aug < 1.0:
                 gen = torch.Generator("cpu").manual_seed(seed)
@@ -841,7 +847,24 @@ class MiniMaxH3Model(nn.Module):
                 else:
                     audio_rows_t = rows_t
 
-        unique_t = sorted({t_v, t_a} | {seg_t[k] for _, _, k in layout.segments}
+        visual_t = {}
+        overrides = payload.get("visual_block_noise")
+        if overrides is not None:
+            segments = [(a, b, k) for a, b, k in layout.segments if k in ("cond", "ref_img")]
+            kinds = ["cond" for kf in payload.get("keyframes") or () if kf.get("latent") is not None]
+            kinds.extend("ref_img" for ref in payload.get("refs") or () if ref["kind"] in ("image", "video", "video_audio"))
+            latents = payload.get("cond_video_latents", ())
+            if not (len(overrides) == len(latents) == len(segments)) or [s[2] for s in segments] != kinds:
+                raise ValueError("MiniMax H3 visual blocks, latents, noise settings and packed segments must match")
+            for (a, b, _), z, override in zip(segments, latents, overrides):
+                if z.ndim != 5 or z.shape[:2] != video_x.shape[:2] or math.prod(z.shape[2:]) != (b - a) * math.prod(self.patch_size):
+                    raise ValueError("MiniMax H3 visual latent shape does not match its packed segment")
+                if override is not None:
+                    if not 0 <= override[0] <= 1:
+                        raise ValueError("MiniMax H3 visual noise coefficient must be in [0, 1]")
+                    visual_t[a] = max(t_v, override[0])
+
+        unique_t = sorted({t_v, t_a} | {visual_t.get(a, seg_t[k]) for a, _, k in layout.segments}
                           | (set(video_rows_t.unique().tolist()) if video_rows_t is not None else set())
                           | (set(audio_rows_t.unique().tolist()) if audio_rows_t is not None else set()))
         t_row = {t: i for i, t in enumerate(unique_t)}
@@ -856,7 +879,7 @@ class MiniMaxH3Model(nn.Module):
         text_tags = payload.get("text_token_tags")
         mod_segments = []
         for a, b, kind in layout.segments:
-            row_base = t_row[seg_t[kind]] * 3
+            row_base = t_row[visual_t.get(a, seg_t[kind])] * 3
             if kind == "text" and text_tags is not None:
                 mod_segments.extend(_tag_runs(a, b, row_base, text_tags))
             elif kind == "video" and video_rows_t is not None:

@@ -2337,6 +2337,15 @@
                 },
                 uploadSource: {
                     danbooruAutocompleteAttrs: (...args) => DANBOORU_AUTOCOMPLETE_CONTROLLER?.danbooruAutocompleteAttrs?.(...args) || '',
+                    getPresetUploadRunEdges: node => CANVAS_PRESET_RUN_SERIALIZATION_CONTROLLER.getPresetUploadRunEdges(node),
+                    getInputThumbnail: node => {
+                        const asset = node?.type === 'result' ? getSelectedResultAsset(node) : node?.asset;
+                        if (!asset) return '';
+                        const thumb = asset.thumbnail_url || asset.thumb;
+                        if (thumb && /^(data:image\/|blob:)/i.test(thumb)) return thumb;
+                        const src = thumb ? safeAssetDisplaySrc({ thumb, data_url: thumb }, thumb) : assetNodeThumbSrc(asset);
+                        return thumb || /^data:image\/webp|\.webp(?:[?#]|$)|^blob:/i.test(src) ? src : '';
+                    },
                     getVisibleClassicUploadSlots,
                     getVisibleUploadSlots,
                     getUploadSlotMediaKind,
@@ -2686,6 +2695,8 @@
                       isNodeCollapsed: (node) => isNodeCollapsed(node),
                       getVisibleUploadSlots: (node) => getVisibleUploadSlots(node),
                       getVisibleClassicUploadSlots: (node) => getVisibleClassicUploadSlots(node),
+                      groupUploadInputs: (node, slots) => CANVAS_PRESET_NODE_RENDERER.groupUploadInputs(node, slots),
+                      getUploadSlotMediaKind,
                       getPresetConfigKinds: () => PRESET_CONFIG_KINDS,
                       getVisiblePresetParams: (node) => getVisiblePresetParams(node),
                       getMeasuredNodeLayout: (...args) => CANVAS_NODE_RENDER_CONTROLLER?.getMeasuredNodeLayout?.(...args) || null,
@@ -3179,15 +3190,15 @@
                 patchSource: {
                     buildProjectNodesPatch: (...args) => CANVAS_FACTORY_CONTEXT.buildProjectNodesPatch?.(...args),
                     buildProjectEdgeFilterPatch: (...args) => CANVAS_FACTORY_CONTEXT.buildProjectEdgeFilterPatch?.(...args),
-                    buildPresetUploadSlotPatch: (...args) => CANVAS_FACTORY_CONTEXT.buildPresetUploadSlotPatch?.(...args),
-                    buildPresetTextInputPatch: (...args) => CANVAS_FACTORY_CONTEXT.buildPresetTextInputPatch?.(...args),
-                    buildPresetConfigPatch: (...args) => CANVAS_FACTORY_CONTEXT.buildPresetConfigPatch?.(...args),
+                    buildPresetUploadSlotPatch: (...args) => CANVAS_NODE_FACTORY_CONTROLLER.buildPresetUploadSlotPatch(...args),
+                    buildPresetTextInputPatch: (...args) => buildPresetTextInputPatch(...args),
+                    buildPresetConfigPatch: (...args) => buildPresetConfigPatch(...args),
                     buildTextNodeStatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildTextNodeStatePatch?.(...args),
                     buildTextMergeStatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildTextMergeStatePatch?.(...args),
                     buildCompareStatePatch: (...args) => compareNodeBuildStatePatch(...args),
                     buildTimelineClipDeletePatch: timelineBuildClipDeletePatch,
                     buildBatchAnyStatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildBatchAnyStatePatch?.(...args),
-                    buildClassicNodeStatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildClassicNodeStatePatch?.(...args),
+                    buildClassicNodeStatePatch: (...args) => buildClassicNodeStatePatch(...args),
                     buildSpecialNodeConnectionPatch: (...args) => CANVAS_FACTORY_CONTEXT.buildSpecialNodeConnectionPatch?.(...args),
                     buildStyleSelectorStatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildStyleSelectorStatePatch?.(...args),
                     buildSam3SourcePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildSam3SourcePatch?.(...args),
@@ -3329,11 +3340,11 @@
                      buildWd14StatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildWd14StatePatch?.(...args),
                      buildWildcardsHelperStatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildWildcardsHelperStatePatch?.(...args),
                      buildConfigStatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildConfigStatePatch?.(...args),
-                     buildPresetConfigPatch: (...args) => CANVAS_FACTORY_CONTEXT.buildPresetConfigPatch?.(...args),
-                     buildPresetUploadSlotPatch: (...args) => CANVAS_FACTORY_CONTEXT.buildPresetUploadSlotPatch?.(...args),
-                     buildClassicNodeStatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildClassicNodeStatePatch?.(...args),
+                     buildPresetConfigPatch: (...args) => buildPresetConfigPatch(...args),
+                     buildPresetUploadSlotPatch: (...args) => CANVAS_NODE_FACTORY_CONTROLLER.buildPresetUploadSlotPatch(...args),
+                     buildClassicNodeStatePatch: (...args) => buildClassicNodeStatePatch(...args),
                      buildNodeLayoutPatch: (...args) => CANVAS_NODE_FACTORY_CONTROLLER?.buildNodeLayoutPatch?.(...args),
-                     buildPresetTextInputPatch: (...args) => CANVAS_FACTORY_CONTEXT.buildPresetTextInputPatch?.(...args),
+                     buildPresetTextInputPatch: (...args) => buildPresetTextInputPatch(...args),
                      buildTextMergeStatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildTextMergeStatePatch?.(...args),
                      buildTextNodeStatePatch: (...args) => CANVAS_FACTORY_CONTEXT.buildTextNodeStatePatch?.(...args),
                      buildCompareStatePatch: (...args) => compareNodeBuildStatePatch(...args),
@@ -7753,7 +7764,11 @@
         buildPayload: node => {
             const serialization = CANVAS_PRESET_RUN_SERIALIZATION_CONTROLLER;
             const assetSources = {};
+            const guides = window.SimpAIH3Guides;
+            const guideSpec = node.params?.h3_guide_spec;
+            const skipDisabled = guideSpec && guides?.supported(getPresetThemeInfo(node).task_method || node.runtime?.task_method || '');
             serialization.getPresetUploadRunEdges(node).forEach(edge => {
+                if (skipDisabled && guideSpec.guides?.some(item => item.slot === edge.slot && item.strength === 0)) return;
                 const source = WORKBENCH_CANVAS_CONNECTION_MEDIA.resolveUploadSource(getNode(edge.from), edge.slot);
                 if (source) assetSources[edge.slot] = serializeAssetSourceForRun(source);
             });
@@ -10609,6 +10624,7 @@
                 renderNodes,
                 renderEdges,
                 renderInspector,
+                syncH3GuideInspector: node => CANVAS_PRESET_NODE_RENDERER.syncH3Guides(node, inspector, 'inspector'),
             },
             uiStateSource: {
                 showToast,
@@ -13225,6 +13241,8 @@
             : CANVAS_PROJECT_ASSETS_CONTROLLER.safeAssetFullDisplaySrc(asset, ''),
         getVisiblePresetParams: node => CANVAS_PRESET_NODE_RENDERER.getPresentationParams(node),
         presetParamValue: (node, param) => CANVAS_PRESET_NODE_RENDERER.presetParamValue(node, param),
+        syncInputSources: el => CANVAS_PRESET_NODE_RENDERER.syncInputSources(el),
+        syncH3Guides: (node, el) => CANVAS_PRESET_NODE_RENDERER.syncH3Guides(node, el, 'node'),
         renderParamGroup: (node, id) => CANVAS_PRESET_NODE_RENDERER.renderPresetParamGroup(node, id),
         renderModelStatusHtml: node => CANVAS_PRESET_NODE_RENDERER.renderPresetModelStatusHtml(node),
         commitUi: (node, patch) => {
@@ -13447,7 +13465,10 @@
     }
 
     function getSlotLabel(node, slotKey) {
-        return CANVAS_CONFIG_VALUES_CONTROLLER.getSlotLabel(node, slotKey);
+        const label = CANVAS_CONFIG_VALUES_CONTROLLER.getSlotLabel(node, slotKey);
+        if (node?.type !== 'preset') return label;
+        const method = getPresetThemeInfo(node).task_method || node.runtime?.task_method || '';
+        return CANVAS_PRESET_NODE_RENDERER.slotLabel({ key: slotKey, label }, window.SimpAIH3Guides?.supported(method));
     }
 
     function getUploadSlotMediaKind(slotKey) {

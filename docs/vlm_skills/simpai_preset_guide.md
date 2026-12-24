@@ -490,6 +490,13 @@ node leaves LoRA slot 1 available.
   nine ordered images, three videos, and three standalone audio clips. Use
   `<Picture 1>`, `<Video 1>`, and `<Audio 1>` tags, numbered independently by
   media type; each reference video's soundtrack is paired with that video.
+  The main view and Canvas support timeline Guides (引导图) on pictures 6–9.
+  In Director, each reference shot, continuation, or transition can use up
+  to four images from anywhere in the pool as Guides. Use only that shot's numbered reference inventory:
+  Guides, including those disabled at strength 0, have no `<Picture N>` label.
+  Frame indices start at 0; percentages track changes in duration. A lower
+  Guide strength relaxes the constraint non-linearly and stays constant
+  throughout sampling. Strength 1 uses native guidance.
 - `MiniMax-H3(R2I)` (Chinese display name `MiniMax-H3图像编辑`) supports text-to-image
   without references and accepts one to nine ordered picture references for
   still-image editing, with no video or audio input. It uses native H3-Image

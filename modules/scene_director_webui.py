@@ -2036,6 +2036,7 @@ def _scene_director_build_segment_task(base_task, runtime, segment, index, previ
     next_backend = copy.deepcopy(backend)
     _scene_director_clear_segment_media_backend(next_backend)
     if h3_director.is_runtime(runtime):
+        next_backend.pop("h3_guide_spec", None)
         generation = runtime.get("generation_settings", {})
         next_backend.update(h3_director.route_backend(
             segment, generation.get("width", runtime["width"]), generation.get("height", runtime["height"]),
@@ -2074,6 +2075,10 @@ def _scene_director_build_segment_task(base_task, runtime, segment, index, previ
                 ))
             continue
         slot = SCENE_DIRECTOR_IMAGE_BACKEND_SLOTS[ref_index]
+        if h3_director.is_runtime(runtime) and segment.get("h3_guide_spec"):
+            slot = segment["images"][ref_index]["slot"]
+            if slot not in SCENE_DIRECTOR_IMAGE_BACKEND_SLOTS:
+                raise gr.Error(h3_director.text(state_params, "Missing Guide image binding.", "缺少引导图绑定。"))
         value = _scene_director_canvas_value(image) if slot == "scene_canvas_image" else image
         if value is not None:
             next_backend[slot] = value
@@ -2146,6 +2151,12 @@ def _scene_director_build_segment_task(base_task, runtime, segment, index, previ
         )
         if segment["mode"] in h3_director.DRIVER_MODES:
             next_backend["director_segment"]["driver"] = copy.deepcopy(segment["driver"])
+        if segment.get("h3_guide_spec"):
+            next_backend["director_segment"].update(
+                h3_guide_spec=copy.deepcopy(segment["h3_guide_spec"]),
+                image_bindings=copy.deepcopy(segment["images"]),
+                image_refs=[image["source_ref"] for image in segment["images"] if image["role"] != "guide"],
+            )
         if segment["mode"] == "transition":
             next_backend["director_segment"].update(
                 from_segment_id=segment["from_segment_id"], to_segment_id=segment["to_segment_id"],
@@ -2159,6 +2170,11 @@ def _scene_director_build_segment_task(base_task, runtime, segment, index, previ
                 scene_switch_option1=False if segment["mode"] == "continue" else next_backend.get("scene_switch_option1"),
             )
             manifest["director_segment"] = copy.deepcopy(next_backend["director_segment"])
+            for key in ("ui_values", "backend_params"):
+                values = manifest.setdefault(key, {})
+                values.pop("h3_guide_spec", None)
+                if segment.get("h3_guide_spec"):
+                    values["h3_guide_spec"] = copy.deepcopy(segment["h3_guide_spec"])
             for slot in SCENE_DIRECTOR_IMAGE_BACKEND_SLOTS:
                 manifest.setdefault("backend_params", {}).pop(slot, None)
             manifest.setdefault("backend_params", {}).update(

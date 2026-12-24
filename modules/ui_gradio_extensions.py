@@ -358,6 +358,7 @@ def javascript_html():
     head += f'<script type="text/javascript" src="{gradio_media_replacement_js_path}"></script>\n'
     head += f'<script type="text/javascript" src="{welcome_media_js_path}"></script>\n'
     head += f'<script type="text/javascript" src="{metadata_media_input_js_path}"></script>\n'
+    head += f'<script type="text/javascript" src="{webpath("javascript/minimax_h3_guides.js")}"></script>\n'
     head += f'<script type="text/javascript" src="{scene_director_h3_js_path}"></script>\n'
     head += f'<script type="text/javascript" src="{scene_director_js_path}"></script>\n'
     head += f'<script type="text/javascript" src="{zoom_js_path}"></script>\n'
@@ -412,6 +413,7 @@ def css_html():
     head += f'<link rel="stylesheet" href="{webpath("css/studio_mesh_viewer.css")}">\n'
     head += f'<link rel="stylesheet" href="{webpath("css/vlm_model_picker.css")}">\n'
     head += f'<link rel="stylesheet" href="{webpath("css/studio_audio_waveform.css")}">\n'
+    head += f'<link rel="stylesheet" href="{webpath("css/minimax_h3_guides.css")}">\n'
     return head
 
 

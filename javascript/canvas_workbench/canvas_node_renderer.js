@@ -438,11 +438,12 @@ ${outputKind ? renderOverviewPort({ kind: outputKind, title: overviewOutputTitle
             return 'fa-cubes';
         }
 
-        function renderPresetConfigPortRow(node, kind) {
+        function renderPresetConfigPortRow(node, kind, source) {
             const label = configLabelForKind(kind);
-            return `<div class="sai-config-port-row${collapsedKeepClass(node, 'config', kind)}" data-config-interface="${escapeHtml(kind)}" title="${escapeHtml(configPortTitle(label))}">
+            return `<div class="sai-config-port-row${collapsedKeepClass(node, 'config', kind)}" data-config-interface="${escapeHtml(kind)}" data-bound="${!!source}" aria-description="${escapeHtml(configPortTitle(label))}">
     <button type="button" class="sai-node-handle sai-node-handle-in" data-config-in="${escapeHtml(kind)}" title="${escapeHtml(configInputTitle(label))}"></button>
-    <i class="fa-solid ${escapeHtml(configIconForKind(kind))}"></i><span>${escapeHtml(configTitleForKind(kind))}</span><small>${escapeHtml(portHintText())}</small>
+    <i class="fa-solid ${escapeHtml(configIconForKind(kind))}"></i><span>${escapeHtml(configTitleForKind(kind))}</span>
+    ${source ? `<b data-input-source="${escapeHtml(source.id)}" title="${escapeHtml(source.title || source.id)}">${escapeHtml(source.title || source.id)}</b>` : `<small>${escapeHtml(t('Double-click to add', '双击添加'))}</small>`}
   </div>`;
         }
 
