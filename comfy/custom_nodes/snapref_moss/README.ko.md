@@ -1,58 +1,45 @@
-# SnapRef Moss (ComfyUI 노드)
+# SnapRef Moss v4 Stable 사용법
 
-**MOSS-Image**에서 캐릭터 그림 한 장에서 네 장으로 그 캐릭터를 그립니다. 프롬프트에는 장면만 씁니다.
-LoRA 학습도, 그림 설명(캡션)도 필요 없습니다.
+MOSS-Image에서 캐릭터와 화풍을 한 노드로 지정합니다. 한 캐릭터의 그림을 여러 장 쓰거나 서로 다른 캐릭터 2~4명을 한 장면에 배치할 수 있습니다.
+
+[English](README.md) · [예시와 모델 링크](../../README.md#snapref-moss) · [시작 워크플로우](workflows/snapref_moss_v4.json)
 
 ## 설치
 
-1. 이 폴더를 `ComfyUI/custom_nodes/`에 넣습니다(복제하거나 복사). **이 폴더 자체가 노드입니다.** 안쪽 폴더를
-   따로 꺼낼 필요가 없습니다.
-2. 어댑터 파일(`.safetensors`)을 `ComfyUI/models/snapref_moss/`에 넣습니다. 이 폴더는 노드를 넣고 ComfyUI를 처음
-   켤 때 만들어집니다. 파일 이름에 `snapref`와 `moss`가 들어 있으면 `models/loras/`에 둬도 됩니다.
-3. ComfyUI를 다시 켭니다.
+1. 이 폴더를 `ComfyUI/custom_nodes/snapref_moss/`로 복사합니다. 바로 아래에 `__init__.py`가 있어야 합니다. Moss 노드는 한 벌만 설치합니다. Anima 노드는 함께 써도 됩니다.
+2. [v4 어댑터](https://huggingface.co/0ppxnhximxr/SnapRef-Moss-v4/tree/main) 중 하나를 `ComfyUI/models/snapref_moss/`에 넣습니다.
 
-그 밖에 설치할 것은 없습니다. 선택 사항으로, ComfyUI의 파이썬에 `pip install onnxruntime`을 해 두면 투명 배경이
-아닌 그림의 배경을 지워 줍니다([배경](#배경) 참고).
+   | 파일 | 용량 | 선택 기준 |
+   |---|---|---|
+   | `snapref_moss_v4.safetensors` | FP32 · 2.91 GB | 워크플로우 기본값 |
+   | `snapref_moss_v4_fp8.safetensors` | FP8 · 740 MB | 다운로드 용량이 작습니다. 어댑터 메뉴에서 직접 선택하세요. |
 
-ComfyUI 0.43.0 이상이 필요합니다(0.42.x에도 MOSS-Image는 있지만 이 노드가 쓰는 참조 기능이 없습니다). ComfyUI 0.43.0에서 시험했고, 이 노드가 기대는
-`comfy/ldm/moss_image/model.py`는 0.47.0까지 바뀌지 않았습니다.
+3. ComfyUI 0.43.0 이상과 [MOSS-Image Base 파일](../../README.md#quick-start-for-snapref-moss)을 준비합니다. ComfyUI를 재시작하고 브라우저를 새로 고칩니다.
 
-## 바로 쓰기
+노드가 FP8 파일을 읽을 때 행렬을 BF16으로 복원합니다. 같은 시드에서도 세부 묘사가 달라질 수 있습니다. FP8로 다인 그림을 만들 때는 노드 **4.0.1** 이상을 쓰세요.
 
-`workflows/snapref_moss.json`을 열거나, MOSS-Image 모델과 샘플러 사이에 **SnapRef Moss** 노드를 넣습니다.
+## 첫 그림 만들기
 
-1. 캐릭터 그림을 노드 위에 끌어다 놓습니다(카드를 눌러 고르거나 붙여 넣어도 됩니다).
-2. 프롬프트에는 **장면**을 씁니다: 자세, 장소, 구도. 캐릭터 생김새는 쓰지 않습니다.
-3. 실행합니다.
+[Winter citrus](workflows/snapref_moss_v4.json)를 열고 어댑터를 고릅니다. 첫 카드에 인물 그림을 올리고 기본 프롬프트로 실행합니다. 장면을 바꿀 때는 동작과 배경, 구도를 적어 보세요. 기본 설정은 28스텝, CFG 4, Euler / simple, SLG 22번 블록입니다.
 
-어댑터는 28스텝, CFG 4, euler / simple, 1024 x 1024, 그리고 네거티브 쪽에 블록 22 건너뛰기 가이던스
-(`SkipLayerGuidanceDiTSimple`, `single_layers` = `22`)로 평가했습니다. 예제 워크플로가 이 설정 그대로입니다.
-
-## 노드 두 개
-
-| | SnapRef Moss | SnapRef Moss (Advanced) |
+| 모드 | 카드에 넣을 그림 | 프롬프트에 쓸 내용 |
 |---|---|---|
-| 그림 | 노드 안에서 고름: 클릭, 끌어다 놓기, 붙여 넣기 | `IMAGE` 입력, `MASK`는 선택 |
-| Strength, Fidelity, Weight | 있음 | 있음 |
-| 배경 | 자동 | `auto` / `remove` / `keep` |
+| **Character** | 같은 인물의 그림 한 장 이상 | 자세, 장면, 바꿀 복장 |
+| **Character & Style** | 캐릭터와 화풍을 함께 가져올 그림 | 그 인물이 등장할 새 장면 |
+| **Style** | 색감, 빛, 선을 가져올 그림 | 인물과 복장까지 포함한 장면 |
+| **Mix** | 카드마다 **Char**, **Style**, **C&S** 역할 선택 | 인물별 동작과 상호작용 |
 
-두 노드는 같은 방식으로 읽고, 픽셀이 같으면 그림도 같습니다. 기본 노드는 학습 때와 같은 방식으로 파일을
-읽습니다. ComfyUI의 Load Image는 JPEG와 WebP를 조금 다르게 풀기 때문에, 같은 파일이라도 Advanced 노드로 넣으면
-결과가 조금 달라집니다(더 나빠지는 것은 아닙니다). PNG는 어느 쪽이든 같습니다.
+**SnapRef Moss**는 카드 8장까지 받습니다. **SnapRef Moss (Advanced)**는 `IMAGE` 입력 4개에 각각 `MASK`를 연결할 수 있습니다. Advanced에서 Mix를 쓰려면 입력 순서대로 `char,char,style,style`처럼 역할을 적습니다.
 
-| 입력 | 눈금 | 하는 일 |
-|---|---|---|
-| **Strength** | 선형, 0~2, **1 = 학습한 그대로** | 그림을 얼마나 세게 읽는지. 0이면 노드가 없는 것과 정확히 같습니다. |
-| **Fidelity** | 0~1, **1 = 학습한 그대로** | 1이면 그림의 세부까지 지킵니다. 낮추면 프롬프트가 더 많이 바꿉니다. |
-| **Weight** (그림마다) | 선형, 0~2 | 이 그림이 *다른 그림들에 견주어* 얼마나 반영되는지. 0이면 무시합니다. |
+카드별 **Strength**와 **Fidelity**는 1.0부터 시작하세요. 카드의 Strength를 0으로 내리면 그 그림을 무시합니다.
 
-눈금은 어디서나 하나입니다. 두 노드 모두 1이 학습한 동작이고 0이 꺼짐입니다.
+**4.1.0 변경점** · Character & Style과 Mix에서는 **Character strength**와 **Style strength**로 인물과 화풍의 강도를 각각 조절합니다. 둘 다 1.0으로 시작하세요. 화풍을 덜 반영하려면 인물은 1.0에 두고 화풍만 0.6으로 낮춰 보세요. 두 값 모두 0부터 2까지 조절할 수 있고, 0이면 해당 역할만 꺼집니다. 화풍을 바꾸면 얼굴이나 구도도 달라질 수 있습니다.
 
-**Weight는 상대값입니다.** 여러 그림이 읽기 한 번을 나눠 갖고, Weight가 그 몫을 정합니다. `1 : 0.25`면 첫 그림을
-주로 읽습니다. 전체 세기는 Strength가 정하므로 그림이 한 장일 때 Weight는 아무것도 바꾸지 않습니다. 그때는
-Strength를 쓰세요.
+기존 v4 가중치는 그대로 쓰세요. 노드를 교체한 뒤 ComfyUI를 재시작하고 브라우저를 새로고침하면 됩니다. 일반 노드는 기존 설정을 자동 변환합니다. 두 역할을 함께 쓰던 Style share 0.60은 인물 0.40과 화풍 0.60으로 열립니다. Advanced와 API에서는 `style_share`를 `-1`로 두면 새 조절값을 사용하고, 0~1이면 기존 비율을 사용합니다.
 
-## 이렇게 하세요
+PRE1 파일은 [기존 워크플로우](workflows/snapref_moss.json)나 [Advanced](workflows/snapref_moss_advanced.json)에서 Character 모드로 사용합니다. PRE1은 한 인물만 지원합니다.
+
+## 레퍼런스 활용법
 
 **옷을 바꾸려면.** 기본으로는 그림의 옷이 그대로 따라옵니다. 프롬프트에 새 옷을 쓰고 Fidelity를 0.5~0.75로
 낮춥니다. 0 가까이 내리면 캐릭터 자체가 흐트러집니다(머리, 귀, 얼굴이 달라짐).
@@ -60,8 +47,7 @@ Strength를 쓰세요.
 **한 캐릭터의 그림 여러 장.** 얼굴 확대 그림과 전신 그림을 같이 넣으면 한 장만 넣을 때보다 낫습니다. 얼굴은
 확대 그림에서, 몸과 옷은 전신 그림에서 옵니다. 그림은 한 장씩 따로 인코딩합니다.
 
-**서로 다른 캐릭터 두 명**은 한 노드에서 지원하지 않습니다. 두 명을 쓰는 프롬프트에서도 한 사람으로 섞입니다.
-따로 생성하세요.
+**여러 인물을 그리려면** Same character를 Separate characters로 바꾸고 한 사람마다 Char 또는 C&S 카드 한 장을 지정하세요. Style 카드는 인원수에 포함되지 않습니다. “돛단배 위에 여자 두 명이 있다. 왼쪽 여자는 키를 쥐고 다른 여자는 양손으로 밧줄을 당긴다.”처럼 인원수와 각자의 동작을 적습니다.
 
 **그림의 일부만 읽으려면.** Advanced 노드에 Load Image의 `MASK`를 연결합니다. 마스크 편집기에서 칠한 부분은
 읽지 않습니다.
@@ -71,7 +57,7 @@ Strength를 쓰세요.
 
 ## 배경
 
-어댑터는 레퍼런스 그림에서 배경이 아니라 캐릭터를 읽도록 학습했습니다.
+캐릭터를 읽을 때만 배경 제거를 적용합니다. 화풍을 읽을 때는 배경을 유지합니다.
 
 - **투명 배경** 그림은 그대로 씁니다. 가장 정확하고 아무것도 필요 없습니다.
 - 그 밖의 그림은 **onnxruntime**이 설치돼 있으면 isnetis
@@ -88,27 +74,10 @@ Strength를 쓰세요.
 - **전신 장면**: 결과에서 얼굴이 작으면 레퍼런스와 덜 닮습니다.
 - **레퍼런스 안의 글자**(서명, 워터마크)가 따라 나올 수 있습니다. 잘라 내거나 마스크로 가리세요.
 - **잘 안 바뀌는 옷**: 일부 옷은 Fidelity를 낮춰도 남습니다. 우리 시험에서는 남성 캐릭터의 제복이 그랬습니다.
-- **두 캐릭터**는 섞입니다(위 참고).
+- 카드 순서가 사람 위치를 고정하지는 않습니다. 인물 간에 옷이나 장신구가 섞일 수 있습니다.
 - ComfyUI 자체의 레퍼런스 latent(편집 모델용 조건)와 한 샘플러에서 같이 쓸 수 없습니다.
 - 시험하지 않은 환경: Apple MPS, Intel XPU, `torch.compile`. Anima 노드가 이 환경에서 깨졌던 두 원인(장치 위의
   float64 연산, 어텐션 마스크의 `-inf`)은 코드에서 피했지만, 실제로 돌려 본 사람은 아직 없습니다.
-
-## 어떤 파일을 쓸까
-
-| 파일 | 크기 | 그림 |
-|---|---|---|
-| bf16 | 약 363 MB | 기준. 어댑터를 평가한 그대로입니다 |
-| FP8 | 약 190 MB | 조금 다릅니다(가중치를 하나하나 반올림). 캐릭터는 같습니다 |
-
-FP8은 디스크와 내려받는 양만 줄입니다. 노드가 파일을 읽을 때 bf16으로 되돌리므로, 샘플링 중의 메모리와 속도는
-둘이 같습니다.
-
-## 메모리와 속도
-
-- 어댑터는 GPU에서 약 0.36 GB를 한 번만 씁니다. 노드가 몇 개든 같습니다.
-- 그림의 키와 값은 그림 한 장에 0.3~1.0 GB입니다(그림에서 캐릭터가 차지하는 넓이에 따라). 한 벌만 두고, 같은
-  그림이면 다음 생성에서 다시 인코딩하지 않습니다. 인코딩은 1초가 안 걸립니다.
-- 둘 다 ComfyUI의 "모델 언로드"와 함께 비워집니다.
 
 ## 메시지
 
@@ -131,7 +100,7 @@ python -m pytest tests            # 작은 가짜 MOSS 모델로 도는 CPU 시�
 python tests/mutation_check.py    # 런타임을 14가지로 망가뜨려 시험이 전부 잡아내는지 확인
 python tools/convert_adapter.py in.safetensors out.safetensors                 # float32 내보내기 -> bf16 배포 파일
 python tools/convert_adapter.py in.safetensors out_fp8.safetensors --dtype fp8  # -> FP8 (행마다 배율)
-python tools/make_workflows.py    # workflows/ 다시 쓰기
+python tools/make_workflows.py    # PRE1 워크플로우 두 개 다시 만들기
 ```
 
 읽기 코드는 `core/`에 있고, 실행될 때만 ComfyUI를 가져옵니다. `tests/test_parity_training_code.py`는 학습에 쓴

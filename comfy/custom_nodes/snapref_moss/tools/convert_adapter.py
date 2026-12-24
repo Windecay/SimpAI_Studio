@@ -25,7 +25,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 RELEASE_FORMAT = "snapref-moss/1"
-KEEP_FLOAT32 = ("lam", "role")
+KEEP_FLOAT32 = ("lam", "role", "character.lam", "multi.lam", "multi.role")
 SCALE_SUFFIX = "_scale"
 FP8_MAX = 448.0            # the largest finite float8_e4m3fn
 DTYPES = {"bf16": "bfloat16", "fp8": "float8_e4m3fn, per-row float32 scale"}

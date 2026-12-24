@@ -155,11 +155,10 @@ def test_comfyui_reference_latents_in_the_same_call_are_refused(tmp_path):
     dm = FakeMOSS()
     x, t, ctx = inputs()
     kv = dm.preprocess_refs(ref_latents())
-    r = reader(adapter(tmp_path))
     with pytest.raises(RuntimeError, match="own reference latents"):
-        run(dm, r, x, t, ctx, ref_kv=kv)
+        run(dm, reader(adapter(tmp_path)), x, t, ctx, ref_kv=kv)
     with pytest.raises(RuntimeError, match="own reference latents"):
-        run(dm, r, x, t, ctx, ref_latents=ref_latents())
+        run(dm, reader(adapter(tmp_path)), x, t, ctx, ref_latents=ref_latents())
 
 
 def test_text_key_bias_goes_to_the_blocks_own_attention(tmp_path):

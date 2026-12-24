@@ -1,31 +1,86 @@
 {
   "preset_category": "MOSS",
-  "supported_tasks": ["image_edit"],
+  "supported_tasks": [
+    "image_edit",
+    "multi_image_edit"
+  ],
   "prompt_agent_required": true,
   "default_engine": {
     "backend_engine": "Comfy",
     "engine_type": "image",
-    "disvisible": ["input_image_checkbox", "prompt_panel_checkbox", "performance_selection"],
-    "disinteractive": ["input_image_checkbox", "prompt_panel_checkbox", "performance_selection"],
+    "disvisible": [
+      "input_image_checkbox",
+      "prompt_panel_checkbox",
+      "performance_selection"
+    ],
+    "disinteractive": [
+      "input_image_checkbox",
+      "prompt_panel_checkbox",
+      "performance_selection"
+    ],
     "available_aspect_ratios_selection": "SDXL",
     "scene_frontend": {
       "version": "m1.2",
-      "theme": ["MOSS Character Reference"],
-      "theme_title": "MOSS Character Reference",
-      "theme_labels": {"MOSS Character Reference": "Character Reference"},
-      "task_method": {"MOSS Character Reference": "moss_reference"},
-      "image_slot_labels": {"scene_canvas_image": "Character Reference Image"},
+      "theme": [
+        "MOSS Character Reference",
+        "MOSS Character & Style Reference",
+        "MOSS Style Reference",
+        "MOSS Separate Characters",
+        "MOSS Character & Style Mix"
+      ],
+      "theme_title": "MOSS Reference",
+      "theme_labels": {
+        "MOSS Character Reference": {
+          "en": "Character Reference",
+          "zh": "角色参考"
+        },
+        "MOSS Character & Style Reference": {
+          "en": "Character & Style",
+          "zh": "角色与画风参考"
+        },
+        "MOSS Style Reference": {
+          "en": "Style Reference",
+          "zh": "画风参考"
+        },
+        "MOSS Separate Characters": {
+          "en": "Separate Characters",
+          "zh": "多角色分组"
+        },
+        "MOSS Character & Style Mix": {
+          "en": "Character + Style Mix",
+          "zh": "角色与画风混合"
+        }
+      },
+      "task_method": {
+        "MOSS Character Reference": "moss_reference",
+        "MOSS Character & Style Reference": "moss_reference_character_style",
+        "MOSS Style Reference": "moss_reference_style",
+        "MOSS Separate Characters": "moss_reference_separate",
+        "MOSS Character & Style Mix": "moss_reference_mix"
+      },
+      "image_slot_labels": {
+        "scene_canvas_image": "Reference 1",
+        "scene_input_image1": "Reference 2",
+        "scene_input_image2": "Reference 3",
+        "scene_input_image3": "Reference 4"
+      },
       "prompt_skill_docs": {
         "default": {
-          "cn": ["moss_reference_prompting_cn.md"],
-          "en": ["moss_reference_prompting_en.md"]
+          "cn": [
+            "moss_reference_prompting_cn.md"
+          ],
+          "en": [
+            "moss_reference_prompting_en.md"
+          ]
         }
       },
       "director_capability": {
         "image_policy": "required",
         "min_images": 1,
-        "max_images": 1,
-        "image_modes": ["reference_set"],
+        "max_images": 4,
+        "image_modes": [
+          "reference_set"
+        ],
         "video_policy": "forbidden",
         "audio_policy": "forbidden",
         "audio_output": "none",
@@ -34,41 +89,142 @@
       },
       "disable_canvas_mask": true,
       "disvisible": [
-        "scene_input_image1", "scene_input_image2", "scene_input_image3", "scene_input_image4",
-        "scene_input_image5", "scene_input_image6", "scene_input_image7", "scene_input_image8",
-        "scene_additional_prompt", "scene_additional_prompt_2", "scene_refiner_model",
-        "scene_video", "scene_reference_video", "scene_reference_video2",
-        "scene_audio", "scene_audio2", "scene_audio3", "scene_video_duration",
-        "scene_var_number", "scene_var_number2", "scene_var_number4", "scene_var_number5",
-        "scene_var_number6", "scene_var_number7", "scene_var_number8", "scene_var_number9", "scene_var_number10",
-        "scene_switch_option1", "scene_switch_option2", "scene_switch_option3", "scene_switch_option4",
-        "pose_studio", "gaussian_studio", "camera_control_accordion", "anglelight_control_accordion",
-        "style_transfer_accordion", "sam3_video_mask_accordion", "sam3_input_video", "sam3_mask_video",
+        "scene_input_image4",
+        "scene_input_image5",
+        "scene_input_image6",
+        "scene_input_image7",
+        "scene_input_image8",
+        "scene_additional_prompt",
+        "scene_additional_prompt_2",
+        "scene_refiner_model",
+        "scene_video",
+        "scene_reference_video",
+        "scene_reference_video2",
+        "scene_audio",
+        "scene_audio2",
+        "scene_audio3",
+        "scene_video_duration",
+        "scene_var_number",
+        "scene_var_number2",
+        "scene_switch_option1",
+        "scene_switch_option2",
+        "scene_switch_option3",
+        "scene_switch_option4",
+        "pose_studio",
+        "gaussian_studio",
+        "camera_control_accordion",
+        "anglelight_control_accordion",
+        "style_transfer_accordion",
+        "sam3_video_mask_accordion",
+        "sam3_input_video",
+        "sam3_mask_video",
         "minimax_h3_storyboard_control"
       ],
-      "prompt": {"MOSS Character Reference": ""},
-      "agent_prompt": {
-        "MOSS Character Reference": "Write only a short comma-separated list of English scene tags for one anime character. Start with the appropriate character-count tag and solo; describe the requested setting, action, pose, expression, framing and lighting. The single reference supplies appearance and outfit. Do not repeat those details unless the user requests a change. Do not add image-number tokens, JSON, generic quality or artist tags, or an adapter trigger."
+      "prompt": {
+        "MOSS Character Reference": "",
+        "MOSS Character & Style Reference": "",
+        "MOSS Style Reference": "",
+        "MOSS Separate Characters": "",
+        "MOSS Character & Style Mix": ""
       },
-      "image_preprocessor_method": [["-normalization"]],
-      "overwrite_step": {"MOSS Character Reference": 28},
+      "agent_prompt": {
+        "MOSS Character Reference": "Character mode. Write comma-separated English scene tags for the requested action, pose, expression, setting, framing and lighting. One or more references supply one person's identity and, unless explicitly changed, appearance and outfit. With several references and Separate characters off, treat them as views of the same person. Do not add image-number tokens, layout JSON, generic quality tags or an adapter trigger.",
+        "MOSS Character & Style Reference": "Character & Style mode. The same reference set supplies identity and visual rendering. Describe a new scene for the subject in comma-separated English scene tags. Character strength controls identity and Style strength controls rendering; both range from 0 to 2. Do not add image-number tokens, layout JSON, generic quality tags or an adapter trigger.",
+        "MOSS Style Reference": "Style mode. References supply palette, lighting, linework and rendering only. Always describe the target subject and clothing in comma-separated English scene tags; do not copy the reference person's identity unless the user requests it. Do not add image-number tokens, layout JSON, generic quality tags or an adapter trigger.",
+        "MOSS Separate Characters": "Separate Characters mode. Each reference card may supply a different person, up to four. Write comma-separated English scene tags that state the number of people and clearly give each person a position, action, pose and expression. Do not use solo for a multi-person scene, and do not add image-number markers, layout JSON or an adapter trigger.",
+        "MOSS Character & Style Mix": "Character + Style Mix mode. References 1-2 are character cards and References 3-4 are style cards; leave unused cards empty. Write comma-separated English scene tags that name the people, their positions and actions, and the new setting. Character strength and Style strength are independent. Do not add image-number markers, layout JSON or an adapter trigger."
+      },
+      "image_preprocessor_method": {
+        "MOSS Character Reference": [
+          [
+            "-normalization"
+          ]
+        ],
+        "MOSS Character & Style Reference": [
+          [
+            "-normalization"
+          ]
+        ],
+        "MOSS Style Reference": [
+          [
+            "-normalization"
+          ]
+        ],
+        "MOSS Separate Characters": [
+          [
+            "-normalization"
+          ]
+        ],
+        "MOSS Character & Style Mix": [
+          [
+            "-normalization"
+          ]
+        ]
+      },
+      "overwrite_step": {
+        "MOSS Character Reference": 28,
+        "MOSS Character & Style Reference": 28,
+        "MOSS Style Reference": 28,
+        "MOSS Separate Characters": 28,
+        "MOSS Character & Style Mix": 28
+      },
       "overwrite_step_min": 1,
       "overwrite_step_max": 100,
-      "sampler": {"MOSS Character Reference": "euler"},
-      "scheduler": {"MOSS Character Reference": "simple"},
-      "var_number3_title": "Character Reference Strength",
+      "sampler": {
+        "MOSS Character Reference": "euler",
+        "MOSS Character & Style Reference": "euler",
+        "MOSS Style Reference": "euler",
+        "MOSS Separate Characters": "euler",
+        "MOSS Character & Style Mix": "euler"
+      },
+      "scheduler": {
+        "MOSS Character Reference": "simple",
+        "MOSS Character & Style Reference": "simple",
+        "MOSS Style Reference": "simple",
+        "MOSS Separate Characters": "simple",
+        "MOSS Character & Style Mix": "simple"
+      },
+      "var_number3_title": "Reference Set Strength",
       "var_number3_min": 0.0,
       "var_number3_max": 2.0,
       "var_number3_step": 0.05,
-      "var_number3": {"MOSS Character Reference": 1.0},
+      "var_number3": {
+        "MOSS Character Reference": 1.0,
+        "MOSS Character & Style Reference": 1.0,
+        "MOSS Style Reference": 1.0,
+        "MOSS Separate Characters": 1.0,
+        "MOSS Character & Style Mix": 1.0
+      },
       "aspect_ratio": [
         "672*896",
-        "704*1408", "704*1344", "720*1280", "768*1344", "768*1280",
-        "832*1216", "832*1152", "864*1152", "896*1152", "896*1088",
-        "960*1088", "960*1024", "1024*1024", "1024*960", "1088*960",
-        "1088*896", "1152*896", "1152*864", "1152*832", "1216*832",
-        "1280*768", "1280*720", "1344*768", "1344*704", "1408*704",
-        "768*768", "896*672"
+        "704*1408",
+        "704*1344",
+        "720*1280",
+        "768*1344",
+        "768*1280",
+        "832*1216",
+        "832*1152",
+        "864*1152",
+        "896*1152",
+        "896*1088",
+        "960*1088",
+        "960*1024",
+        "1024*1024",
+        "1024*960",
+        "1088*960",
+        "1088*896",
+        "1152*896",
+        "1152*864",
+        "1152*832",
+        "1216*832",
+        "1280*768",
+        "1280*720",
+        "1344*768",
+        "1344*704",
+        "1408*704",
+        "768*768",
+        "896*672",
+        "1344*896"
       ],
       "resolution_control": {
         "mode": "standard",
@@ -80,7 +236,87 @@
         "frontend_preprocess": false,
         "preprocess_target": "none",
         "preprocess_fit": "scale"
-      }
+      },
+      "var_number4_title": "Reference 1 Weight",
+      "var_number4_min": 0.0,
+      "var_number4_max": 2.0,
+      "var_number4_step": 0.05,
+      "var_number4": {
+        "MOSS Character Reference": 1.0,
+        "MOSS Character & Style Reference": 1.0,
+        "MOSS Style Reference": 1.0,
+        "MOSS Separate Characters": 1.0,
+        "MOSS Character & Style Mix": 1.0
+      },
+      "var_number5_title": "Reference 2 Weight",
+      "var_number5_min": 0.0,
+      "var_number5_max": 2.0,
+      "var_number5_step": 0.05,
+      "var_number5": {
+        "MOSS Character Reference": 1.0,
+        "MOSS Character & Style Reference": 1.0,
+        "MOSS Style Reference": 1.0,
+        "MOSS Separate Characters": 1.0,
+        "MOSS Character & Style Mix": 1.0
+      },
+      "var_number6_title": "Reference 3 Weight",
+      "var_number6_min": 0.0,
+      "var_number6_max": 2.0,
+      "var_number6_step": 0.05,
+      "var_number6": {
+        "MOSS Character Reference": 1.0,
+        "MOSS Character & Style Reference": 1.0,
+        "MOSS Style Reference": 1.0,
+        "MOSS Separate Characters": 1.0,
+        "MOSS Character & Style Mix": 1.0
+      },
+      "var_number7_title": "Reference 4 Weight",
+      "var_number7_min": 0.0,
+      "var_number7_max": 2.0,
+      "var_number7_step": 0.05,
+      "var_number7": {
+        "MOSS Character Reference": 1.0,
+        "MOSS Character & Style Reference": 1.0,
+        "MOSS Style Reference": 1.0,
+        "MOSS Separate Characters": 1.0,
+        "MOSS Character & Style Mix": 1.0
+      },
+      "var_number8_title": "Fidelity",
+      "var_number8_min": 0.0,
+      "var_number8_max": 1.0,
+      "var_number8_step": 0.05,
+      "var_number8": {
+        "MOSS Character Reference": 1.0,
+        "MOSS Character & Style Reference": 1.0,
+        "MOSS Style Reference": 1.0,
+        "MOSS Separate Characters": 1.0,
+        "MOSS Character & Style Mix": 1.0
+      },
+      "var_number9_title": "Character Strength",
+      "var_number9_min": 0.0,
+      "var_number9_max": 2.0,
+      "var_number9_step": 0.05,
+      "var_number9": {
+        "MOSS Character Reference": 1.0,
+        "MOSS Character & Style Reference": 1.0,
+        "MOSS Style Reference": 1.0,
+        "MOSS Separate Characters": 1.0,
+        "MOSS Character & Style Mix": 1.0
+      },
+      "var_number10_title": "Style Strength",
+      "var_number10_min": 0.0,
+      "var_number10_max": 2.0,
+      "var_number10_step": 0.05,
+      "var_number10": {
+        "MOSS Character Reference": 1.0,
+        "MOSS Character & Style Reference": 1.0,
+        "MOSS Style Reference": 1.0,
+        "MOSS Separate Characters": 1.0,
+        "MOSS Character & Style Mix": 1.0
+      },
+      "divisible": [
+        "scene_input_image3"
+      ]
     }
   },
   "default_model": "moss_image_sft_int8_convrot.safetensors",
@@ -90,7 +326,26 @@
   "default_refiner_switch": 0.5,
   "default_upscale_model": "default",
   "default_loras": [
-    ["None", 1.0], ["None", 1.0], ["None", 1.0], ["None", 1.0], ["None", 1.0]
+    [
+      "None",
+      1.0
+    ],
+    [
+      "None",
+      1.0
+    ],
+    [
+      "None",
+      1.0
+    ],
+    [
+      "None",
+      1.0
+    ],
+    [
+      "None",
+      1.0
+    ]
   ],
   "default_cfg_scale": 4.0,
   "default_sample_sharpness": 0,
@@ -101,7 +356,7 @@
   "default_aspect_ratio": "672*896",
   "default_resolution_quantize_step": 16,
   "default_image_number": 1,
-  "default_overwrite_step": 50,
+  "default_overwrite_step": 28,
   "default_prompt": "",
   "default_prompt_negative": "",
   "checkpoint_downloads": {},
@@ -112,6 +367,6 @@
     "diffusion_models,moss_image_sft_int8_convrot.safetensors,5413698958,0,https://modelscope.cn/models/Comfy-Org/MOSS-Image/resolve/master/diffusion_models/moss_image_sft_int8_convrot.safetensors,https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors",
     "text_encoders,qwen3.5_9b_w4a8_gptq.safetensors,7343591088,0,https://modelscope.cn/models/Comfy-Org/MOSS-Image/resolve/master/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors,https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
     "vae,flux2-vae.safetensors,336211292,0,https://www.modelscope.cn/models/Comfy-Org/flux2-klein-4B/resolve/master/split_files/vae/flux2-vae.safetensors,https://huggingface.co/windecay/SimpleSDXL2/resolve/main/SimpleModels/vae/flux2-vae.safetensors",
-    "loras,snapref_moss_v1_pre1.safetensors,363411912,6cb398e06bdf58772c2632e1677078ae18ec94d4caaca69c6bc7895b65e7a1ad,https://modelscope.cn/models/0ppxnhximxr/SnapRef-Moss-PRE1/resolve/master/snapref_moss_v1_pre1.safetensors,https://huggingface.co/0ppxnhximxr/SnapRef-Moss-PRE1/resolve/main/snapref_moss_v1_pre1.safetensors"
+    "loras,snapref_moss_v4_fp8.safetensors,740043664,b8ab715273184e04524ac20be11fde44883d8a54acb3a330a5953fae3584eae9,https://huggingface.co/0ppxnhximxr/SnapRef-Moss-v4/resolve/main/snapref_moss_v4_fp8.safetensors,https://huggingface.co/0ppxnhximxr/SnapRef-Moss-v4/resolve/main/snapref_moss_v4_fp8.safetensors"
   ]
 }

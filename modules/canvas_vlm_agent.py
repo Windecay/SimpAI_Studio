@@ -664,9 +664,10 @@ def _canvas_vlm_prompt_rewrite_system_prompt(base, payload, prompt=""):
         format_rule = "Final prompt: coherent natural-language audio-effects prompt; preserve Chinese for Chinese user requests. Describe audible events synchronized to visible video, without camera or visual-style instructions."
     elif target_family == "moss_reference":
         format_rule = (
-            "Final prompt: short comma-separated English scene tags for one anime character. "
-            "Describe the new action, pose, expression, setting, framing and lighting. "
-            "The reference supplies appearance; do not invent appearance details or add image-number markers."
+            "Final prompt: short comma-separated English scene tags for the selected MOSS Reference mode. "
+            "Character modes preserve reference appearance unless a change is requested; Style mode must "
+            "describe the target subject; Separate and Mix modes must identify each person's position and "
+            "action. Do not add image-number markers or layout JSON."
         )
     elif target_family == "moss_image":
         format_rule = (

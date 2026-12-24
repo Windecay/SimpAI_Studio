@@ -42,5 +42,13 @@ assert.equal(statusNotice({ matting: { ready: false }, adapters: ["a.safetensors
 
 // values are kept in hidden widgets under these names: the Python node must define the same ones
 for (const name of ["reference_", "weight_", "strength", "fidelity"]) assert.ok(src.includes(name));
-assert.ok(src.includes('const NODE = "SnapRefMoss"') && src.includes("const MAX_REFERENCES = 4"));
+assert.ok(src.includes('const NODE = "SnapRefMoss"') && src.includes("const MAX_REFERENCES = 8"));
+assert.deepEqual(cut('parseRoles')("style,cs,char",4), ["style","cs","char","style"]);
+assert.deepEqual(cut('rolesAfterRemove')(["char","style","cs","char"],2,4), ["char","cs","char","style"]);
+const legacy = cut("legacyStrengths");
+assert.deepEqual(legacy("Mix", .6, ["style","char"]), [.4,.6]);
+assert.deepEqual(legacy("Mix", .6, ["cs"]), [.4,.6]);
+assert.deepEqual(legacy("Mix", .6, ["style"]), [1,1]);
+assert.deepEqual(legacy("Character & Style", 1, ["char"]), [0,1]);
+assert.deepEqual(legacy("Character", .5, ["char"]), [1,1]);
 console.log("ui tests passed");

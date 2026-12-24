@@ -60,6 +60,8 @@ def resolve_engine_class_display(template_engine, task_method):
             return 'YuE2'
         if normalized_method.removeprefix('scene_').startswith('ideogram46_'):
             return 'Ideogram'
+        if normalized_method.removeprefix('scene_').startswith('moss_reference'):
+            return 'MOSS-Reference'
         return {
             'sd15_aio': 'SD15',
             'il_v_pre_aio': 'Illustrious',

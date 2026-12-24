@@ -3457,16 +3457,16 @@
     },
     "MOSS-Reference": {
       "intro": {
-        "en": "Use SnapRef Moss to draw one anime character in a new scene. The reference guides the face, hair and outfit; comma-separated English tags describe the pose, framing and setting. There is no separate style-reference mode.",
-        "cn": "用 SnapRef Moss 将参考图里的角色画到新场景。参考图提供脸、发型和服装；用逗号分隔的英文标签描述动作、构图和背景。没有单独的画风参考模式。"
+        "en": "SnapRef Moss v4 supports one to four reference cards across five themes: Character, Character & Style, Style, Separate Characters, and Character + Style Mix. Use comma-separated English scene tags to describe the new pose, framing, setting and people.",
+        "cn": "SnapRef Moss v4 支持 1～4 张参考卡和五种模式：角色、角色与画风、画风、多角色分组、角色与画风混合。用逗号分隔的英文场景标签描述新动作、构图、背景和人物。"
       },
       "inputs": {
-        "en": "Upload one picture to Character Reference Image, preferably a single character in a neutral pose on white. No mask or second image is needed. Large references are scaled down proportionally to about 0.5 megapixels; small images are not enlarged. Set the output size separately.",
-        "cn": "在“角色参考图”上传一张单人图，建议白底、自然站姿，无需蒙版或第二张图。较大的参考图会等比缩小到约 50 万像素，小图不放大。成图尺寸单独设置。"
+        "en": "Use Reference 1–4 and leave unused cards empty. Character cards can be several views of one person, or one different person per card in Separate Characters. In Mix, cards 1–2 are characters and cards 3–4 are styles. Style mode describes the target person in the prompt. No mask is needed; set output size separately.",
+        "cn": "使用参考 1～4，未用的卡留空。角色模式下多张卡可表示同一人的不同视角；多角色分组模式下每张角色卡对应一个人物。混合模式中参考 1～2 是角色，参考 3～4 是画风；纯画风模式要在提示词里描述目标人物。无需蒙版，成图尺寸单独设置。"
       },
       "keyPoint": {
-        "en": "Character Reference Strength defaults to 1.0 (range: 0 to 2). Raise it for a closer likeness, or try 0.5 to 0.75 when changing clothes. The workflow loads the SnapRef Moss adapter without using a LoRA slot. Compatible style LoRAs can use slot 1 or the LoRA Stack.",
-        "cn": "“角色参考强度”默认 1.0，范围 0～2。提高强度会更贴近参考图；想换装可先试 0.5～0.75。工作流自动加载 SnapRef Moss 适配器，不占 LoRA 槽；兼容的画风 LoRA 可用第 1 槽或 LoRA 堆栈。"
+        "en": "Reference Set Strength and each card weight default to 1.0. Fidelity defaults to 1.0; lower it to allow larger changes to inherited appearance or clothing. Character & Style and Mix expose independent Character Strength and Style Strength controls, both defaulting to 1.0; try Style Strength around 0.6 for a lighter style touch. The workflow loads the v4 adapter without using a LoRA slot.",
+        "cn": "整体参考强度和每张卡的权重默认都是 1.0。保真度默认 1.0，调低后允许更明显地改变继承的外观或服装。角色与画风及混合模式提供独立的“角色强度”和“画风强度”，默认均为 1.0；想把画风影响放轻可先试 0.6。工作流自动加载 v4 适配器，不占 LoRA 槽。"
       },
       "notes": [
         {
@@ -3474,8 +3474,8 @@
           "cn": "默认成图为 672 × 896。可选择预设尺寸，也可按 16 像素步长手动设置宽高。"
         },
         {
-          "en": "With the optional matting component available, SnapRef Moss can separate the character from the background. Otherwise the reference background can influence the result. Check the eyes, accessories and requested pose after generation.",
-          "cn": "抠图组件可用时，SnapRef Moss 可从背景中分离人物；否则参考图的背景也可能影响成图。生成后注意检查眼睛、配饰和动作。"
+          "en": "With the optional matting component available, character cards can be separated from their background; style cards keep the background. Otherwise a character reference background can still influence the result. Check identity, hands, accessories and requested positions after generation.",
+          "cn": "可选抠图组件可用时，角色卡会与背景分离，画风卡会保留背景；否则角色参考的背景仍可能影响成图。生成后请检查身份、手部、配饰和人物位置。"
         }
       ]
     },

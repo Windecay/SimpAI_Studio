@@ -187,10 +187,32 @@ def guidance(entry, spec, lang, context=None, *, applied_models=None):
             requires_final_prompt=False,
         )
     if key == "moss_reference":
+        reference_method = method.removeprefix("scene_")
+        mode_workflow = {
+            "moss_reference_character_style": (
+                "Bind 1-4 Character & Style references. The references supply identity and rendering; "
+                "describe the new scene and use Character strength and Style strength independently."
+            ),
+            "moss_reference_style": (
+                "Bind 1-4 Style references. They supply palette, lighting, linework and rendering only; "
+                "describe the target person and clothing in the prompt."
+            ),
+            "moss_reference_separate": (
+                "Bind 1-4 separate character references, one person per card. State the number of people "
+                "and give each person a distinct position, action, pose and expression."
+            ),
+            "moss_reference_mix": (
+                "References 1-2 are character cards and References 3-4 are style cards; leave unused "
+                "cards empty. Describe the people, positions, actions and new setting."
+            ),
+        }.get(reference_method, (
+            "Bind 1-4 references for one person. Additional cards can supply more views of the same "
+            "character; describe the requested scene and any explicit appearance changes."
+        ))
         result["workflow"] = (
-            "Bind one anime character image. Write comma-separated English scene, pose and framing tags in prompt "
-            "and keep the user's original request in instruction. The image supplies appearance. "
-            "Do not add image-number markers or layout JSON. Validate and preview before submission."
+            mode_workflow + " Write comma-separated English scene tags in prompt and keep the user's "
+            "original request in instruction. Do not add image-number markers or layout JSON. "
+            "Validate and preview before submission."
         )
     if spec.get("prompt_mode") == "optional":
         result.update(requires_final_prompt=False, prompt_policy=spec["prompt_policy"])

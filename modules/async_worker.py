@@ -154,6 +154,14 @@ def _resolve_native_method(task_method, native_process, task_name):
     return None
 
 
+def _coerce_scene_var_number(task_method, value, index):
+    """Keep fractional MOSS reference controls instead of truncating them."""
+    method = str(task_method or '').strip().casefold().removeprefix('scene_')
+    if index in (7, 8, 9, 10) and method.startswith('moss_reference'):
+        return float(value)
+    return int(value)
+
+
 def _parse_resolution_pair(value):
     if value is None:
         return None
@@ -3155,13 +3163,17 @@ def worker():
                 if async_task.scene_var_number6 is not None:
                     async_task.params_backend['var_number6'] = float(async_task.scene_var_number6)
                 if async_task.scene_var_number7 is not None:
-                    async_task.params_backend['var_number7'] = int(async_task.scene_var_number7)
+                    async_task.params_backend['var_number7'] = _coerce_scene_var_number(
+                        async_task.task_method, async_task.scene_var_number7, 7)
                 if async_task.scene_var_number8 is not None:
-                    async_task.params_backend['var_number8'] = int(async_task.scene_var_number8)
+                    async_task.params_backend['var_number8'] = _coerce_scene_var_number(
+                        async_task.task_method, async_task.scene_var_number8, 8)
                 if async_task.scene_var_number9 is not None:
-                    async_task.params_backend['var_number9'] = int(async_task.scene_var_number9)
+                    async_task.params_backend['var_number9'] = _coerce_scene_var_number(
+                        async_task.task_method, async_task.scene_var_number9, 9)
                 if async_task.scene_var_number10 is not None:
-                    async_task.params_backend['var_number10'] = int(async_task.scene_var_number10)
+                    async_task.params_backend['var_number10'] = _coerce_scene_var_number(
+                        async_task.task_method, async_task.scene_var_number10, 10)
                 if getattr(async_task, 'scene_video_duration', None) is not None:
                     async_task.params_backend['video_duration'] = float(async_task.scene_video_duration)
                 if async_task.scene_switch_option1 is not None:

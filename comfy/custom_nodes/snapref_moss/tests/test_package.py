@@ -3,6 +3,7 @@ ComfyUI loads it, and the two nodes with ComfyUI stubbed out."""
 import importlib
 import importlib.util
 import json
+import os
 import pathlib
 import shutil
 import sys
@@ -50,9 +51,8 @@ def test_adapter_is_shared_and_keeps_one_device_copy(tmp_path):
     assert r2 is not r1 and r2.layer(0)["q"].A.dtype == torch.float32
     a.release()
     assert a.device_bytes == 0
-    changed_path = pathlib.Path(path).with_name("a_changed.safetensors")
-    write_adapter(changed_path, adapter_state(seed=9))            # a changed file gets a new cache entry
-    assert AD.load(str(changed_path)) is not a
+    write_adapter(path, adapter_state(seed=9))                   # the file changed on disk: read again
+    assert AD.load(path) is not a
     for i in range(AD.KEEP_ON_CPU + 1):
         AD.load(write_adapter(tmp_path / f"more{i}.safetensors"))
     assert len(AD._loaded) == AD.KEEP_ON_CPU
@@ -138,6 +138,29 @@ def test_fp8_file_is_read_back_into_bf16(tmp_path):
     assert 0.0 < gap(small, full) < 0.1 * gap(full, base)
 
 
+def test_v4_fp8_preserves_branch_gates_and_decodes_multi_matrices(tmp_path):
+    tool = _tool()
+    tensors = adapter_state(dtype=torch.float32)
+    tensors["character.lam"] = tensors["lam"].clone()
+    group = adapter_state(seed=7, dtype=torch.float32)
+    tensors.update({"multi." + key: value for key, value in group.items()})
+    meta = adapter_meta(character_rank=adapter_meta()["rank"] // 2, multi=adapter_meta())
+    src = write_adapter(tmp_path / "v4.safetensors", tensors, meta)
+    dst = str(tmp_path / "v4_fp8.safetensors")
+    tool.convert(src, dst, "fp8")
+    raw, _ = tool.read(dst)
+    adapter = AD.load(dst)
+    for name in ("character.lam", "multi.lam", "multi.role"):
+        assert raw[name].dtype == torch.float32 and torch.equal(raw[name], tensors[name])
+    expected = tool.matrices(raw)
+    for bank in ("read", "draw"):
+        for key, matrix in getattr(adapter.multi, bank).items():
+            full = f"multi.{bank}.{key}"
+            assert raw[full].dtype == torch.float8_e4m3fn
+            assert matrix.dtype == torch.bfloat16 and torch.equal(matrix, expected[full])
+    assert tool.check(src, dst)["ok"]
+
+
 def test_read_meta_reads_the_header_only(tmp_path):
     path = write_adapter(tmp_path / "a.safetensors", meta=adapter_meta(step=17000))
     assert AD.read_meta(path)["step"] == 17000
@@ -196,7 +219,8 @@ def test_open_picture_applies_exif_orientation(tmp_path):
 
 
 def test_same_preparation_as_the_training_code():
-    train = ROOT.parent / "experiments" / "train-opt" / "mosstrain" / "imaging.py"
+    train = pathlib.Path(os.environ.get("SNAPREF_MOSS_TRAIN_OPT") or ROOT.parent / "experiments" / "train-opt")
+    train = train / "mosstrain" / "imaging.py"
     if not train.is_file():
         pytest.skip(f"no training-side checkout at {train.parent}")
     spec = importlib.util.spec_from_file_location("train_imaging", train)
@@ -324,9 +348,12 @@ def test_node_inputs_use_one_linear_scale(comfy):
             for name, (kind, *opt) in group.items():
                 if kind == "FLOAT":
                     o = opt[0]
+                    if name == "style_share":
+                        assert (o["min"],o["default"],o["max"]) == (-1,-1,1)
+                        continue
                     assert o["min"] == 0.0 and o["default"] == 1.0 and "LINEAR" in o["tooltip"] or name == "fidelity", name
     assert simple["required"]["reference_1"][0][0] == "none" and simple["required"]["reference_1"][1]["image_upload"] is True
-    assert [k for k in simple["optional"] if k.startswith("reference_")] == ["reference_2", "reference_3", "reference_4"]
+    assert [k for k in simple["optional"] if k.startswith("reference_")] == [f"reference_{i}" for i in range(2,9)]
     assert adv["required"]["background"][0] == ["auto", "remove", "keep"]
     assert simple["required"]["adapter"][0] == [N.NO_ADAPTER]                    # no file yet: the node still loads
 
@@ -371,6 +398,86 @@ def _png(path, size=(96, 64), transparent_right=False):
         a[:, size[0] // 2:, 3] = 0
     Image.fromarray(a, "RGBA").save(path)
     return path
+
+
+def test_style_mixed_and_shared_reads(comfy, monkeypatch):
+    import hashlib
+    N = comfy.nodes
+    monkeypatch.setattr(N.RT, "_comfy_ops", lambda: N.RT.TorchOps())
+    monkeypatch.setattr(N.compat, "check_model", lambda dm, token=None: None)
+    root = comfy.models / "snapref_moss"
+    write_adapter(root / "base.safetensors")
+    base = hashlib.sha256((root / "base.safetensors").read_bytes()).hexdigest()
+    write_adapter(root / "style.safetensors", adapter_state(seed=9),
+                  adapter_meta(arm="v4_style", branch=dict(base_sha256=base)))
+    _png(comfy.inputs / "a.png", transparent_right=True)
+    _png(comfy.inputs / "b.png", size=(112,64), transparent_right=True)
+    dm,p = _patcher()
+    node=N.SnapRefMoss()
+    def reader(mode, share=.5, name="style.safetensors", a="a.png", b="none", **kw):
+        (m,) = node.apply(p,_VAE(),name,1.,1.,mode=mode,style_share=share,reference_1=a,reference_2=b,**kw)
+        return m.wrappers["diffusion_model"]["snapref_moss"][0].__self__
+    x,t,ctx = inputs()
+    def forward(r):
+        return dm(x,t,ctx,transformer_options=r.direct_options())
+    assert reader("Auto").refs[0].keep is None
+    assert reader("image", name="base.safetensors").refs[0].keep is not None
+    with pytest.raises(ValueError,match="style adapter"):
+        reader("Style", name="base.safetensors")
+    char = forward(reader("Character",name="base.safetensors"))
+    style = forward(reader("Style",a="b.png"))
+    assert torch.equal(forward(reader("Mix",0,b="b.png")),char)
+    assert torch.equal(forward(reader("Mix",1,b="b.png")),style)
+    dual = reader("Mix",b="b.png")
+    mix = forward(dual)
+    assert dual.refs[0].keep is not None and dual.style_reader.refs[0].keep is None
+    assert torch.equal(forward(dual),mix)
+    assert not torch.equal(mix,char) and not torch.equal(mix,style)
+    def independent(c, s):
+        return reader("Mix", -1, b="b.png", character_strength=c, style_strength=s)
+    assert torch.equal(forward(independent(.5,.5)),mix)
+    assert torch.equal(forward(independent(1,0)),char)
+    assert torch.equal(forward(independent(0,1)),style)
+    for s in (.5, 1, 1.5):
+        r = independent(1, s)
+        assert r.strength == 1 and r.style_reader.strength == s
+    assert node.apply(p,_VAE(),"style.safetensors",1.,1.,mode="Character & Style",
+                      reference_1="a.png",character_strength=0,style_strength=0)[0] is p
+    assert reader("Mix",-1,character_strength=.8,style_strength=2).strength == .8
+    assert reader("Mix",.6).strength == 1
+    with pytest.raises(ValueError, match="strengths"):
+        independent(1, float("nan"))
+    assert torch.equal(forward(reader("Character & Style")),forward(reader("Mix",b="a.png")))
+    (m,) = node.apply(p,_VAE(),"style.safetensors",1.,1.,mode="Mix",mix_roles="style,char,char,char,char,char,char,char",
+                      reference_1="b.png",reference_8="a.png")
+    swapped = m.wrappers["diffusion_model"]["snapref_moss"][0].__self__
+    assert torch.equal(mix, forward(swapped))
+
+
+def test_unified_adapter_character_and_style_without_base(tmp_path):
+    import hashlib
+    spec = importlib.util.spec_from_file_location("bundle", ROOT/"tools/bundle_v4.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    a = adapter_state()
+    b = adapter_state(seed=7)
+    base = tmp_path/"base.safetensors"
+    write_adapter(base,a)
+    merged = {k: torch.cat([v,b[k]],dim=0 if k.endswith(".A") else 1)
+              if k.endswith((".A",".B")) else v for k,v in a.items()}
+    merged["lam"] = a["lam"] + b["lam"]
+    meta=adapter_meta(rank=2*adapter_meta()["rank"],arm="v4_style",
+                      branch={"base_sha256":hashlib.sha256(base.read_bytes()).hexdigest()})
+    style=write_adapter(tmp_path/"style.safetensors",merged,meta)
+    output=tmp_path/"combined.safetensors"
+    tool.bundle(base,style,output)
+    base.unlink()
+    ad=AD.load(str(output))
+    assert torch.equal(ad.character.lam,a["lam"]) and torch.equal(ad.lam,merged["lam"])
+    assert ad.token != ad.character.token
+    assert all(torch.equal(t,a["read."+k]) for k,t in ad.character.read.items())
+    r=RT.Reader(ad.character, [])
+    assert r.adapter is ad.character
 
 
 def test_simple_node_end_to_end(comfy, monkeypatch):

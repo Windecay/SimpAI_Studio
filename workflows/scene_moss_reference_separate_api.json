@@ -1,0 +1,654 @@
+{
+  "1": {
+    "class_type": "SceneInput",
+    "_meta": {
+      "title": "SceneInput"
+    },
+    "inputs": {
+      "prompt": "",
+      "additional_prompt": "",
+      "ip_image": "None",
+      "ip_image1": "None",
+      "ip_image2": "None",
+      "ip_image3": "None",
+      "inpaint_image": "None",
+      "inpaint_mask": "None",
+      "width": 672,
+      "height": 896,
+      "cfg": 4.0,
+      "steps": 28,
+      "var_number": 0,
+      "var_number2": 0,
+      "var_number3": 1.0,
+      "var_number4": 1.0,
+      "var_number5": 1.0,
+      "var_number6": 1.0,
+      "var_number7": 0,
+      "var_number8": 0,
+      "var_number9": 0,
+      "var_number10": 0,
+      "switch_option1": false,
+      "switch_option2": false,
+      "switch_option3": false,
+      "switch_option4": false,
+      "model_type": 1,
+      "model_type2": 1,
+      "clip_type": 1,
+      "negative_prompt": "",
+      "sampler": "euler",
+      "scheduler": "simple",
+      "video_duration": 0,
+      "ip_image4": "None",
+      "ip_image5": "None",
+      "ip_image6": "None",
+      "ip_image7": "None"
+    }
+  },
+  "2": {
+    "class_type": "SeedInput",
+    "_meta": {
+      "title": "SeedInput"
+    },
+    "inputs": {
+      "seed": 42
+    }
+  },
+  "3": {
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "base_model"
+    },
+    "inputs": {
+      "unet_name": "moss_image_sft_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "4": {
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "clip_model"
+    },
+    "inputs": {
+      "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
+      "type": "moss_image",
+      "device": "default"
+    }
+  },
+  "5": {
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "vae_model"
+    },
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    }
+  },
+  "6": {
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "i2i_inpaint_image"
+    },
+    "inputs": {
+      "image": "None"
+    }
+  },
+  "9": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "lora_1"
+    },
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0
+    }
+  },
+  "10": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "lora_2"
+    },
+    "inputs": {
+      "model": [
+        "9",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0
+    }
+  },
+  "11": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "lora_3"
+    },
+    "inputs": {
+      "model": [
+        "10",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0
+    }
+  },
+  "12": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "lora_4"
+    },
+    "inputs": {
+      "model": [
+        "11",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0
+    }
+  },
+  "13": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "lora_5"
+    },
+    "inputs": {
+      "model": [
+        "12",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0
+    }
+  },
+  "14": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "lora_6"
+    },
+    "inputs": {
+      "model": [
+        "13",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0
+    }
+  },
+  "15": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "lora_7"
+    },
+    "inputs": {
+      "model": [
+        "14",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0
+    }
+  },
+  "16": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "lora_8"
+    },
+    "inputs": {
+      "model": [
+        "15",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0
+    }
+  },
+  "17": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "lora_9"
+    },
+    "inputs": {
+      "model": [
+        "16",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0
+    }
+  },
+  "18": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "lora_10"
+    },
+    "inputs": {
+      "model": [
+        "17",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0
+    }
+  },
+  "simpai_lora_stack_main": {
+    "class_type": "SimpAILoraStack",
+    "_meta": {
+      "title": "lora_stack_main"
+    },
+    "inputs": {
+      "model": [
+        "18",
+        0
+      ],
+      "clip": [
+        "4",
+        0
+      ],
+      "stack_json": "{\"version\":1,\"items\":[]}",
+      "branch": "main"
+    }
+  },
+  "moss_attention": {
+    "class_type": "ModelAttentionBackend",
+    "_meta": {
+      "title": "MOSS Attention Backend"
+    },
+    "inputs": {
+      "model": [
+        "simpai_lora_stack_main",
+        0
+      ],
+      "attention": "comfy kitchen attention"
+    }
+  },
+  "20": {
+    "class_type": "SnapRefMossAdvanced",
+    "_meta": {
+      "title": "MOSS SnapRef Separate Characters"
+    },
+    "inputs": {
+      "model": [
+        "moss_attention",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ],
+      "adapter": "loras/snapref_moss_v4_fp8.safetensors",
+      "image_1": [
+        "6",
+        0
+      ],
+      "image_2": [
+        "30",
+        0
+      ],
+      "image_3": [
+        "33",
+        0
+      ],
+      "image_4": [
+        "36",
+        0
+      ],
+      "strength": [
+        "1",
+        12
+      ],
+      "fidelity": [
+        "39",
+        0
+      ],
+      "background": "auto",
+      "weight_1": [
+        "1",
+        13
+      ],
+      "weight_2": [
+        "32",
+        0
+      ],
+      "weight_3": [
+        "35",
+        0
+      ],
+      "weight_4": [
+        "38",
+        0
+      ],
+      "mode": "Character",
+      "style_share": -1.0,
+      "mix_roles": "char,char,char,char",
+      "multi_character": true,
+      "character_strength": [
+        "40",
+        0
+      ],
+      "style_strength": [
+        "41",
+        0
+      ]
+    }
+  },
+  "21": {
+    "class_type": "SkipLayerGuidanceDiTSimple",
+    "_meta": {
+      "title": "MOSS Unconditional Skip Layer 22"
+    },
+    "inputs": {
+      "model": [
+        "20",
+        0
+      ],
+      "double_layers": "",
+      "single_layers": "22",
+      "start_percent": 0.0,
+      "end_percent": 1.0
+    }
+  },
+  "22": {
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "MOSS Reference Scene Prompt"
+    },
+    "inputs": {
+      "clip": [
+        "simpai_lora_stack_main",
+        1
+      ],
+      "text": [
+        "1",
+        0
+      ]
+    }
+  },
+  "23": {
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "MOSS Reference Negative Prompt"
+    },
+    "inputs": {
+      "clip": [
+        "simpai_lora_stack_main",
+        1
+      ],
+      "text": [
+        "1",
+        29
+      ]
+    }
+  },
+  "24": {
+    "class_type": "EmptyFlux2LatentImage",
+    "_meta": {
+      "title": "MOSS Reference Output Size"
+    },
+    "inputs": {
+      "width": [
+        "1",
+        6
+      ],
+      "height": [
+        "1",
+        7
+      ],
+      "batch_size": 1
+    }
+  },
+  "25": {
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "MOSS Reference Sampler"
+    },
+    "inputs": {
+      "model": [
+        "21",
+        0
+      ],
+      "seed": [
+        "2",
+        0
+      ],
+      "steps": [
+        "1",
+        9
+      ],
+      "cfg": [
+        "1",
+        8
+      ],
+      "sampler_name": [
+        "1",
+        30
+      ],
+      "scheduler": [
+        "1",
+        31
+      ],
+      "positive": [
+        "22",
+        0
+      ],
+      "negative": [
+        "23",
+        0
+      ],
+      "latent_image": [
+        "24",
+        0
+      ],
+      "denoise": 1.0
+    }
+  },
+  "26": {
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    },
+    "inputs": {
+      "samples": [
+        "25",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    }
+  },
+  "27": {
+    "class_type": "SaveImageWebsocket",
+    "_meta": {
+      "title": "result_image1"
+    },
+    "inputs": {
+      "images": [
+        "26",
+        0
+      ]
+    }
+  },
+  "30": {
+    "class_type": "LoadInputImage",
+    "inputs": {
+      "image_name": [
+        "1",
+        2
+      ],
+      "image": "None"
+    },
+    "title": "SnapRef Reference 2"
+  },
+  "31": {
+    "class_type": "easy compare",
+    "inputs": {
+      "a": [
+        "1",
+        2
+      ],
+      "b": "None",
+      "comparison": "a != b"
+    },
+    "title": "Reference 2 Present"
+  },
+  "32": {
+    "class_type": "easy ifElse",
+    "inputs": {
+      "boolean": [
+        "31",
+        0
+      ],
+      "on_true": [
+        "1",
+        14
+      ],
+      "on_false": 0.0
+    },
+    "title": "Reference 2 Weight"
+  },
+  "33": {
+    "class_type": "LoadInputImage",
+    "inputs": {
+      "image_name": [
+        "1",
+        3
+      ],
+      "image": "None"
+    },
+    "title": "SnapRef Reference 5"
+  },
+  "34": {
+    "class_type": "easy compare",
+    "inputs": {
+      "a": [
+        "1",
+        3
+      ],
+      "b": "None",
+      "comparison": "a != b"
+    },
+    "title": "Reference 5 Present"
+  },
+  "35": {
+    "class_type": "easy ifElse",
+    "inputs": {
+      "boolean": [
+        "34",
+        0
+      ],
+      "on_true": [
+        "1",
+        15
+      ],
+      "on_false": 0.0
+    },
+    "title": "Reference 5 Weight"
+  },
+  "36": {
+    "class_type": "LoadInputImage",
+    "inputs": {
+      "image_name": [
+        "1",
+        27
+      ],
+      "image": "None"
+    },
+    "title": "SnapRef Reference 8"
+  },
+  "37": {
+    "class_type": "easy compare",
+    "inputs": {
+      "a": [
+        "1",
+        27
+      ],
+      "b": "None",
+      "comparison": "a != b"
+    },
+    "title": "Reference 8 Present"
+  },
+  "38": {
+    "class_type": "easy ifElse",
+    "inputs": {
+      "boolean": [
+        "37",
+        0
+      ],
+      "on_true": [
+        "42",
+        0
+      ],
+      "on_false": 0.0
+    },
+    "title": "Reference 8 Weight"
+  },
+  "39": {
+    "class_type": "ComfyNumberConvert",
+    "inputs": {
+      "value": [
+        "43",
+        0
+      ]
+    },
+    "title": "Reference Fidelity"
+  },
+  "40": {
+    "class_type": "ComfyNumberConvert",
+    "inputs": {
+      "value": [
+        "44",
+        0
+      ]
+    },
+    "title": "Character Strength"
+  },
+  "41": {
+    "class_type": "ComfyNumberConvert",
+    "inputs": {
+      "value": [
+        "45",
+        0
+      ]
+    },
+    "title": "Style Strength"
+  },
+  "42": {
+    "class_type": "PrimitiveFloat",
+    "inputs": {
+      "value": 1.0
+    },
+    "_meta": {
+      "title": "MOSS Reference 4 Weight"
+    }
+  },
+  "43": {
+    "class_type": "PrimitiveFloat",
+    "inputs": {
+      "value": 1.0
+    },
+    "_meta": {
+      "title": "MOSS Fidelity"
+    }
+  },
+  "44": {
+    "class_type": "PrimitiveFloat",
+    "inputs": {
+      "value": 1.0
+    },
+    "_meta": {
+      "title": "MOSS Character Strength"
+    }
+  },
+  "45": {
+    "class_type": "PrimitiveFloat",
+    "inputs": {
+      "value": 1.0
+    },
+    "_meta": {
+      "title": "MOSS Style Strength"
+    }
+  }
+}

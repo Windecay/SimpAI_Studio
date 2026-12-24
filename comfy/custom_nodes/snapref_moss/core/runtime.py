@@ -410,6 +410,9 @@ def _read_forward(block, run, rows, x, mod, pe, to, mask):
     q, k, v = _project_qkv(block, y)
     # q~ = W_q h + dW_q h on the reading rows' image tokens, taken before anything normalizes q
     q_t = add_delta(C.take(q)[:, :HW].clone(), C.take(y)[:, :HW], draw.get("q"))
+    if run.style is not None:
+        style_draw = run.style.draw.layer(i)
+        style_q = add_delta(C.take(q)[:, :HW].clone(), C.take(y)[:, :HW], style_draw.get("q"))
     del y
     out = ops.attention(block, q, k, v, pe, to, mask=mask)                # the base attention, every row
     del q, k, v
@@ -420,8 +423,21 @@ def _read_forward(block, run, rows, x, mod, pe, to, mask):
         r = r * row_scale.to(device=r.device, dtype=r.dtype).reshape(-1, 1, 1, 1)
     r = A.heads_merge(r)
     # o = W_o(native + r) + dW_o(r) on the reading rows' image tokens, W_o(native) everywhere else
-    o = block.proj["o"](_add_rows(out, r, C, img))
+    out = _add_rows(out, r, C, img)
+    if run.style is not None:
+        # Independently normalized reads. Each bank's output delta acts only on its own read.
+        sk, sv = run.style.cache.keys_values(i)
+        sq = ops.norm_rope_q(block, style_q, pe[:, :HW]).transpose(1, 2)
+        sr = A.read_additive(sq, _ref_heads(sk, H, C.n), _ref_heads(sv, H, C.n),
+                             run.style.lam[i], bias=run.style.bias)
+        if row_scale is not None:
+            sr = sr * row_scale.to(device=sr.device, dtype=sr.dtype).reshape(-1, 1, 1, 1)
+        sr = A.heads_merge(sr)
+        out = _add_rows(out, sr, C, img)
+    o = block.proj["o"](out)
     o = add_delta(o, r, draw.get("o"), rows=C.rows_arg, tokens=img, x_selected=True)
+    if run.style is not None:
+        o = add_delta(o, sr, style_draw.get("o"), rows=C.rows_arg, tokens=img, x_selected=True)
     del out, r
     x = ops.residual(x, o, mod, 2)
     del o
@@ -445,11 +461,12 @@ class _Run:
     receives and the cond_or_uncond it carries, not from what the wrapper saw: a wrapper further in may split or
     reorder the batch, and each part must still read (or not read) correctly."""
 
-    __slots__ = ("ops", "cache", "draw", "lam", "bias", "hw", "uncond_scale", "_rows")
+    __slots__ = ("ops", "cache", "draw", "lam", "bias", "hw", "uncond_scale", "_rows", "style")
 
     def __init__(self, ops, cache, draw, lam, bias, hw, uncond_scale):
         self.ops, self.cache, self.draw, self.lam, self.bias, self.hw = ops, cache, draw, lam, bias, hw
         self.uncond_scale = uncond_scale
+        self.style = None
         self._rows = {}
 
     def rows(self, B: int, to):
@@ -496,8 +513,11 @@ class Reader:
     they move the read between references and never change its total; equal weights are the trained read."""
 
     def __init__(self, adapter, refs: Sequence[Reference], strength: float = 1.0, uncond_scale: float = 0.0, ops=None,
-                 base_model=None):
+                 base_model=None, style_reader=None):
+        self.style_reader = style_reader
         self.adapter_path = adapter.path
+        self.multi_only = getattr(adapter, "multi_only", False)
+        self.character_only = getattr(adapter, "character_only", False)
         self.refs: List[Reference] = [r for r in refs if r.weight > 0.0]
         self.strength, self.uncond_scale = float(strength), min(1.0, max(0.0, float(uncond_scale)))
         self.ops = ops
@@ -515,7 +535,10 @@ class Reader:
         the output of a node (and so this reader) for as long as its inputs stay the same, and a reader that held
         its adapter would pin every adapter file ever tried in RAM. A file dropped from RAM is read again here."""
         from . import adapter as AD
-        return AD.load(self.adapter_path)
+        loaded = AD.load(self.adapter_path)
+        if self.multi_only:
+            return loaded.multi
+        return loaded.character if self.character_only else loaded
 
     @property
     def active(self) -> bool:
@@ -558,8 +581,19 @@ class Reader:
             hook = dm.time_embedding.register_forward_hook(add_role)
         parts = []
         try:
-            for r in self.refs:
-                part = dm.preprocess_refs([r.latent.to(device=device, dtype=dtype)], to)     # (1, layers, 2, tokens, D)
+            from copy import copy
+            step = self.adapter.meta.get("ref_rope_step", 0)
+            if step not in (0, 1):
+                raise ValueError("Unsupported reference RoPE step")
+            for j, r in enumerate(self.refs):
+                encoder = dm
+                if j and step:
+                    # Match the multi_eval shifted reference axis without touching the shared model.
+                    encoder = copy(dm)
+                    shapes = [(1, 1)] * j + [tuple(r.latent.shape[-2:])]
+                    pe = dm.rope(0, 0, 0, device, {}, shapes)[:, j:]
+                    encoder.rope = lambda *args, _pe=pe, **kwargs: _pe
+                part = encoder.preprocess_refs([r.latent.to(device=device, dtype=dtype)], to)     # (1, layers, 2, tokens, D)
                 if r.keep is not None:       # post-RoPE keys: dropping tokens after the encoding is exact
                     part = part.index_select(3, r.keep.to(part.device))
                 parts.append(part)
@@ -572,6 +606,19 @@ class Reader:
         return RefCache(kv, [p.shape[3] for p in parts], heads, axes)
 
     def cache_for(self, dm, x, transformer_options=None) -> RefCache:
+        if self.style_reader is not None:
+            other = self.style_reader
+            key = ("dual", self.adapter.token, self.digest, other.adapter.token, other.digest,
+                   model_token(dm), self._weights_uuid(), str(x.device), x.dtype)
+            pair = STORE.get(key)
+            if pair is None:
+                STORE.clear()
+                pair = tuple(reader.encode(dm, x.device, x.dtype, transformer_options)
+                             for reader in (self, other))
+                STORE.put(key, pair)
+                STORE.encodes += 2
+                self.stats["encodes"] += 2
+            return pair
         key = (self.adapter.token, self.digest, model_token(dm), self._weights_uuid(), str(x.device), x.dtype)
         cache = STORE.get(key)
         if cache is None:
@@ -602,6 +649,8 @@ class Reader:
         dm = executor.class_obj
         install(dm)
         cache = self.cache_for(dm, x, transformer_options)
+        if self.style_reader is not None:
+            cache, style_cache = cache
         if cache.total == 0:                   # no reference kept a key: nothing to read
             st["stock"] += 1
             return executor(x, timestep, context, transformer_options, **kwargs)
@@ -609,6 +658,12 @@ class Reader:
         _read, draw, _role = self.adapter.on(x.device, x.dtype)
         run = _Run(self._get_ops(), cache, draw, self._lam_on(x.device), self._bias(cache), x.shape[-2] * x.shape[-1],
                    self.uncond_scale)
+        if self.style_reader is not None:
+            other = self.style_reader
+            style_cache.rotate_to(float(context.shape[1]))
+            _, style_draw, _ = other.adapter.on(x.device, x.dtype)
+            run.style = _Run(run.ops, style_cache, style_draw, other._lam_on(x.device),
+                             other._bias(style_cache), run.hw, run.uncond_scale)
         st["read"] += 1
         to = dict(transformer_options)
         to[RUN_KEY] = run

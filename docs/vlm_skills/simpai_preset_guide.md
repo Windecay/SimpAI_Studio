@@ -721,31 +721,35 @@ node leaves LoRA slot 1 available.
 
 ## MOSS-Reference
 
-- Choose `MOSS-Reference` explicitly when generating a new scene for the same
-  anime character. Bind exactly one reference in the main image slot. Use a
-  single-character image on a plain white background in a neutral pose. There
-  is no separate style-reference, multi-image or mask-editing mode.
-- Write comma-separated English tags for character count, scene, pose,
-  expression, framing and lighting. Keep appearance in the reference unless
-  a change was requested. Do not add image-number markers or Layout JSON.
-- Based on [ArcAnima SnapRef Moss PRE1](https://github.com/ArcAnima/SnapRef).
+- Choose `MOSS-Reference` explicitly for character identity, art-style transfer,
+  or combinations of the two. Bind one to four reference cards. The themes are
+  Character, Character & Style, Style, Separate Characters, and Character &
+  Style Mix. Unused cards stay empty. In Mix, cards 1-2 are characters and
+  cards 3-4 are styles. There is no mask-editing mode.
+- Write comma-separated English scene tags for subject count, scene, pose,
+  expression, framing and lighting. Character modes inherit appearance unless
+  a change is requested. Style mode must describe the target person and
+  clothing. Separate and Mix modes must identify each person's position and
+  action. Do not add image-number markers or Layout JSON.
+- Based on [ArcAnima SnapRef Moss v4](https://github.com/ArcAnima/SnapRef).
   Studio reuses the INT8 SFT model, W4A8 encoder, and Flux2 VAE from
   `MOSS-Image`. The shared model package 48 adds the separate
-  `snapref_moss_v1_pre1.safetensors` adapter; it is loaded by SnapRef Moss,
+  `snapref_moss_v4_fp8.safetensors` adapter; it is loaded by SnapRef Moss,
   not as a regular user LoRA.
   Defaults: 672 × 896 output, 28 steps, CFG 4 and Euler with `simple`.
   The resolution menu exposes the standard MOSS/SDXL size tiers, while width
   and height can still be entered manually in 16-pixel increments.
-  SnapRef Moss prepares the reference at its trained size and can remove a
-  nontransparent background when the optional matting runtime is available.
-- Character Reference Strength 1.0 is the trained default. Raise it for a
-  closer match; lower it to about 0.5 to 0.75 when the prompt needs to change
-  clothing or other details. Small accessories, eye color and skin tone can
-  drift. Leave the negative prompt empty initially and change the seed when
-  needed.
+  Character roles can remove a nontransparent background when the optional
+  matting runtime is available; Style roles retain the background.
+- Reference Strength, every card weight and Fidelity default to 1.0. Lower
+  Fidelity to allow larger changes to inherited appearance or clothing.
+  Character & Style and Mix also expose independent Character Strength and
+  Style Strength controls, both defaulting to 1.0. Leave the negative prompt
+  empty initially and change the seed when needed.
 - The preset leaves user LoRA slots empty. Add a compatible MOSS-Image LoRA
   only when the model's behavior is known to remain compatible with SnapRef
-  Moss. Style transfer from a second image is a separate workflow.
+  Moss. The Character & Style and Mix themes provide style transfer without a
+  separate preset or user LoRA.
 
 ## MOSS-Image
 

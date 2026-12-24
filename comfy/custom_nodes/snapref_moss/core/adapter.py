@@ -17,6 +17,7 @@ import json
 import os
 import struct
 import threading
+from copy import copy
 from collections import OrderedDict
 
 import torch
@@ -80,16 +81,24 @@ class Adapter:
         check_meta(self.meta, self.name)
         self.read, self.draw, self.lam, self.role = {}, {}, None, None
         self.stored = set()                # dtypes the matrices were stored in (for the log)
+        multi_weights = {}
+        character_lam = None
         with safe_open(path, framework="pt") as f:
             keys = set(f.keys())
             for k in sorted(keys):
                 if k.endswith(SCALE_SUFFIX) and k[:-len(SCALE_SUFFIX)] in keys:
                     continue               # the per-row scale of an FP8 matrix: read together with its matrix
                 t = f.get_tensor(k)
-                if k.startswith(("read.", "draw.")):
+                if k.startswith(("read.", "draw.", "multi.read.", "multi.draw.")):
                     self.stored.add(str(t.dtype).replace("torch.", ""))
-                    if k + SCALE_SUFFIX in keys:     # FP8: the matrix is the stored values times a scale per row
-                        t = (t.float() * f.get_tensor(k + SCALE_SUFFIX).float()).to(torch.bfloat16)
+                    scale_key = k + SCALE_SUFFIX
+                    if scale_key in keys:
+                        scale = f.get_tensor(scale_key)
+                        if t.ndim != 2 or scale.shape != (t.shape[0], 1):
+                            raise AdapterError(f"{self.name}: invalid row scale for {k}")
+                        t = (t.float() * scale.float()).to(torch.bfloat16)
+                    elif t.dtype == torch.float8_e4m3fn:
+                        raise AdapterError(f"{self.name}: missing FP8 row scale for {k}")
                 if k.startswith("read."):
                     self.read[k[5:]] = t
                 elif k.startswith("draw."):
@@ -98,6 +107,10 @@ class Adapter:
                     self.lam = t.float()
                 elif k == "role":
                     self.role = t.float()
+                elif k.startswith("multi."):
+                    multi_weights[k[6:]] = t
+                elif k == "character.lam":
+                    character_lam = t.float()
         m = self.meta
         self.layers, self.heads, self.dim = int(m["layers"]), int(m["heads"]), int(m["dim"])
         self.scale = float(m["alpha"]) / float(m["rank"])
@@ -107,6 +120,40 @@ class Adapter:
         stat = os.stat(path)
         self.token = hashlib.sha1(f"{os.path.realpath(path)}|{stat.st_mtime_ns}|{stat.st_size}".encode()).hexdigest()
         self._device = None                # (device str, dtype, read Bank, draw Bank, role on the device)
+        self.character = None
+        self.character_only = False
+        self.multi = None
+        self.multi_only = False
+        if character_lam is not None:
+            # The v4 exporter concatenates character and style factors, and folds
+            # each scale into B. Only the character gate needs separate storage.
+            rank = int(m.get("character_rank", 0))
+            if not 0 < rank < int(m["rank"]) or self.scale != 1.0 or character_lam.shape != self.lam.shape:
+                raise AdapterError("Invalid embedded character weights")
+            char = copy(self)
+            char.token = self.token + ":character"
+            char.meta = dict(m, rank=rank, alpha=rank, arm="v4_base", branch=None)
+            char.character_only = True
+            char.lam = character_lam
+            for attr in ("read", "draw"):
+                setattr(char, attr, {k: v[:rank, :] if k.endswith(".A") else v[:, :rank]
+                                     for k, v in getattr(self, attr).items()})
+            char._check_tensors()
+            self.character = char
+        if multi_weights:
+            multi = copy(self)
+            multi.meta = m["multi"]
+            check_meta(multi.meta, self.name)
+            multi.token = self.token + ":multi"
+            multi.character = None
+            multi.multi_only = True
+            multi.scale = float(multi.meta["alpha"]) / int(multi.meta["rank"])
+            multi.lam = multi_weights["lam"].float()
+            multi.role = multi_weights["role"].float()
+            multi.read = {k[5:]:v for k,v in multi_weights.items() if k.startswith("read.")}
+            multi.draw = {k[5:]:v for k,v in multi_weights.items() if k.startswith("draw.")}
+            multi._check_tensors()
+            self.multi = multi
 
     def _check_tensors(self) -> None:
         if self.lam is None or tuple(self.lam.shape) != (self.layers, self.heads):
@@ -140,6 +187,10 @@ class Adapter:
     def release(self) -> None:
         """drop the copy on the compute device (the file's tensors stay in RAM)"""
         self._device = None
+        if self.character is not None:
+            self.character.release()
+        if self.multi is not None:
+            self.multi.release()
 
     @property
     def device_bytes(self) -> int:

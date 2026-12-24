@@ -1,58 +1,45 @@
-# SnapRef Moss for ComfyUI
+# SnapRef Moss v4 Stable for ComfyUI
 
-Reference a character in **MOSS-Image** with one to four pictures of it, and write only the scene in the prompt.
-No LoRA training, no caption for the picture.
+Use one panel to guide a character, an art style or a group of two to four people in **MOSS-Image**.
 
-한국어 안내: [README.ko.md](README.ko.md)
+[한국어](README.ko.md) · [Gallery and model links](../../README.md#snapref-moss) · [Starter workflow](workflows/snapref_moss_v4.json)
 
 ## Install
 
-1. Put this folder into `ComfyUI/custom_nodes/` (clone it or copy it; **the folder itself is the node**).
-2. Put the adapter file (`.safetensors`) into `ComfyUI/models/snapref_moss/`. The folder is created the first time
-   ComfyUI starts with the node. `models/loras/` works too if the file name contains `snapref` and `moss`.
-3. Restart ComfyUI.
+1. Copy this folder to `ComfyUI/custom_nodes/snapref_moss/`. Check that `__init__.py` is directly inside it. Remove duplicate Moss installations. The Anima node can stay.
+2. Put **one** [v4 adapter](https://huggingface.co/0ppxnhximxr/SnapRef-Moss-v4/tree/main) in `ComfyUI/models/snapref_moss/`.
 
-Nothing else is required. Optional: `pip install onnxruntime` in ComfyUI's Python removes the background of
-pictures that have no transparency (see [Backgrounds](#backgrounds)).
+   | File | Download | When to choose it |
+   |---|---|---|
+   | `snapref_moss_v4.safetensors` | FP32 · 2.91 GB | Default in the workflow |
+   | `snapref_moss_v4_fp8.safetensors` | FP8 · 740 MB | Smaller download. Choose it in the adapter menu. |
 
-Needs ComfyUI 0.43.0 or newer (0.42.x has MOSS-Image but not the reference support this node uses). Tested with ComfyUI 0.43.0; `comfy/ldm/moss_image/model.py` is unchanged
-up to 0.47.0.
+3. Use ComfyUI 0.43.0 or newer with the [MOSS-Image Base files](../../README.md#quick-start-for-snapref-moss). Restart ComfyUI and refresh the browser.
 
-## Quick start
+The node restores FP8 matrices to BF16 on load. At the same seed, details may differ. Use node **4.0.1** or newer for FP8 group references.
 
-Open `workflows/snapref_moss.json`, or add the node **SnapRef Moss** between your MOSS-Image model and the sampler:
+## First image
 
-1. Drop a picture of your character on the node (or click a card, or paste).
-2. Write the **scene** in the prompt: pose, place, camera. Do not describe the character.
-3. Queue.
+Open [Winter citrus](workflows/snapref_moss_v4.json), select your adapter and drop a portrait onto the first card. Queue with the default prompt. To try another scene, describe the action, setting and framing. The starter uses 28 steps, CFG 4, Euler / simple and skip-layer guidance on block 22.
 
-The adapter was evaluated with 28 steps, CFG 4, euler / simple, 1024 x 1024, and skip-layer guidance on block 22
-for the negative pass (`SkipLayerGuidanceDiTSimple`, `single_layers` = `22`). The example workflows use exactly this.
-
-## The two nodes
-
-| | SnapRef Moss | SnapRef Moss (Advanced) |
+| Mode | Reference cards | Prompt |
 |---|---|---|
-| Pictures | picked in the node: click, drop, paste | `IMAGE` inputs, with optional `MASK` |
-| Strength, Fidelity, Weight | yes | yes |
-| Background | automatic | `auto` / `remove` / `keep` |
+| **Character** | One person, one or more views | Pose, scene and any clothing changes |
+| **Character & Style** | The same artwork guides identity and rendering | A new scene for the subject |
+| **Style** | Artwork for the palette, lighting and linework | Describe the people and their clothing too |
+| **Mix** | Assign **Char**, **Style** or **C&S** to each card | Describe how the people interact |
 
-Both do the same read and give the same picture for the same pixels. The simple node reads a file the way the
-training did. ComfyUI's Load Image decodes JPEG and WebP slightly differently, so the same file through the Advanced
-node gives a slightly different picture (not a worse one). PNG is the same either way.
+**SnapRef Moss** accepts up to eight cards. **SnapRef Moss (Advanced)** accepts four wired `IMAGE` inputs with optional `MASK` inputs. In Advanced Mix, enter roles in input order, for example `char,char,style,style`.
 
-| Input | Scale | What it does |
-|---|---|---|
-| **Strength** | linear, 0 to 2, **1 = as trained** | How strongly the pictures are read. 0 is exactly the model without the node. |
-| **Fidelity** | 0 to 1, **1 = as trained** | 1 keeps every detail of the picture. Lower gives the prompt more room. |
-| **Weight** (per picture) | linear, 0 to 2 | How much a picture counts against the *other* pictures. 0 = ignored. |
+Start with each card's **Strength** and **Fidelity** at 1.0. Set a card's Strength to zero to ignore it.
 
-One scale everywhere: 1 is the trained behaviour and 0 is off, on both nodes.
+**New in 4.1.0** · In Character & Style and Mix, **Character strength** and **Style strength** independently multiply each role's contribution. Start both at 1.0. Keep Character at 1.0 and try Style at 0.6 for a lighter touch. Each ranges from 0 (off) to 2. Changing style can still affect the face and composition.
 
-**Weight is relative.** The pictures share one read, and the weights split it: `1 : 0.25` reads mostly the first
-picture. The total stays what Strength says, so with a single picture Weight changes nothing. Use Strength there.
+Upgrade the node, restart ComfyUI and refresh the browser. Keep your v4 weights. The panel converts older blends on load. A Style share of 0.60 becomes Character 0.40 and Style 0.60 when both roles are active. In Advanced and API graphs, leave `style_share` at `-1` to use the two new controls. A value from 0 to 1 restores the old balance.
 
-## How to
+For PRE1 weights, use [the original workflow](workflows/snapref_moss.json) or [Advanced](workflows/snapref_moss_advanced.json) in Character mode. PRE1 supports one character.
+
+## Working with references
 
 **Change the outfit.** By default the outfit of the picture comes along. Describe the new outfit in the prompt and
 lower Fidelity to between 0.5 and 0.75. Near 0 the character itself drifts (hair, ears and face stop matching).
@@ -60,8 +47,7 @@ lower Fidelity to between 0.5 and 0.75. Near 0 the character itself drifts (hair
 **Use several pictures of one character.** A face close-up plus a full-body shot gives a better result than either
 alone: the face comes from the close-up, the body and outfit from the full shot. Each picture is encoded on its own.
 
-**Two different characters** in one node are not supported: they blend into one person, also with a two-character
-prompt. Make them in separate generations.
+**Use separate characters.** Switch from **Same character** to **Separate characters**. Give each person one Char or C&S card. Style cards do not count toward the group. Describe the count and give each person a distinct action, for example “Two women on a sailboat. The woman on the left grips the tiller while the other pulls a rope with both hands.”
 
 **Read only part of a picture.** In the Advanced node, connect Load Image's `MASK`: whatever you paint out in the
 mask editor is not read.
@@ -71,7 +57,7 @@ is encoded again when the LoRA changes.
 
 ## Backgrounds
 
-The adapter was trained to read the character and not the background of the reference picture.
+Background removal applies to character references. Style reads keep the background.
 
 - A picture with a **transparent background** is used as it is. This is exact and needs nothing.
 - For other pictures the node removes the background with isnetis
@@ -88,27 +74,10 @@ The adapter was trained to read the character and not the background of the refe
 - **Full-body scenes**: when the face is small in the result, it matches the reference less well.
 - **Text in the reference** (a signature, a watermark) can come along. Crop it away or mask it.
 - **Outfits that resist change**: some outfits, uniforms on male characters in our checks, stay even at low Fidelity.
-- **Two characters** blend (see above).
+- A card does not lock a person to a position. Outfits and accessories can cross between people.
 - The read cannot be combined with ComfyUI's own reference latents (edit-model conditioning) in the same sampler.
 - Not tested: Apple MPS, Intel XPU, `torch.compile`. The code avoids float64 on the device and `-inf` in attention
   masks, the two things that broke the Anima node on those backends, but nobody has run it there yet.
-
-## Which file
-
-| File | Size | Pictures |
-|---|---|---|
-| bf16 | about 363 MB | the reference: what the adapter was evaluated with |
-| FP8 | about 190 MB | slightly different (every weight is rounded), the same character |
-
-FP8 saves disk and download only. The node turns it back into bf16 when it loads the file, so memory during
-sampling and speed are the same for both.
-
-## Memory and speed
-
-- The adapter takes about 0.36 GB on the GPU, once, however many nodes use it.
-- The keys and values of the pictures take 0.3 to 1.0 GB per picture, depending on how much of it is character.
-  One set is kept; the same pictures are not encoded again for the next image. Encoding takes a fraction of a second.
-- Both are freed together with ComfyUI's own "unload models".
 
 ## Messages
 
@@ -131,7 +100,7 @@ python -m pytest tests            # CPU tests on a small MOSS-shaped model
 python tests/mutation_check.py    # break the runtime in 14 ways; every one must be caught
 python tools/convert_adapter.py in.safetensors out.safetensors                 # float32 export -> bf16 release file
 python tools/convert_adapter.py in.safetensors out_fp8.safetensors --dtype fp8  # -> FP8 (per-row scale)
-python tools/make_workflows.py    # rewrite workflows/
+python tools/make_workflows.py    # regenerate the two PRE1 workflows
 ```
 
 `core/` holds the read itself and imports ComfyUI only when it runs. `tests/test_parity_training_code.py` compares it

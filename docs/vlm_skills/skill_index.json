@@ -91,8 +91,8 @@
       "doc": "moss_reference_prompting_en.md",
       "language": "en",
       "ownership": "hybrid",
-      "source": {"repository": "bag3labo/moss-image-edit-charref-v2", "path": "README.md"},
-      "contract_summary": "One anime character reference; write comma-separated English tags for the new scene, pose and framing."
+      "source": {"repository": "ArcAnima/SnapRef", "path": "custom_nodes/snapref_moss/README.md"},
+      "contract_summary": "One to four references across Character, Character & Style, Style, Separate Characters and Mix modes; write comma-separated English scene tags appropriate to the selected roles."
     },
     {
       "key": "moss_reference_prompting_cn",
@@ -100,8 +100,8 @@
       "doc": "moss_reference_prompting_cn.md",
       "language": "cn",
       "ownership": "hybrid",
-      "source": {"repository": "bag3labo/moss-image-edit-charref-v2", "path": "README.md"},
-      "contract_summary": "一张二次元角色参考图，用逗号分隔的英文标签描述新场景、姿势和构图。"
+      "source": {"repository": "ArcAnima/SnapRef", "path": "custom_nodes/snapref_moss/README.md"},
+      "contract_summary": "支持 1～4 张参考卡及角色、角色与画风、画风、多角色分组、混合模式；按所选模式用逗号分隔的英文场景标签描述画面。"
     },
     {
       "key": "ownership",
