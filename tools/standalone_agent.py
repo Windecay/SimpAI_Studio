@@ -792,14 +792,23 @@ def serve(options):
             cpu = options.get("tuning", {}).get("gpu_layers") == 0
             threading.Thread(target=monitor_resources, args=(agent, stopped, cpu), daemon=True).start()
 
-        def control(command):
+        def control(command, *, preload=False):
+            if stopped.is_set():
+                return
             try:
-                if not agent.control(command):
+                if not agent.control(command) and not preload:
                     notify(error="busy")
             except Exception:
-                notify(error="memory_failed" if command in ("sleep", "wake") else "control_failed")
+                if not stopped.is_set():
+                    notify(error="model_load_failed" if preload else
+                           "memory_failed" if command in ("sleep", "wake") else "control_failed")
 
+        preloader = None
         try:
+            if not agent.remote:
+                preloader = threading.Thread(target=control, args=("load",), kwargs={"preload": True},
+                                             name="agent-preload", daemon=True)
+                preloader.start()
             for line in sys.stdin:
                 command = line.strip()
                 if command == "stop":
@@ -828,6 +837,8 @@ def serve(options):
             server.cloud.stopped.set()
             agent.stop_tasks()
             server.shutdown()
+            if preloader is not None:
+                preloader.join()
             agent.client.close()
 
 

@@ -168,6 +168,7 @@ function activityStatus(part) {
     return "";
 }
 let active = null, connected = false, vision = false, remote = false, pending = [], reading = false, stopping = false;
+let modelState = "";
 const streams = new Map();
 let chats = [], current = null;
 let vectorKey = "", defaultVector = "";
@@ -251,7 +252,10 @@ function update() {
     $("#status").textContent = stopping ? t("Stopping") : stream?.commandCard?.classList.contains("task-question") ? t("Waiting for your reply") :
         stream?.commandCard ? t("Awaiting confirmation") :
         stream?.live?.name === "run_command" ? t("Running command") :
-        active ? t("Working") : connected ? t(remote ? "API model" : "Local model") : t("Disconnected");
+        active ? t("Working") : connected ? t(remote ? "API model" :
+            ({loading:"Loading model", waiting:"Waiting for GPU", loaded:"Model loaded",
+              asleep:"Asleep", waking:"Waking…", sleeping:"Sleeping…", idle:"Model not loaded"})[modelState] || "Local model") :
+            t("Disconnected");
     if (current?.roleplay && !stopping && active) roleplay.progress(streams.get(current));
 }
 async function trackLoad(id, row) {
@@ -1227,6 +1231,10 @@ async function checkConnection() {
     try {
         const revision = memoryRevision;
         const data = await (await request("/status")).json();
+        if (modelState !== data.state) {
+            modelState = data.state;
+            if (connected && !active) update();
+        }
         if (revision === memoryRevision && !memoryPending) {
             memoryState = !data.remote && data.engine === "strata" ? data.state : "";
             showMemory();

@@ -599,7 +599,12 @@ class Agent:
                     self.update("idle")
                 elif command == "load":
                     self.update("loading")
-                    self.client.load()
+                    loaded = self.client.load()
+                    if isinstance(loaded, dict) and loaded.get("loaded") is False:
+                        raise HarnessStopped("model_load_failed")
+                    if self.cancel.is_set():
+                        self.client.close()
+                        raise GpuTaskCancelled("Stopped by user.")
                     self.update("loaded")
                 else:
                     raise ValueError("command")
