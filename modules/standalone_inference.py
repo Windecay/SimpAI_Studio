@@ -49,20 +49,25 @@ def capacity(metadata):
 
 
 def models(roots):
+    from modules import strata_runtime
+
     items = []
+    glimmer_ready = strata_runtime.glimmer_available()
     for row in catalog._scan_gguf_items(roots, set()):
         cfg = row["runtime_config"]
         choices = cfg.get("strata_second_choices")
         ple_choices = cfg.get("strata_ple_choices")
-        if not row["installed"] and choices is None:
-            if not ple_choices:
-                continue
         path = Path(row["resolved_files"][0]).resolve()
         meta = catalog._cached_gguf_metadata(str(path))
+        glimmer = glimmer_ready and meta.get("general.architecture") == "muse-glimmer"
+        if not row["installed"] and choices is None and not ple_choices and not glimmer:
+            continue
         if not meta.get("general.architecture") or catalog.is_ple_component_filename(path):
             continue
         engines = ["llamacpp"] if row["installed"] else []
         if row["architecture"] in ("Qwen4", "Qwen3.8") and meta["general.architecture"] == "qwen4exp":
+            engines.insert(0, "strata")
+        if glimmer:
             engines.insert(0, "strata")
         if not engines:
             continue
@@ -81,8 +86,14 @@ def models(roots):
             candidate = path.parent / qwen4_unbound.PROJECTOR
             if candidate.is_file():
                 projector = str(candidate) if candidate.stat().st_size == qwen4_unbound.FILES[candidate.name][0] else ""
-        mtp = str(root / cfg["mtp_file"]) if cfg.get("mtp_file") else ""
-        packs = components.draft_packs(path, 2048 if row["architecture"] == "Qwen4" else 2560) if "strata" in engines else []
+        draft_file = cfg.get("dflash_file") if glimmer else cfg.get("mtp_file")
+        mtp = str(root / draft_file) if draft_file else ""
+        if glimmer:
+            packs = [mtp] if mtp else []
+        else:
+            packs = components.draft_packs(
+                path, 2048 if row["architecture"] == "Qwen4" else 2560
+            ) if "strata" in engines else []
         items.append(dict(path=str(path), name=qwen4_unbound.LABEL if builtin else path.name,
                           family=row["architecture"], context=capacity(meta), builtin=builtin,
                           engines=engines, projector=projector, mtp=builtin or bool(mtp), mtp_path=mtp,
@@ -152,6 +163,7 @@ def model_spec(options, ctx):
     meta = catalog._cached_gguf_metadata(str(model))
     if meta.get("general.architecture") == "controlvector":
         raise ValueError("model_component")
+    glimmer = meta.get("general.architecture") == "muse-glimmer"
     shard2 = None
     ple_gguf = None
     if engine == "strata" and (options.get("shard2") or options.get("ple_gguf")
@@ -235,6 +247,10 @@ def model_spec(options, ctx):
         if policy not in ("auto", "mtp", "off", "dflash2") or policy == "off" and "spec" in settings:
             raise ValueError("invalid_tuning")
         mtp = None
+        if glimmer and policy in ("auto", "mtp") and (options.get("dflash2") or options.get("mtp")):
+            policy = "dflash2"
+        if glimmer and policy == "mtp":
+            raise ValueError("missing_dflash")
         if policy in ("auto", "mtp") and options.get("mtp"):
             mtp = Path(options["mtp"]).resolve()
             if not mtp.exists():
@@ -252,7 +268,26 @@ def model_spec(options, ctx):
                         or catalog._cached_gguf_metadata(mtp).get("general.architecture") == "controlvector"):
                 raise ValueError("invalid_mtp")
         if policy == "dflash2":
-            spec["dflash2"] = components.dflash_pack(model, options.get("dflash2"))
+            if glimmer:
+                selected = options.get("dflash2") or options.get("mtp")
+                if selected:
+                    draft_path = Path(selected).resolve()
+                    if (not draft_path.is_file() or draft_path.suffix.lower() != ".gguf"
+                            or not catalog.is_dflash_component_filename(draft_path)):
+                        raise ValueError("invalid_dflash")
+                    dflash2 = catalog.select_dflash_for_model(str(model), [str(model), str(draft_path)])
+                    if not dflash2:
+                        raise ValueError("invalid_dflash")
+                    spec["dflash2"] = str(draft_path)
+                else:
+                    dflash2 = catalog.select_dflash_for_model(str(model), nearby)
+                    if not dflash2:
+                        raise ValueError("missing_dflash")
+                    spec["dflash2"] = dflash2
+            else:
+                spec["dflash2"] = components.dflash_pack(model, options.get("dflash2"))
+        if glimmer:
+            spec["glimmer"] = True
         spec.update(shard2=shard2, ple_gguf=ple_gguf, drafting=policy, mtp=mtp)
     return spec
 
@@ -317,6 +352,7 @@ def create_client(spec, *, snapshots=False, cache_dir=None):
     from simpai_strata import Strata
     factory = Strata
     dflash2 = params.pop("dflash2", None)
+    glimmer = bool(params.pop("glimmer", False))
     vector = params.pop("vector", None)
     ple_gguf = params.pop("ple_gguf", None)
     if ple_gguf:
@@ -329,11 +365,19 @@ def create_client(spec, *, snapshots=False, cache_dir=None):
         params["ple_gguf"] = ple_gguf
     if vector:
         strata_vectors.selection(vector, strata_vectors.family(params["model_path"]))
-    if params.get("drafting") == "dflash2":
+    if glimmer and params.get("drafting") == "dflash2":
+        if not dflash2 or params.get("mtp"):
+            raise ValueError("missing_dflash")
+        params["dflash2"] = dflash2
+        if settings.keys() - {"vision_gpu"}:
+            raise ValueError("invalid_tuning")
+    elif params.get("drafting") == "dflash2":
         if not dflash2 or params.get("mtp"):
             raise ValueError("missing_dflash")
         params["drafting"] = "off"  # Never pack the embedded MTP alongside DFlash2.
-    if settings.keys() - {"vision_gpu"} or dflash2 or vector or ple_gguf:
+    needs_configure = (settings.keys() - {"vision_gpu"} or vector or ple_gguf
+                       or dflash2 and not glimmer)
+    if needs_configure:
         # 1.0.1 starts the native server AFTER prepare() returns. The temporary
         # config is private to this client; never change site-packages or the pack.
         if not hasattr(Strata, "_directory") or not hasattr(Strata, "prepare"):

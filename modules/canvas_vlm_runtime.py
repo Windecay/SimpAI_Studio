@@ -563,7 +563,8 @@ def canvas_vlm_model_status(payload):
         dflash_size = int((config_data.get("model_sizes") or {}).get(
             os.path.basename(dflash_file), 0
         ) or 0)
-    if backend == "llamacpp" and dflash_file:
+    glimmer = backend == "strata" and config_data.get("strata_family") == "Muse-Glimmer"
+    if (backend == "llamacpp" or glimmer) and dflash_file:
         dflash_path = find_model_in_dirs(modules.config.paths_LLM, dflash_file)
         if not dflash_path and os.path.isabs(dflash_file):
             dflash_path = dflash_file if os.path.isfile(dflash_file) else None
@@ -586,7 +587,7 @@ def canvas_vlm_model_status(payload):
     ready = len(missing) == 0
     runtime_status = None
     if backend == "strata":
-        runtime_status = {"kv_cache_type": "int8", "policy": "auto"}
+        runtime_status = {"kv_cache_type": "auto" if glimmer else "int8", "policy": "auto"}
     if backend == "llamacpp":
         requested_n_ctx = normalize_llama_cpp_n_ctx(
             params.get("n_ctx"),
@@ -2065,6 +2066,7 @@ def canvas_vlm_run(payload, stream_callback=None):
                     version_config, modules.config.paths_LLM, n_ctx=model_status["n_ctx"],
                     control_vector=params.get("control_vector"),
                     mtp=mtp_requested if "load_mtp" in params else None,
+                    dflash=dflash_requested,
                     keep=params.get("keep_model_loaded", not params.get("free_after")),
                     cancelled=cancel_local_inference,
                 ) as (client, status):

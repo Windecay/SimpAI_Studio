@@ -2052,7 +2052,7 @@ class VLM:
                     if response_format is not None:
                         options["response_format"] = response_format
                     with strata_runtime.session(cfg, config.paths_LLM, n_ctx=VLM.n_ctx,
-                                                mtp=load_mtp, cancelled=cancel_check) as (client, _):
+                                                mtp=load_mtp, dflash=load_dflash, cancelled=cancel_check) as (client, _):
                         response = client.chat(messages, **options)
                         if reasoning.expansion_budget():
                             _log_expansion_usage(extract_response_metadata(response))

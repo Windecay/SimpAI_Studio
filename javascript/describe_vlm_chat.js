@@ -5745,6 +5745,11 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         return cleanVersion === 'Custom' || cleanVersion.startsWith('custom_api:') ? 'custom_api' : 'llamacpp';
     }
 
+    function isStrataGlimmer(item) {
+        return item?.backend === 'strata' && (item.runtime_config?.strata_family === 'Muse-Glimmer'
+            || item.architecture === 'Muse-Glimmer' || item.architecture === 'Muse Glimmer');
+    }
+
     function normalizeVlmNctx(value, fallback = 0, maximum = VLM_N_CTX_MAX) {
         const parsed = Number(value);
         if (!Number.isFinite(parsed) || parsed <= 0) return Number(fallback) > 0 ? Math.round(Number(fallback)) : 0;
@@ -8661,6 +8666,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             : localText(`Auto (${effectiveChatMaxTokens(state.chatMode)} tokens)`, `自动（${effectiveChatMaxTokens(state.chatMode)} Token）`);
         const backend = vlmBackendForVersion(selectedVersion);
         const local = backend === 'llamacpp' || backend === 'strata';
+        const catalogItem = vlmModelCatalogItemForVersion(selectedVersion);
+        const glimmer = isStrataGlimmer(catalogItem);
         const configuredNctx = backend === 'custom_api'
             ? normalizeVlmNctx(state.apiContextWindow)
             : currentVlmNctx(selectedVersion);
@@ -8677,10 +8684,11 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             `${localText('Context', '上下文')} ${contextValue}`,
             effort ? roleplayDictionaryText(VLM_REASONING_LABELS[effort])
                 : state.thinkingEnabled ? localText('Thinking on', '思考模式开启') : localText('Thinking off', '思考模式关闭'),
-            local && (state.mtpEnabled
+            local && !glimmer && (state.mtpEnabled
                 ? localText('MTP requested', '已请求 MTP')
                 : localText('MTP off', 'MTP 关闭')),
-            local && state.dflashEnabled && localText('DFlash2 requested', '已请求 DFlash2'),
+            (backend === 'llamacpp' || (glimmer && catalogItem.dflash_available))
+                && state.dflashEnabled && localText('DFlash2 requested', '已请求 DFlash2'),
             backend !== 'custom_api' && (state.unloadAfterChat
                 ? localText('Unload after reply', '回复后卸载')
                 : localText('Keep model loaded', '保持模型加载')),
@@ -8738,8 +8746,10 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             vector.disabled = !key || !runtime || runtime.archiveHydrationPending || runtime.archiveIndexOnly;
             vector.checked = !!key && runtime?.controlVector === key;
         }
-        mtp.checked = !!state.mtpEnabled;
-        mtp.disabled = backend !== 'llamacpp' && backend !== 'strata';
+        const catalogItem = vlmModelCatalogItemForVersion(version);
+        const glimmer = isStrataGlimmer(catalogItem);
+        mtp.checked = !glimmer && !!state.mtpEnabled;
+        mtp.disabled = glimmer || (backend !== 'llamacpp' && backend !== 'strata');
         mtp.parentElement.hidden = mtp.disabled;
         const hint = backend === 'strata'
             ? localText('Requires compatible MTP weights. Turn off if loading fails.',
@@ -8764,16 +8774,17 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             dflash = input;
         }
         if (!dflash) return;
-        const catalogItem = vlmModelCatalogItemForVersion(version);
-        const dflashAvailable = backend === 'llamacpp' && !!(
-            state.vlmRuntimeStatusResponse?.dflash_available
-            || catalogItem?.dflash_available
-        );
+        const dflashBackend = backend === 'llamacpp' || glimmer;
+        const dflashAvailable = dflashBackend && !!(catalogItem?.dflash_available
+            || (state.vlmRuntimeStatusResponse?.version === version && state.vlmRuntimeStatusResponse.dflash_available));
         const dflashConfigured = !!(catalogItem?.dflash_file || catalogItem?.runtime_config?.dflash_file);
-        dflash.checked = !!state.dflashEnabled;
-        dflash.disabled = backend !== 'llamacpp' || (!dflashAvailable && !state.dflashEnabled);
-        dflash.parentElement.hidden = backend !== 'llamacpp' || (!dflashAvailable && !dflashConfigured && !state.dflashEnabled);
-        const dflashHint = dflashAvailable || state.dflashEnabled
+        dflash.checked = !!state.dflashEnabled && (!glimmer || dflashAvailable);
+        dflash.disabled = !dflashBackend || (!dflashAvailable && !dflash.checked);
+        dflash.parentElement.hidden = !dflashBackend || (!glimmer && !dflashAvailable && !dflashConfigured && !dflash.checked);
+        const dflashHint = glimmer && dflashAvailable
+            ? localText('Use the matching DFlash2 GGUF with Strata Glimmer.',
+                '使用与 Strata Glimmer 匹配的 DFlash2 草稿模型。')
+            : dflashAvailable || dflash.checked
             ? localText(
                 'Use the matched DFlash2 draft model for text-only llama.cpp requests. Image and video requests use standard decoding; MTP and DFlash2 are mutually exclusive.',
                 '纯文本 llama.cpp 请求使用匹配的 DFlash2 草稿模型；图片和视频请求使用普通解码；MTP 与 DFlash2 互斥。'
@@ -17550,6 +17561,10 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         }
         if (backend === 'strata') {
             const context = Number(response?.n_ctx) || vlmContextWindowForVersion(selectedVersion);
+            if (isStrataGlimmer(vlmModelCatalogItemForVersion(selectedVersion))) {
+                return localText(`Strata · Auto VRAM · Auto KV · Requested context ${context}`,
+                    `Strata · 自动显存 · 自动 KV · 请求上下文 ${context}`);
+            }
             return localText(`Strata · Auto VRAM · INT8 KV · Requested context ${context}`,
                 `Strata · 自动显存 · INT8 KV · 请求上下文 ${context}`);
         }

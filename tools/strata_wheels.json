@@ -1,20 +1,22 @@
 {
-  "revision": "6d32839f9ce6bb41eb467ae37697560f77e794f3",
+  "revision": "f3610c43d5925fef49c709f765e09ee374c32e7b",
   "online": {
     "cu130": {
-      "version": "1.0.2+cu130",
-      "size": 775488842,
-      "sha256": "5e80fce89ad4fcf1dde8e5ebda4100d64832385cad94325944da0262e2d140fe"
+      "version": "1.0.3+cu130",
+      "size": 969079001,
+      "sha256": "c1647a4f83f6358dfbecc4788cdbe3193f559a675f385f4905b71e13d85321e5"
     },
     "cu129": {
-      "version": "1.0.2+cu129",
-      "size": 1005765745,
-      "sha256": "f94c0de9a5f8828af5a75ec0a3b3f6c786f8816727b463840ac350dff08d93ff"
+      "version": "1.0.3+cu129",
+      "size": 1320449691,
+      "sha256": "7320e1d87a4e365e92ad3e9f21fda49bd663c9eaf86aa427b9c9da23b0274ad4"
     }
   },
   "offline": {
     "1.0.0": "3509d2faf7e4e3dbddba6959880066d35aa63f03ae98c88f760a8b6dfecfe757",
     "1.0.0rc1": "76e0e42f9431ca3ee295459a35299301f99e8d185a3888293e5abf089019b07c",
-    "1.0.0rc2": "ca824b1b9b1f7181e7aa4638da8359e9d58076d85af0c99ca56270ffc93e1939"
+    "1.0.0rc2": "ca824b1b9b1f7181e7aa4638da8359e9d58076d85af0c99ca56270ffc93e1939",
+    "1.0.2+cu130": "5e80fce89ad4fcf1dde8e5ebda4100d64832385cad94325944da0262e2d140fe",
+    "1.0.2+cu129": "f94c0de9a5f8828af5a75ec0a3b3f6c786f8816727b463840ac350dff08d93ff"
   }
 }

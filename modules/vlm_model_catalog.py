@@ -1261,9 +1261,11 @@ def build_model_catalog(
     text_encoder_roots = _paths(text_encoder_roots)
     curated_configs = curated_configs if isinstance(curated_configs, dict) else {}
     strata_installed = None
+    glimmer_installed = False
     if include_dynamic:
         from modules import strata_runtime
         strata_installed = strata_runtime.available()
+        glimmer_installed = strata_installed and strata_runtime.glimmer_available()
     cache_key = (
         tuple(curated_configs.keys()),
         tuple(os.path.normcase(path) for path in llm_roots),
@@ -1272,6 +1274,7 @@ def build_model_catalog(
         str(custom_version),
         bool(include_dynamic),
         strata_installed,
+        glimmer_installed,
     )
     now = time.monotonic()
     with _CACHE_LOCK:
@@ -1295,7 +1298,8 @@ def build_model_catalog(
                 for path in item.get("resolved_files") or []
             }
             curated_ggufs = [row for row in items if row["backend"] == "llamacpp"
-                             and row["architecture"] in ("Qwen3.8", "Qwen4") and row["runtime_config"].get("model_file")]
+                             and row["architecture"] in ("Qwen3.8", "Qwen4", "Muse-Glimmer", "Muse Glimmer")
+                             and row["runtime_config"].get("model_file")]
             for row in curated_ggufs:
                 # Also claim incomplete files so a truncated shard is not offered as a second, installed model.
                 claimed_paths.update(os.path.normcase(os.path.join(root, row["runtime_config"]["model_file"]))
@@ -1306,6 +1310,41 @@ def build_model_catalog(
                 for row in [*curated_ggufs, *gguf_items]:
                     choices = row["runtime_config"].get("strata_second_choices", [])
                     ple_choices = row["runtime_config"].get("strata_ple_choices", [])
+                    if not row["resolved_files"]:
+                        continue
+                    if row["architecture"] in ("Muse-Glimmer", "Muse Glimmer"):
+                        if not glimmer_installed or not row["installed"]:
+                            continue
+                        if _cached_gguf_metadata(row["resolved_files"][0]).get("general.architecture") != "muse-glimmer":
+                            continue
+                        variant = copy.deepcopy(row)
+                        cfg = variant["runtime_config"]
+                        # Curated projectors use a bare filename; Strata resolves paths from the LLM root.
+                        if cfg.get("mmproj_file"):
+                            cfg["mmproj_file"] = next(
+                                (name for name in row["expected_files"] if is_visual_component_filename(name)),
+                                cfg["mmproj_file"],
+                            )
+                        if not row.get("dflash_available"):
+                            cfg.pop("dflash_file", None)
+                            variant["dflash_file"] = ""
+                        cfg.update(
+                            backend="strata",
+                            is_llamacpp=False,
+                            strata_family="Muse-Glimmer",
+                            n_ctx=min(STRATA_RUNTIME_CONTEXT_DEFAULT, row["context_window"]),
+                            strata_shards=[],
+                        )
+                        variant.update(
+                            id=strata_runtime.PREFIX + cfg["model_file"],
+                            aliases=[],
+                            group="Strata",
+                            backend="strata",
+                            display_label=_display_label("Strata", row["label"]),
+                            downloadable=False,
+                        )
+                        items.append(variant)
+                        continue
                     selected = ple_choices[0] if len(ple_choices) == 1 else (
                         choices[0] if len(choices) == 1 else None
                     )

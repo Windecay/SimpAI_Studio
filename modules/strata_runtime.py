@@ -35,6 +35,16 @@ def available():
     return spec is not None
 
 
+def glimmer_available():
+    """Older wheels still serve Qwen but do not contain the Glimmer executable."""
+    spec = importlib.util.find_spec("simpai_strata")
+    if not spec or not spec.origin:
+        return False
+    name = "strata-glimmer.exe" if os.name == "nt" else "strata-glimmer"
+    engine = Path(spec.origin).parent / "_runtime" / "engine" / name
+    return engine.is_file() and os.access(engine, os.X_OK)
+
+
 def check_installable():
     """Fail early for another process; our idle client can close at commit time."""
     from tools.strata_install import InstallError, runtime_access
@@ -174,7 +184,7 @@ def release_gpu(request_id=None):
 
 
 @contextmanager
-def session(config, roots, *, n_ctx, mtp=None, keep=True, cancelled=None, control_vector=None):
+def session(config, roots, *, n_ctx, mtp=None, dflash=None, keep=True, cancelled=None, control_vector=None):
     """Caller holds exclusive_gpu_task. No service credentials enter browser parameters."""
     global _client, _identity, _active_model
     from enhanced.llamacpp_vlm import llamacpp_vlm
@@ -195,13 +205,21 @@ def session(config, roots, *, n_ctx, mtp=None, keep=True, cancelled=None, contro
         projector = _resolve(roots, config.get("mmproj_file"))
         ple = _resolve(roots, config.get("ple_file"))
         selected_shard2 = _resolve(roots, config.get("strata_shard2_file"))
-        draft = _resolve(roots, config.get("mtp_file")) if mtp and config.get("strata_family") == "Qwen4" else None
-        policy = "auto" if mtp is None else "mtp" if mtp else "off"
+        family = config.get("strata_family")
+        glimmer = family in ("Muse-Glimmer", "Muse Glimmer")
+        if glimmer:
+            draft = _resolve(roots, config.get("dflash_file")) if dflash else None
+            policy = "dflash2" if draft else "off"
+        else:
+            draft = _resolve(roots, config.get("mtp_file")) if mtp and family == "Qwen4" else None
+            policy = "auto" if mtp is None else "mtp" if mtp else "off"
         vector = strata_vectors.available(model, control_vector)
         enabled = bool(control_vector)
         spec = dict(model_path=model, projector=projector, shard2=selected_shard2,
-                    ple_gguf=ple, mtp=draft,
-                    drafting=policy, context_size=n_ctx)
+                    ple_gguf=ple, mtp=None if glimmer else draft,
+                    drafting=policy, context_size=n_ctx, glimmer=glimmer)
+        if glimmer:
+            spec["dflash2"] = draft
         if vector:
             spec["vector"] = vector
         files = tuple((p, os.stat(p).st_mtime_ns, os.stat(p).st_size)
