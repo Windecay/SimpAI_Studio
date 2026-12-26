@@ -27,13 +27,19 @@
             const patch = decisionCall('buildAgentDecisionFormPatch', decision, { formPatch });
             if (patch && typeof patch === 'object' && patch.form
                 && typeof patch.form === 'object' && !Array.isArray(patch.form)) {
-                Object.assign(decision, patch);
+                const currentForm = decision.form && typeof decision.form === 'object'
+                    && !Array.isArray(decision.form)
+                    ? decision.form
+                    : {};
+                Object.assign(currentForm, patch.form);
+                Object.assign(decision, patch, { form: currentForm });
                 return;
             }
             const currentForm = decision.form && typeof decision.form === 'object' && !Array.isArray(decision.form)
                 ? decision.form
                 : {};
-            Object.assign(decision, { form: Object.assign({}, currentForm, formPatch) });
+            Object.assign(currentForm, formPatch);
+            Object.assign(decision, { form: currentForm });
         }
 
         function updateDecisionRange(field) {

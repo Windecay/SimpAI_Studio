@@ -390,6 +390,7 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 #connection:empty,#creationHint:empty{display:none}
 .job-state{font-size:13px;color:var(--muted);margin:4px 0}
 .job .job-spec{color:var(--ink);font-variant-numeric:tabular-nums}
+.job-result-model-info{font-size:11px;color:var(--muted);margin:2px 0 6px;overflow-wrap:anywhere}
 .job .job-state{overflow-wrap:anywhere}
 .job :is(.job-size,.job-tuning){display:flex;flex-wrap:wrap;align-items:center;gap:7px 14px;margin:8px 0}
 .job :is(.job-size,.job-tuning) label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);margin:0;white-space:nowrap}

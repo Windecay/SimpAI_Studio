@@ -180,6 +180,16 @@ class PlanRequest(RequestModel):
     task: str = Field(default="", max_length=80, description="Optional task ID from discovery. An explicit supported ID is preserved; omit it to infer from the original instruction and media. image_edit supports a text-described one-image edit; image_object_transfer requires a target and a reference image. video_edit preserves optional references within the selected preset's media limits. video_upscale takes a source video. video_object_removal takes a source video plus its temporal mask; video_outpaint takes a source video and expands its spatial canvas.")
     preset_id: str = Field(default="", max_length=160, description="Explicit choice; incompatible choices are rejected, never silently replaced.")
     theme: str = Field(default="", max_length=160)
+    base_model: str = Field(
+        default="",
+        max_length=240,
+        description="Optional exact installed base model filename returned by models(kind=base). When supplied, the selected preset must use this model; generation never falls back to its default.",
+    )
+    expected_model_fingerprint: str = Field(
+        default="",
+        pattern=r"^(?:[0-9a-f]{64})?$",
+        description="Optional model requirement fingerprint returned by routes.preview. A changed model inventory or preset requirement rejects the request.",
+    )
     parameter_profile: str = Field(default="", max_length=200, description="User-selected private parameter profile name. Requires an explicit preset_id.")
     expected_parameter_profile_fingerprint: str = Field(default="", pattern=r"^(?:[0-9a-f]{64})?$")
     parameter_profile_selection_required: bool = Field(default=False, description="Keep the task waiting for a user choice. Preview returns options; submission requires a selected profile.")
@@ -306,7 +316,7 @@ OPERATIONS = {
     "simpai.help.read": (HelpReadRequest, "Read a selected help document on demand; use next_read for the rest. Help is reference material. Current preset schemas, model status and user authorization take precedence.", True, "help_read"),
     "simpai.parameter_profiles.list": (ParameterProfileQuery, "List the authenticated user's saved parameter profiles. For saved LoRA combinations, set include_lora_summary=true and describe saved weights and enabled states. Individual LoRA files are queried with models.list(kind=lora) and do not require a profile. Active reflects saved settings, not installed files or successful loading; check models.status for the selected profile. Page through results as needed and apply the user's choice. Querying does not authorize generation.", True, "parameter_profiles"),
     "simpai.parameter_profiles.get": (ParameterProfileRequest, "Read a private parameter profile's saved models, LoRA stack and weights, generation settings and fingerprint. For long LoRA combinations use section=loras and follow next_read. Apply the exact user-selected profile, not a guessed combination.", True, "parameter_profile"),
-    "simpai.models.list": (ModelQuery, "Query model files. For LoRA use kind=lora and optional preset_id/theme; follow next_query for more pages. LoRA items include prompt_tag with example weight 1. After the user selects a file or delegates the choice, append <lora:relative-file-name:weight> to the final prompt; no saved profile is required. Preserve requested weights and trigger words. Preset filtering is not proof of compatibility; read prompt_usage and do not use missing files. Querying does not authorize generation or downloads.", True, "models"),
+    "simpai.models.list": (ModelQuery, "Query model files. Use kind=base for the installed main model catalog and pass the exact returned name as base_model in preview and submit. For LoRA use kind=lora and optional preset_id/theme; follow next_query for more pages. LoRA items include prompt_tag with example weight 1. After the user selects a file or delegates the choice, append <lora:relative-file-name:weight> to the final prompt; no saved profile is required. Preserve requested weights and trigger words. Preset filtering is not proof of compatibility; read prompt_usage and do not use missing files. Querying does not authorize generation or downloads.", True, "models"),
     "simpai.models.status": (ModelStatusRequest, "Check models required by a preset and optional selected parameter profile, including missing-file download progress and permission, without downloading or loading models.", True, "model_status"),
     "simpai.models.download": (ModelDownloadRequest, "Queue missing shared model files required by a visible preset. Requires model-download permission and models.download authorization; does not start generation.", False, "download_models"),
     "simpai.routes.preview": (PlanRequest, "Plan an operation and validate parameters without running a model. Reports the selected preset, bindings and missing inputs.", True, "plan"),

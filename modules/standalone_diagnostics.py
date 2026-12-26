@@ -9,6 +9,9 @@ from modules import standalone_resource_diagnostics as resource_log
 _HINTS = {
     "preset_not_found": ("当前 Studio 预置列表中找不到这个预置。请核对预置名称和任务类型。", "Preset not found in the current Studio catalog. Check its name and task type."),
     "models_missing": ("缺少模型。检查该预置的模型状态，或选择已安装的同类预置。", "Check missing preset models or choose an installed alternative."),
+    "model_not_found": ("没有在当前预置的已安装主模型中找到用户指定的文件，未回退到默认模型。请提供完整文件名。", "The requested base model is not installed for this preset. No default fallback was used. Provide the exact filename."),
+    "model_ambiguous": ("用户指定的主模型匹配到多个文件，未开始生成。请提供完整文件名。", "The requested base model matched multiple files. Generation did not start. Provide the exact filename."),
+    "model_requirements_changed": ("主模型目录或预置要求已变化，请重新查询并预览。", "The base model catalog or preset requirements changed. Query and preview again."),
     "missing_model": ("工作流缺少模型，先核对对应节点的模型选择。", "Check the model selected by the workflow node."),
     "missing_node": ("当前后端没有所需节点，先核对工作流与后端。", "Check the workflow against the connected backend's nodes."),
     "needs_media": ("缺少输入素材，请检查类型、数量和顺序。", "Check input types, counts and order."),

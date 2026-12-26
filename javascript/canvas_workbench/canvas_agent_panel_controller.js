@@ -73,13 +73,22 @@
             const patch = call(decisionSource, 'buildAgentDecisionFormPatch', null, decision, { formPatch });
             if (patch && typeof patch === 'object' && patch.form
                 && typeof patch.form === 'object' && !Array.isArray(patch.form)) {
-                Object.assign(decision, patch);
+                // Keep the form object identity. Workflow callers retain the object
+                // passed to askCanvasAgentDecision and read it after confirmation.
+                // Replacing it here leaves those callers with the pre-edit values.
+                const currentForm = decision.form && typeof decision.form === 'object'
+                    && !Array.isArray(decision.form)
+                    ? decision.form
+                    : {};
+                Object.assign(currentForm, patch.form);
+                Object.assign(decision, patch, { form: currentForm });
                 return;
             }
             const currentForm = decision.form && typeof decision.form === 'object' && !Array.isArray(decision.form)
                 ? decision.form
                 : {};
-            Object.assign(decision, { form: Object.assign({}, currentForm, formPatch || {}) });
+            Object.assign(currentForm, formPatch || {});
+            Object.assign(decision, { form: currentForm });
         }
 
         function setCanvasAgentRunInfo(info) {

@@ -1201,6 +1201,7 @@
     "This size is outside the preset's range. Choose a supported ratio and MP value.": "尺寸超出预置范围，请调整比例或 MP 数值。视频按每帧像素计算。",
     "Workflow settings": "工作流参数",
     "Models": "模型",
+    "Main model": "主模型",
     "Steps": "步数",
     "Sampler": "采样器",
     "Scheduler": "调度器",

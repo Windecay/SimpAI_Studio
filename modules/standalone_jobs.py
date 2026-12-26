@@ -462,7 +462,7 @@ class Jobs:
                         batch_previews={}, approval_candidates=[], approval_id=None, automatic=False,
                         cloud_binding="", cloud_route=False, duration=None, parameter_changes={},
                         resolution_policy=None, size_choice=None, prompt_skills=[], card_fields={}, editable={},
-                        original_prompt=None)
+                        original_prompt=None, requested_model="", ignore_instruction_model=True)
             self.discard_snapshot(job)
             self.due.pop(job["id"], None)
             return True
@@ -865,6 +865,8 @@ class Jobs:
                 if job["task"] != "workflow" and job.get("plan"):
                     data["settings"] = {k: job["plan"][k] for k in ("parameter_profile", "theme", "output") if k in job["plan"]}
                     data["settings"].update(job.get("card_fields") or {})
+                    if job["plan"].get("base_model"):
+                        data["settings"]["base_model"] = job["plan"]["base_model"]
                     if job.get("selected_loras"):
                         data["settings"]["selected_loras"] = [
                             {"name": item["name"], "weight": item["weight"]}

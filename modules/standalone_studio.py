@@ -65,6 +65,40 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+_BASE_MODEL_FILE = re.compile(
+    r"(?<![\w])([A-Za-z0-9][A-Za-z0-9_./()+\- ]{1,220}\.(?:safetensors|ckpt|pt|bin|gguf))",
+    re.I,
+)
+_BASE_MODEL_CUE = re.compile(
+    r"(?:使用|用|选用|改用|换成|切换到|指定(?:的)?主模型(?:为|是)?|主模型(?:为|是)?|底模(?:为|是)?)"
+    r"\s*[\"'“‘「【]?([A-Za-z0-9][A-Za-z0-9_./()+\- ]{2,180}?)"
+    r"(?:\s*模型)?\s*(?:生成|生图|出图|画|制作)",
+    re.I,
+)
+
+
+def requested_base_model(instruction):
+    """Extract only an explicit model filename, never a model claim from prose."""
+    if not isinstance(instruction, str):
+        return ""
+    matches = [match.group(1).strip(" \t\r\n\"'“”‘’「」【】") for match in _BASE_MODEL_FILE.finditer(instruction)]
+    matches = list(dict.fromkeys(item for item in matches if item))
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        return ""
+    for match in _BASE_MODEL_CUE.finditer(instruction):
+        candidate = match.group(1).strip(" \t\r\n\"'“”‘’「」【】")
+        # A bare preset/family word after “用” is handled by route selection.
+        # Keep extensionless model support for names with a stable filename-like
+        # marker, or when the user explicitly says “模型”. This prevents
+        # phrases such as “用 MOSS 画图” from becoming a false base-model
+        # lookup while still accepting “使用 MOSS_BASE_v1 模型生成”.
+        if "模型" in match.group(0) or re.search(r"[_0-9.]", candidate):
+            return candidate
+    return ""
+
+
 class Studio:
     def __init__(self, base):
         self.base = base
@@ -261,6 +295,41 @@ class Studio:
             plan["preset_id"] = route["preset_id"]
             if resolved.get("theme"):
                 plan["theme"] = resolved["theme"]
+        explicit_model = str(
+            job.get("requested_model")
+            or ("" if job.get("ignore_instruction_model") else requested_base_model(instruction))
+        ).strip()
+        if explicit_model:
+            def _model_key(value):
+                return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+            # A phrase naming the selected preset, such as “用 MOSS-Turbo
+            # 画图”, must remain a preset request. The route has already
+            # resolved that name at this point, so it is safe to discard the
+            # duplicate model-looking cue.
+            if _model_key(explicit_model) == _model_key(plan.get("preset_id")):
+                explicit_model = ""
+        if explicit_model:
+            files = self.tool(
+                "simpai.models.list",
+                preset_id=plan["preset_id"],
+                theme=plan.get("theme", ""),
+                kind="base",
+                query=explicit_model,
+                limit=100,
+            )
+            target = explicit_model.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+            rows = [item for item in files.get("items") or [] if isinstance(item, dict)]
+            matches = [item for item in rows
+                       if str(item.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1].casefold() == target]
+            if len(matches) != 1:
+                code = "model_not_found" if not matches else "model_ambiguous"
+                raise ConnectionError(code)
+            resolved_model = str(matches[0].get("name") or "").strip()
+            if not resolved_model:
+                raise ConnectionError("model_not_found")
+            job["requested_model"] = resolved_model
+            plan["base_model"] = resolved_model
         # The route API accepts preset-specific controls only after a preset has been selected.
         if not job.get("cast") and not job.get("sample"):
             _explicit_settings(plan)
@@ -414,10 +483,16 @@ class Studio:
         if (route.get("task", plan["task"]) != plan["task"] or
                 route.get("parameter_profile_fingerprint") != plan.get("expected_parameter_profile_fingerprint")):
             raise ConnectionError("preview_changed")
-        names = [str(row["name"]).replace("\\", "/").rsplit("/", 1)[-1][:180]
-                 for row in (preview.get("models") or {}).get("selected_models", []) if row.get("name")]
+        model_rows = [(row, str(row["name"]).replace("\\", "/").rsplit("/", 1)[-1][:180])
+                      for row in (preview.get("models") or {}).get("selected_models", [])
+                      if isinstance(row, dict) and row.get("name")]
+        names = [name for _, name in model_rows]
+        base_model = next((name for row, name in model_rows
+                           if str(row.get("category") or row.get("catalog") or row.get("type") or "").casefold()
+                           in {"base", "checkpoint", "checkpoints", "diffusion_model", "diffusion_models"}), "")
         return {**{key: preview.get(key) for key in ("preset_id", "prompt", "parameter_values")},
                 **({"selected_models": list(dict.fromkeys(names))[:12]} if names else {}),
+                **({"base_model": base_model} if base_model else {}),
                 **({"resolution": preview["resolution"]} if preview.get("resolution") else {}),
                 **({"profile_output":preview["profile_output"]} if preview.get("profile_output") else {}),
                 **({"cloud_binding": preview["cloud_binding"]} if preview.get("cloud_binding") else {}),

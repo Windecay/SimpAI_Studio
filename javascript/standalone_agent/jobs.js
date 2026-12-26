@@ -518,6 +518,17 @@
             gallery.append(figure);
         }
         row.append(gallery);
+        const settings = job.settings || {};
+        const models = settings.models || (settings.base_model ? [settings.base_model] : []);
+        const loras = settings.selected_loras || [];
+        if (models.length || loras.length) {
+            const details = [];
+            if (settings.base_model) details.push(`${t("Main model")}: ${settings.base_model}`);
+            const secondary = models.filter(name => name !== settings.base_model);
+            if (secondary.length) details.push(`${t("Models")}: ${secondary.join(" · ")}`);
+            if (loras.length) details.push(`LoRA: ${loras.map(item => `${item.name} · ${item.weight}`).join(" · ")}`);
+            row.append(node("div", details.join(" · "), "job-result-model-info"));
+        }
     }
 
     function updatePlanLabel() {

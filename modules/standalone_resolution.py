@@ -135,4 +135,6 @@ def card_fields(preview, *, task=""):
                 canvas[k] = max(step, round(canvas[k]*factor/step)*step)
     saved = {k:v for k,v in (preview.get("profile_output") or {}).items()
              if k in ("seed","count") and type(v) is int}
-    return dict(parameters=fields, models=preview.get("selected_models", []), resolution=canvas, profile_output=saved)
+    return dict(parameters=fields, models=preview.get("selected_models", []),
+                **({"base_model": preview["base_model"]} if preview.get("base_model") else {}),
+                resolution=canvas, profile_output=saved)

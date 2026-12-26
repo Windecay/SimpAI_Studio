@@ -1054,6 +1054,33 @@ class AgentService:
         node, _ = self._apply_profile(self._node(entry, spec), request, context, profile)
         return entry, spec, node
 
+    @staticmethod
+    def _model_basename(value):
+        return str(value or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
+
+    def _resolve_base_model(self, request, node, context):
+        """Resolve an explicit base model against the live preset catalog."""
+        requested = str(getattr(request, "base_model", "") or "").strip()
+        if not requested:
+            return ""
+        from modules.agent_api_contract import ModelQuery
+        catalog = self.models(ModelQuery(kind="base", preset_id=node["preset"]["name"],
+                                         theme=node.get("runtime", {}).get("scene_theme", ""),
+                                         query=requested, limit=100), node, context)
+        rows = [row for row in catalog.get("items") or [] if isinstance(row, dict)]
+        target = self._model_basename(requested)
+        matches = [row for row in rows if self._model_basename(row.get("name")) == target]
+        if len(matches) != 1:
+            candidates = [str(row.get("name") or "") for row in rows if row.get("name")][:8]
+            code = "model_not_found" if not matches else "model_ambiguous"
+            message = ("所选主模型不在当前预置的已安装模型目录中。" if code == "model_not_found"
+                       else "所选主模型匹配到多个文件，请提供完整文件名。")
+            raise AgentAPIError(code, message, 409, {"requested": requested, "candidates": candidates})
+        resolved = str(matches[0].get("name") or "").strip()
+        if not resolved:
+            raise AgentAPIError("model_not_found", "所选主模型没有可用文件名。", 409)
+        return resolved
+
     def models(self, request, context):
         node = None
         if request.preset_id:
@@ -1402,6 +1429,10 @@ class AgentService:
                 plan.update({"theme": spec["theme"], "task_method": spec["task_method"]})
             node = self._node(entry, spec, request, plan)
             node, _ = self._apply_profile(node, request, context, profile)
+            if request.base_model:
+                resolved_model = self._resolve_base_model(request, node, context)
+                node.setdefault("models_config", {}).setdefault("overrides", {})["base_model"] = resolved_model
+                plan["base_model"] = resolved_model
             if spec.get("prompt_policy", {}).get("mode") == "preset_fixed":
                 fixed = spec["prompt_policy"]["value"]
                 if not fixed:
@@ -1449,6 +1480,17 @@ class AgentService:
             except ValueError as exc:
                 raise AgentAPIError("invalid_parameter", str(exc), 422) from exc
         plan["model_status"] = "ready" if status.get("ready") else "missing"
+        if request.expected_model_fingerprint:
+            actual_fingerprint = self._public_model_status(
+                status, context, plan["preset"], spec["theme"], node,
+            ).get("model_fingerprint", "")
+            if actual_fingerprint != request.expected_model_fingerprint:
+                raise AgentAPIError(
+                    "model_requirements_changed",
+                    "模型要求已变化，请重新预览并确认主模型。",
+                    409,
+                    {"model_fingerprint": actual_fingerprint},
+                )
         requirements = list(plan.get("interaction_requirements") or [])
         refs = {item["ref"]: source for item, source in zip(manifest, request.inputs)}
         if "mask" in requirements and any(refs[binding["ref"]].mask_asset_id for binding in plan.get("media_bindings", []) if binding["slot"] == "scene_canvas_image"):
