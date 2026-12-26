@@ -88,6 +88,9 @@ def _header(path):
 
 def _layout(meta, ctx, settings, strata):
     arch = meta.get("general.architecture")
+    if strata and arch == "muse-glimmer":
+        # Glimmer has a sliding ring, not Qwen's recurrent blocks and sparse index.
+        return None
     def number(key, default=0):
         value = meta.get(f"{arch}.{key}", default)
         return value if type(value) is int and 0 <= value <= 1048576 else 0
@@ -128,8 +131,29 @@ def _inventory(tensors, blocks, strata):
     return weights, experts, ple, embedded
 
 
+def _glimmer_plan(spec, tensors, hardware, vision, draft):
+    """Muse-Glimmer 1.5 30B, one sequence. Placement is only known after the CUDA prescan."""
+    cfg, ctx = spec.get("tuning", {}), max(4096, spec["context_size"])
+    # glimmer_planner.hpp: 2 KV heads x 128 channels x K/V, including quantization scales.
+    row = {"fp16": 1024, "q8_0": 544, "q5_0": 352, "q4_1": 320, "q4_0": 288, "nvfp4": 288}
+    fmt = cfg.get("kv", "auto")
+    global_rows = (288, 1024) if fmt == "auto" else (row[fmt], row[fmt])
+    # In single-sequence mode automatic SWA stays FP16, even if global KV is quantized.
+    swa_row = row["q8_0"] if cfg.get("kv_swa") == "q8_0" else row["fp16"]
+    chunk = cfg.get("prefill")
+    chunks = (chunk, chunk) if chunk else (128, 4096)
+    full = [13 * ctx * size for size in global_rows]
+    sliding = [39 * min(ctx, 2048 + n) * swa_row for n in chunks]
+    weights = sum(tensors.values()) + (draft if spec.get("drafting") != "off" else 0)
+    return dict(hardware, weights=weights, vision=vision, glimmer=True, global_kv=full, sliding_kv=sliding,
+                kv_layers=cfg.get("kv_layers"), elastic=bool(cfg.get("elastic")),
+                recommendation={"reason": "architecture"})
+
+
 def plan(spec, meta, tensors, hardware, vision=0, draft=0, *, inventory=None):
     strata = spec.get("engine", "strata") == "strata"
+    if strata and meta.get("general.architecture") == "muse-glimmer":
+        return _glimmer_plan(spec, tensors, hardware, vision, draft)
     cfg, ctx = spec.get("tuning", {}), spec["context_size"]
     layout = _layout(meta, ctx, cfg, strata)
     result = dict(hardware, vision=vision)
