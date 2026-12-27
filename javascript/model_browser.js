@@ -33,6 +33,12 @@
         ['sd3', { en: 'SD3', cn: 'SD3' }],
         ['sd2', { en: 'SD2', cn: 'SD2' }],
         ['flux', { en: 'Flux', cn: 'Flux' }],
+        ['krea2', { en: 'Krea2', cn: 'Krea2' }],
+        ['minimax_h3', { en: 'MiniMax H3', cn: 'MiniMax H3' }],
+        ['moss', { en: 'MOSS', cn: 'MOSS' }],
+        ['ideogram46', { en: 'Ideogram 4.6', cn: 'Ideogram 4.6' }],
+        ['minimax_music3', { en: 'MiniMax Music 3', cn: 'MiniMax Music 3' }],
+        ['yue2', { en: 'YuE2', cn: 'YuE2' }],
         ['wan', { en: 'Wan', cn: 'Wan' }],
         ['ltx2', { en: 'LTX', cn: 'LTX' }],
         ['anima', { en: 'Anima', cn: 'Anima' }],
@@ -1136,7 +1142,8 @@
         try {
             const result = await postJson('/model-browser/inspect-arch', {
                 type: item.type,
-                name: item.name
+                name: item.name,
+                replace_manual: true
             });
             if (!operationCurrent(operation)) return;
             replaceItem(result.item);

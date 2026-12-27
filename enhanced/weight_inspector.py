@@ -378,7 +378,89 @@ def _make_key_signature(keys: List[str]) -> Dict[str, Any]:
     }
 
 
+_NAMED_FAMILIES = {
+    "krea2": r"krea[\s_.-]*2(?!\d)",
+    "minimax_h3": r"(?:mini[\s_.-]*max[\s_.-]*)?h3(?![a-z0-9])",
+    "moss": r"moss(?![a-z0-9])",
+    "ideogram46": r"ideogram[\s_.-]*4[._-]?6(?!\d)",
+    "minimax_music3": r"(?:mini[\s_.-]*max[\s_.-]*)?music[\s_.-]*3(?![a-z0-9])",
+    "yue2": r"yue[\s_.-]*2(?![a-z0-9])",
+}
+
+
+def named_arch_family(text: str) -> Optional[str]:
+    for family, pattern in _NAMED_FAMILIES.items():
+        if re.search(r"(?<![a-z0-9])" + pattern, text, re.I):
+            return family
+    return None
+
+
+def _structural_arch_family(keys: List[str]) -> Optional[str]:
+    # Keep each checkpoint signature within one namespace, as in Comfy's model_detection.
+    tensors = set(keys)
+    for prefix in ("", "diffusion_model.", "model.diffusion_model.", "transformer.", "model."):
+        def has(*names: str) -> bool:
+            return all(prefix + name in tensors for name in names)
+
+        if has("txtfusion.projector.weight", "first.weight"):
+            return "krea2"
+        if has("shared_block_modulation.weight", "layers.0.proj.ffn_up_gate.weight"):
+            return "moss"
+        if (has("video_patch_proj.weight", "condition_proj.weight", "final_layer.video_out.weight",
+                "blocks.0.attn.q_norm.weight", "blocks.0.attn.qkv_proj.weight",
+                "blocks.0.mlp.fc1.weight", "rope.inv_freq")
+                and (has("adaln_t_table") or has("time_embedder.proj_in.weight", "time_embedder.proj_out.weight"))
+                and (not has("audio_patch_proj.weight") or has("final_layer.audio_out.weight"))):
+            return "minimax_h3"
+        if has("embed_image_indicator.weight", "final_layer.linear.weight", "ref_latent_proj.weight"):
+            return "ideogram46"
+        if has("cond_layer_logits", "latent_conditioners.0.weight",
+               "diffusion_transformer.transformer.layers.0.self_attn.to_qkv.weight"):
+            return "minimax_music3"
+        if has("vae2llm.weight", "llm2vae.weight", "latent_pos_embed.pe",
+               "model.layers.0.self_attn.qkv_proj.weight", "time_embedder.mlp.0.weight"):
+            return "yue2"
+        if has("txtfusion.projector.diff"):
+            return "krea2"
+        if has("character.lam", "role", "draw.layers.0.q.A", "read.layers.0.ffn_up_gate.B"):
+            return "moss"
+
+    # Partial LoRAs may start at any block. Require related projections in the same block.
+    targets = set()
+    for key in tensors:
+        if ".lora_" not in key:
+            continue
+        target, _, suffix = key.rpartition(".lora_")
+        if suffix.lower().removesuffix(".weight") in {"a", "b", "up", "down"}:
+            targets.add(target)
+    for target in targets:
+        if target.endswith(".proj.ffn_up_gate") and re.search(r"(?:^|\.)layers\.\d+\.proj\.ffn_up_gate$", target):
+            proj = target.removesuffix("ffn_up_gate")
+            if all(proj + part in targets for part in ("ffn_down", "q", "k", "v", "o")):
+                return "moss"
+        elif target.endswith(".attn.gate") and re.search(r"(?:^|\.)txtfusion\.(?:layerwise|refiner)_blocks\.\d+\.attn\.gate$", target):
+            if all(target.removesuffix("gate") + part in targets for part in ("wq", "wk", "wv")):
+                return "krea2"
+        elif target.endswith(".attn.to_gate") and re.search(r"(?:^|\.)text_fusion\.(?:layerwise|refiner)_blocks\.\d+\.attn\.to_gate$", target):
+            if all(target.removesuffix("to_gate") + part in targets for part in ("to_q", "to_k", "to_v")):
+                return "krea2"
+        elif target.endswith(".attn.qkv_proj"):
+            match = re.fullmatch(r"(.*\.)?token_refiner\.blocks\.\d+\.attn\.qkv_proj", target)
+            if match and target.removesuffix("attn.qkv_proj") + "mlp.fc1" in targets:
+                root = match.group(1) or ""
+                if any(t.startswith(root + "blocks.") and t.endswith(".attn.qkv_proj") for t in targets):
+                    return "minimax_h3"
+    return None
+
+
 def _infer_arch_family_from_keys(keys: List[str], metadata: Dict[str, Any]) -> str:
+    family = _structural_arch_family(keys)
+    if family:
+        return family
+    for key in ("modelspec.architecture", "ss_base_model_version", "ss_sd_model_name"):
+        family = named_arch_family(str((metadata or {}).get(key) or ""))
+        if family:
+            return family
     hint_arch: Optional[str] = None
     for v in (metadata or {}).values():
         try:
@@ -606,6 +688,9 @@ def _infer_arch_family_from_filename(path: str) -> str:
     parent = os.path.basename(os.path.dirname(p)).lower()
     s = f"{parent} {base}"
 
+    family = named_arch_family(base) or named_arch_family(parent)
+    if family:
+        return family
     if "sdpose" in s:
         return "sdpose"
     if _looks_like_anima_text(s):
@@ -734,7 +819,7 @@ def inspect_weight_file(
         signature = _make_key_signature(keys)
         arch_family = _infer_arch_family_from_keys(keys, metadata)
         arch_family_from_filename = _infer_arch_family_from_filename(path_abs)
-        if arch_family_from_filename == "newbie":
+        if arch_family_from_filename == "newbie" and arch_family not in _NAMED_FAMILIES:
             arch_family = "newbie"
         elif arch_family == "unknown" and arch_family_from_filename != "unknown":
             arch_family = arch_family_from_filename
@@ -788,7 +873,7 @@ def inspect_weight_file(
         signature = _make_key_signature(keys)
         arch_family = _infer_arch_family_from_keys(keys, {})
         arch_family_from_filename = _infer_arch_family_from_filename(path_abs)
-        if arch_family_from_filename == "newbie":
+        if arch_family_from_filename == "newbie" and arch_family not in _NAMED_FAMILIES:
             arch_family = "newbie"
         elif arch_family == "unknown" and arch_family_from_filename != "unknown":
             arch_family = arch_family_from_filename

@@ -20,6 +20,7 @@ import urllib.request
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from PIL import Image, ImageOps
+from enhanced.weight_inspector import named_arch_family
 
 import modules.config as config
 import modules.flags as flags
@@ -58,6 +59,12 @@ ARCH_FAMILY_CHOICES = (
     "sd3",
     "sd2",
     "flux",
+    "krea2",
+    "minimax_h3",
+    "moss",
+    "ideogram46",
+    "minimax_music3",
+    "yue2",
     "wan",
     "ltx2",
     "anima",
@@ -719,7 +726,8 @@ def _inspector_summary(result: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @_metadata_locked
-def _persist_arch_family_for_item(item: Dict[str, Any], arch_family: str, source: str, inspector_result: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _persist_arch_family_for_item(item: Dict[str, Any], arch_family: str, source: str,
+                                  inspector_result: Optional[Dict[str, Any]] = None, *, replace_manual: bool = False) -> Dict[str, Any]:
     if not _architecture_manageable_item(item):
         raise ValueError("this model type cannot store architecture classification")
     value = str(arch_family or "").strip().lower() or "unknown"
@@ -732,6 +740,10 @@ def _persist_arch_family_for_item(item: Dict[str, Any], arch_family: str, source
     model_path = str(item.get("path") or "").strip()
     data = _load_models_info()
     entry = data.get(key)
+    # Recheck under the metadata lock in case a user saved while the header was being read.
+    if (isinstance(entry, dict) and entry.get("arch_family_source") == "manual"
+            and source != "manual" and not replace_manual):
+        return entry
     if not isinstance(entry, dict):
         entry = {}
         data[key] = entry
@@ -760,6 +772,9 @@ def _arch_family_from_base_model(value: Any) -> str:
     text = str(value or "").strip().lower().replace("_", "-")
     if not text:
         return "unknown"
+    family = named_arch_family(text)
+    if family:
+        return family
     if "anima" in text:
         return "anima"
     if "z-image" in text or "zimage" in text:
@@ -787,10 +802,17 @@ def _inspect_and_persist_architecture(
     item: Dict[str, Any],
     remote_base_model: Any = "",
     preserve_existing: bool = True,
+    replace_manual: bool = False,
 ) -> Tuple[Dict[str, Any], str, str]:
     current = str(item.get("arch_family") or "").strip().lower()
-    if preserve_existing and current and current != "unknown":
-        return {}, current, str(item.get("arch_family_source") or "cached")
+    source = str(item.get("arch_family_source") or "cached").strip().lower()
+    if source == "manual" and not replace_manual:
+        return {}, current or "unknown", source
+    stale = source in {"weight_inspector", "name_rule", "builtin_model_arch_family_cache"} and (
+        item.get("arch_family_algo") != config.ARCH_FAMILY_ALGO
+    )
+    if preserve_existing and current and current != "unknown" and not stale:
+        return {}, current, source
     import enhanced.weight_inspector as weight_inspector
 
     result = weight_inspector.inspect_weight_file(
@@ -807,8 +829,8 @@ def _inspect_and_persist_architecture(
     if arch_family == "unknown" and remote_family != "unknown":
         arch_family = remote_family
         source = "civitai"
-    _persist_arch_family_for_item(item, arch_family, source, result)
-    return result, arch_family, source
+    saved = _persist_arch_family_for_item(item, arch_family, source, result, replace_manual=replace_manual)
+    return result, saved.get("arch_family", arch_family), saved.get("arch_family_source", source)
 
 
 def _format_size(size: Any) -> str:
@@ -1528,7 +1550,9 @@ def inspect_arch_family(payload: Optional[Dict[str, Any]] = None) -> Dict[str, A
     if not is_model_path_allowed(model_path):
         return {"ok": False, "error": "model file is missing or outside model directories", "item": item}
     try:
-        result, arch_family, source = _inspect_and_persist_architecture(item, preserve_existing=False)
+        result, arch_family, source = _inspect_and_persist_architecture(
+            item, preserve_existing=False, replace_manual=payload.get("replace_manual") is True
+        )
     except Exception as exc:
         return {"ok": False, "error": f"architecture inspection failed: {type(exc).__name__}: {exc}", "item": item}
 

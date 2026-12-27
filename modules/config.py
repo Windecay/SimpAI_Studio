@@ -26,7 +26,7 @@ from modules.flags import OutputFormat, Performance
 from enhanced.logger import format_name
 from enhanced.simpleai import init_modelsinfo, get_path_in_user_dir
 logger = logging.getLogger(format_name(__name__))
-ARCH_FAMILY_ALGO = 4
+ARCH_FAMILY_ALGO = 5
 ARCH_FAMILY_CATALOGS = {"checkpoints", "diffusion_models", "loras", "vae", "unet"}
 _logged_config_info_keys = set()
 
@@ -1890,6 +1890,11 @@ def _get_filter_profile_key(engine: str, task_method: Optional[str] = None) -> s
 
 
 def _get_filter_arch_families(engine: str, task_method: Optional[str] = None) -> Optional[set]:
+    from enhanced.weight_inspector import named_arch_family
+
+    family = named_arch_family(f"{engine} {task_method or ''}")
+    if family:
+        return {family}
     profile_key = _get_filter_profile_key(engine, task_method)
     mapping = {
         "SD3x": {"sd3"},
@@ -2018,6 +2023,10 @@ def _apply_builtin_model_arch_family_cache(models_root: str) -> None:
             continue
         entry = data.get(resolved_key)
         if not isinstance(entry, dict):
+            continue
+        source = str(entry.get("arch_family_source") or "").strip().lower()
+        if source == "manual" or (source == "weight_inspector" and entry.get("arch_family_algo") == ARCH_FAMILY_ALGO
+                                  and entry.get("arch_family") not in (None, "", "unknown")):
             continue
         arch_family = str(cache_entry.get("arch_family") or "").strip().lower()
         if not arch_family or arch_family == "unknown":
@@ -2192,7 +2201,7 @@ def _ensure_weight_inspector_cache_for_keys(models_root: str, model_keys: List[s
         entry = data.get(resolved_key)
         if not isinstance(entry, dict):
             continue
-        if "file" not in entry:
+        if "file" not in entry or str(entry.get("arch_family_source") or "").strip().lower() == "manual":
             continue
 
         _, resolved_model_name = resolved_key.split("/", 1)
@@ -2308,12 +2317,12 @@ def _refine_names_by_catalog(
     base_model: Optional[str] = None,
 ) -> List[str]:
     names = [_normalize_model_name(n) for n in names]
-    if catalog == "loras":
-        folder_scope = _lora_folder_scope(engine, task_method, base_model)
-        if folder_scope:
-            return _filter_loras_by_folder(names, folder_scope)
-
-    families = _get_filter_arch_families(engine, task_method)
+    folder_scope = _lora_folder_scope(engine, task_method, base_model) if catalog == "loras" else None
+    if folder_scope:
+        names = _filter_loras_by_folder(names, folder_scope)
+        families = {"z_image" if folder_scope == "zimage" else folder_scope}
+    else:
+        families = _get_filter_arch_families(engine, task_method)
     if not families:
         return names
     families = {str(item).lower() for item in families}
