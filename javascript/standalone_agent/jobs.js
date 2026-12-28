@@ -1284,16 +1284,20 @@
         const completed = job.state === "done" && job.assets?.length
             ? t(delivered ? "Result added to chat" : "Generation completed.") : "";
         const retryable = job.state === "paused" && job.can_retry !== false;
+        const recovery = job.recovery_phase === "reconnecting" ? t("Reconnecting to Studio and resuming the existing task") :
+            job.recovery_phase === "retrying" ? t("Waiting to reconnect to Studio · attempt {n}").replace("{n}", job.recovery_attempts || 1) :
+            job.recovery_phase === "resubmitting" ? t("Restoring the task with the same request") :
+            job.recovery_phase === "reconnected" ? t("Existing Studio task resumed") : "";
         const label = job.state === "planning" && job.inference?.retry_limit ?
             t("Prompt truncated. Retrying with up to {n} tokens.").replace("{n}", job.inference.retry_limit) :
-            job.draft_stopped ? t("Draft cancelled. Nothing was submitted.") :
+            (recovery || (job.draft_stopped ? t("Draft cancelled. Nothing was submitted.") :
             job.cancelled ? t(job.run_state === "finished" ? "Batch stopped. Completed images kept." : "Generation cancelled by Studio.") :
             job.cancel_requested ? t("Stopping generation · Waiting for Studio") :
             completed || (retryable ? t("Failed, retry available") :
             job.state === "stopped" && job.assets?.length && job.percent === 1 ? t("Review stopped. Results are available.") :
             job.position ? `${t("Queued")} · ${job.position}` : queued ? t("Queued") :
             job.state === "waiting" && job.run_state === "submitted" ? t("Submitted · Awaiting progress") :
-            t((cloud && cloudStates[job.state]) || (direct && workflowStates[job.state]) || states[job.state]) + percent);
+            t((cloud && cloudStates[job.state]) || (direct && workflowStates[job.state]) || states[job.state]) + percent)));
         const status = node("div", label, "job-state job-status");
         status.setAttribute("role", "status");
         row.dataset.state = job.state;
@@ -1356,7 +1360,9 @@
         if (job.state === "waiting" && job.preview_id) row.append(samplingFigure(job));
         if (job.followup) row.append(node("div", t("Next step") + ": " + job.followup, "job-state"));
         if (direct && (job.problem || job.repair_count)) row.append(repairReport(job));
-        if (job.error && !job.can_repair && !["uncertain","failed"].includes(job.state)) {
+        const recovering = ["waiting","confirmed"].includes(job.state) &&
+            ["reconnecting","retrying","resubmitting","reconnected"].includes(job.recovery_phase);
+        if (job.error && !job.can_repair && !["uncertain","failed"].includes(job.state) && !recovering) {
             const reason = job.error === "output_limit" && !job.run_token && !job.assets?.length
                 ? t("The prompt reached the output limit. Shorten the request or plan it in sections.")
                 : job.error === "prompt_too_long" ? t("The prompt exceeds 16,000 characters. Shorten the request.")

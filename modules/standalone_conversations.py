@@ -259,6 +259,17 @@ def _conversation(body, default):
             if not isinstance(goal, dict) or not goal.get("turn"):
                 raise ValueError("goal")
             record["goal"] = dict(text=standalone_goal.objective(goal.get("text")), turn=text(goal["turn"], 100))
+        if "branch" in body:
+            branch = body["branch"]
+            if not isinstance(branch, dict) or set(branch) != {"parent_id", "turn_id", "created_at"}:
+                raise ValueError("branch")
+            parent_id = text(branch["parent_id"], 80)
+            turn_id = text(branch["turn_id"], 100)
+            created_at = branch["created_at"]
+            if (not parent_id or "/" in parent_id or "\\" in parent_id
+                    or type(created_at) is not int or not 0 <= created_at < 2**53):
+                raise ValueError("branch")
+            record["branch"] = {"parent_id": parent_id, "turn_id": turn_id, "created_at": created_at}
         # Full access is a live tab decision, never an archive preference.
         if body.get("permission") in ("read", "auto"):
             record["permission"] = body["permission"]
@@ -321,6 +332,11 @@ class Conversations:
                 chat TEXT, ref TEXT, data BLOB NOT NULL, PRIMARY KEY(chat, ref))""")
             db.execute("""CREATE TABLE IF NOT EXISTS chat_tasks (
                 chat TEXT, request TEXT, result BLOB, PRIMARY KEY(chat, request))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_task_events (
+                chat TEXT, request TEXT, sequence INTEGER, created INTEGER, data BLOB NOT NULL,
+                PRIMARY KEY(chat, request, sequence))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS chat_task_events_created
+                         ON chat_task_events(chat, request, sequence)""")
             db.execute("CREATE TABLE IF NOT EXISTS workspace_names (chat TEXT PRIMARY KEY, name TEXT UNIQUE)")
             db.execute("CREATE TABLE IF NOT EXISTS chat_projects (chat TEXT PRIMARY KEY, metadata BLOB NOT NULL)")
             # Browser directory handles are scoped to an origin and this archive.
@@ -386,6 +402,66 @@ class Conversations:
             if not db.execute("UPDATE chat_tasks SET result=? WHERE chat=? AND request=? AND result IS NULL",
                               (_seal(result), chat, request)).rowcount:
                 raise RevisionConflict()
+
+    def record_task_event(self, chat, request, sequence, snapshot):
+        """Persist a safe turn checkpoint without exposing transient tool payloads."""
+        if (not isinstance(chat, str) or not isinstance(request, str)
+                or type(sequence) is not int or sequence < 1 or not isinstance(snapshot, dict)):
+            raise ValueError("task_event")
+        payload = _seal(snapshot)
+        with closing(sqlite3.connect(self.path, timeout=4)) as db, db:
+            db.execute("""INSERT OR REPLACE INTO chat_task_events
+                          (chat, request, sequence, created, data) VALUES (?,?,?,?,?)""",
+                       (chat, request, sequence, time.time_ns(), payload))
+
+    def read_task_events(self, chat, request, after=0, limit=128):
+        """Read persisted checkpoints after an opaque sequence cursor."""
+        if (not isinstance(chat, str) or not isinstance(request, str)
+                or type(after) is not int or after < 0
+                or type(limit) is not int or not 1 <= limit <= 512):
+            raise ValueError("task_event")
+        with closing(sqlite3.connect(self.path, timeout=4)) as db:
+            rows = db.execute("""SELECT sequence, data FROM chat_task_events
+                                 WHERE chat=? AND request=? AND sequence>?
+                                 ORDER BY sequence LIMIT ?""",
+                              (chat, request, after, limit)).fetchall()
+        return [{"sequence": sequence, **_open(data)} for sequence, data in rows]
+
+    def recover_unfinished_tasks(self):
+        """Seal tasks left without a result when the Agent process was restarted."""
+        recovered = 0
+        with closing(sqlite3.connect(self.path, timeout=4)) as db, db:
+            rows = db.execute("""SELECT c.id, c.data, t.request
+                                 FROM chats c JOIN chat_tasks t ON t.chat=c.id
+                                 WHERE t.result IS NULL""").fetchall()
+            for chat, blob, request in rows:
+                try:
+                    record = _open(blob)
+                    turns = record.get("turns", [])
+                    if not self._pending(record, request):
+                        continue
+                    checkpoint = db.execute(
+                        """SELECT data FROM chat_task_events
+                           WHERE chat=? AND request=?
+                           ORDER BY sequence DESC LIMIT 1""",
+                        (chat, request),
+                    ).fetchone()
+                    snapshot = _open(checkpoint[0]) if checkpoint else {}
+                    candidate = snapshot.get("answer") if isinstance(snapshot, dict) else None
+                    answer = _turn(candidate if isinstance(candidate, dict) else turns[-1])
+                    answer["incomplete"] = True
+                    answer["diagnostic"] = {"code": "interrupted", "request": request}
+                    result = {"answer": answer, "error": "interrupted"}
+                    memory = snapshot.get("memory") if isinstance(snapshot, dict) else None
+                    if memory:
+                        result["memory"] = memory
+                    if db.execute("""UPDATE chat_tasks SET result=?
+                                     WHERE chat=? AND request=? AND result IS NULL""",
+                                  (_seal(result), chat, request)).rowcount:
+                        recovered += 1
+                except (ConnectionError, ValueError, TypeError, KeyError):
+                    continue
+        return recovered
 
     def _merge_task(self, db, key, record):
         turns = record["turns"]
@@ -518,6 +594,7 @@ class Conversations:
                     raise RevisionConflict()
                 db.execute("DELETE FROM story_states WHERE chat=?", (key,))
                 db.execute("DELETE FROM chat_tasks WHERE chat=?", (key,))
+                db.execute("DELETE FROM chat_task_events WHERE chat=?", (key,))
                 db.execute("DELETE FROM workspace_names WHERE chat=?", (key,))
                 db.execute("DELETE FROM chat_projects WHERE chat=?", (key,))
                 return {"ok": True}

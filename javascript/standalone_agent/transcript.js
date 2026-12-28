@@ -12,6 +12,7 @@ const transcript = (() => {
         file:"M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h4",
         edit:"M13 6l5 5 M5 15 16 4a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19l-6 2z",
         rewind:"M9 4 3 10l6 6M4 10h10a7 7 0 0 1 7 7v3",
+        branch:"M7 3v18 M7 3h7a4 4 0 0 1 0 8H7 M7 11h7a4 4 0 0 1 0 8H7",
         search:"M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0 M15 15l6 6",
         tool:"M4 5h16v14H4z M7 9l3 3-3 3 M13 15h4",
         copy:"M9 9h11v12H9z M15 6V3H4v12h2",
@@ -147,7 +148,7 @@ const transcript = (() => {
         if (result && stream.live?.name === result.name) {
             if (result.detail) stream.live.detail = result.detail;
             if (result.byteRange) stream.live.byteRange = result.byteRange;
-            if (result.code && (result.name === "studio_plan" || result.name.startsWith("workspace.files."))) {
+            if (result.code) {
                 stream.live.issue = result.code;
             }
             if (["run_command","run_workspace_tests"].includes(result.name)) commandReview.finish(stream.live, result);
@@ -167,7 +168,10 @@ const transcript = (() => {
             Object.assign(entry, {operation:result.operation, lines:result.lines, path:result.path});
             if (result.operation === "created") Object.assign(entry, {added:result.lines, removed:0});
             else if (counts) Object.assign(entry, counts);
-        } else if (!result.ok && result.error) entry.error = t(result.error);
+        } else if (!result.ok) {
+            if (result.code) entry.issue = result.code;
+            if (result.error) entry.error = t(result.error);
+        }
         // The browser has verified this operation, even if sending the receipt later fails.
         complete(stream, result.ok ? "done" : "failed");
     }
@@ -267,6 +271,10 @@ const transcript = (() => {
             body.append(node("code", entry.name));
             if (entry.ms != null) body.append(node("span", duration(entry.ms)));
             for (const name of ["path","detail","error"]) if (entry[name]) body.append(node("div", entry[name]));
+            if (entry.issue && !entry.error && !entry.name.startsWith("workspace.files.")
+                && entry.name !== "studio_plan") {
+                body.append(node("div", errors[entry.issue] || entry.issue));
+            }
             if (entry.name === "studio_plan" && Object.hasOwn(errors, entry.issue)) {
                 body.append(node("div", errors[entry.issue]));
             }

@@ -255,7 +255,10 @@ textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;out
 #send:disabled{background:var(--line);color:var(--muted);opacity:1}
 #send.is-stop{background:#be123c;color:#fff1f2}
 #send.is-stop:hover:not(:disabled){background:#e11d48}
-#message{color:var(--error);font-size:14px;margin-bottom:6px}
+#messageBar{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+#message{flex:1;color:var(--error);font-size:14px}
+#messageRetry{flex:none;padding:4px 9px;border:1px solid color-mix(in srgb,var(--error) 45%,var(--line));border-radius:7px;color:var(--error);font-size:13px}
+#messageRetry:hover:not(:disabled){background:color-mix(in srgb,var(--error) 10%,var(--panel))}
 #menu{display:none}
 #create{margin-left:auto;color:var(--accent);background:var(--tint);white-space:nowrap;font-size:14px}
 #create:not([hidden])+#status{margin-left:0}

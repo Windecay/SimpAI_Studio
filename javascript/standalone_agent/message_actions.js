@@ -26,6 +26,20 @@ const messageActions = (() => {
         if (!chat.roleplay && !chat.ticket && plain(item)) {
             if (item.text) actions.append(action("edit", "Edit message", () => open(chat, item, false)));
             actions.append(action("rewind", "Rewind this exchange", () => open(chat, item, true)));
+            actions.append(action("branch", "Branch from here", async event => {
+                const button = event.currentTarget;
+                if (!available(chat, item) || button.disabled) return;
+                button.disabled = true;
+                try {
+                    await archive.branch(chat, item);
+                } catch (error) {
+                    chat.notice = t(error.message === "busy" ? "Wait for the current reply." :
+                        "Could not create the branch. Try again.");
+                    if (current === chat) show(chat);
+                } finally {
+                    button.disabled = false;
+                }
+            }));
             if (item.edited) actions.append(node("span", t("Edited"), "message-edited"));
         }
         if (user && actions.childElementCount) {

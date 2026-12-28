@@ -440,9 +440,11 @@ class Agent:
         with self._queue:
             task = self._tasks.get(request_id)
             if not task or task.chat != chat:
-                return {"position": 0, "state": "idle"}
+                return {"position": 0, "state": "idle", "stage": "idle"}
             position = list(self._waiting).index(request_id) + 1 if request_id in self._waiting else 0
-            return {"position": position, "state": self.state if self.active == request_id else "preparing"}
+            stage = getattr(getattr(task, "trace", None), "data", {}).get("stage") or "preparing"
+            return {"position": position, "state": self.state if self.active == request_id else "preparing",
+                    "stage": stage}
 
     def file_result(self, body):
         reply = workspace.BrowserToolReply.model_validate(body)

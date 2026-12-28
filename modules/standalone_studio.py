@@ -115,6 +115,8 @@ class Studio:
         self.scopes = None
         self.authorization = None
         self.pairing = None
+        self.queue_url = ""
+        self.instance_id = ""
 
     def connect(self, *, refresh=False):
         with self.lock:
@@ -129,9 +131,22 @@ class Studio:
                 if caps.get("service") != "SimpAI Studio" or not caps.get("tool_index_url"):
                     raise ConnectionError("incompatible_studio")
                 self.index = caps["tool_index_url"]
+                self.queue_url = caps.get("queue_url") or ""
                 self.reads = None
                 self.operations = frozenset()
                 self.calls.clear()
+            if self.queue_url:
+                # The queue instance changes when Studio restarts. Keep it
+                # separate from the user identity so persisted Agent jobs can
+                # explicitly enter the recovery path and poll their original
+                # run_id again without submitting a duplicate run.
+                try:
+                    separator = "&" if "?" in self.queue_url else "?"
+                    queue = self.client.call("GET", self.queue_url + separator + "scope=user&limit=1")
+                    instance = queue.get("instance_id")
+                    self.instance_id = instance if isinstance(instance, str) else ""
+                except (ConnectionError, KeyError, TypeError):
+                    self.instance_id = ""
             return fingerprint(self.client.identity)
 
     def require_upload(self):

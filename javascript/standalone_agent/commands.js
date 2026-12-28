@@ -89,13 +89,14 @@ const commandReview = (() => {
         }
         const actions = node("div", "", "command-actions");
         const reject = node("button", t("Decline"));
+        const stop = node("button", t("Decline and stop"), "command-stop");
         const allow = node("button", t("Run once"), "command-allow");
         if (proposal.proof && !binding) {
             allow.disabled = true;
             issue.textContent = t("The local folder is no longer connected.");
         }
-        reject.type = allow.type = "button";
-        actions.append(node("span", t("Timeout: {n}s").replace("{n}", proposal.timeout)), reject, allow);
+        reject.type = stop.type = allow.type = "button";
+        actions.append(node("span", t("Timeout: {n}s").replace("{n}", proposal.timeout)), reject, stop, allow);
         card.append(why, line, binary, editor, warning);
         if (proposal.expires_at) card.append(node("p", deadlineLabel(proposal)));
         if (!preference.hidden) card.append(preference);
@@ -107,7 +108,7 @@ const commandReview = (() => {
                 stream.commandCard === card && chat === current && card.isConnected;
         }
         const signature = path => JSON.stringify([path,proposal.argv,proposal.timeout]);
-        async function decide(yes, auto = false, policyPath = "") {
+        async function decide(yes, auto = false, policyPath = "", stopAfter = false) {
             if (!currentRequest() || directory.disabled || (yes && proposal.proof && !binding)) return;
             const path = directory.value.trim();
             if (yes && !path) {
@@ -116,7 +117,7 @@ const commandReview = (() => {
                 directory.focus();
                 return;
             }
-            reuse.disabled = directory.disabled = allow.disabled = reject.disabled = true;
+            reuse.disabled = directory.disabled = allow.disabled = reject.disabled = stop.disabled = true;
             issue.textContent = "";
             const submit = async () => {
                 const rule = controls.automatic(stream, chat, proposal);
@@ -137,14 +138,33 @@ const commandReview = (() => {
                 if (yes && proposal.reusable && reuse.checked) binding?.remember(signature(path));
                 card.remove();
                 if (stream.commandCard === card) stream.commandCard = null;
+                if (stopAfter) {
+                    stream.stopping = true;
+                    if (current === chat) {
+                        stopping = true;
+                        update();
+                        transcript.refresh(stream, true);
+                    }
+                    try {
+                        await request("/cancel", {chat:chat.id, request_id:stream.id});
+                    } catch {
+                        if (current === chat && streams.get(chat) === stream) {
+                            stream.stopping = false;
+                            stopping = false;
+                            update();
+                            transcript.refresh(stream, true);
+                        }
+                    }
+                }
             } catch (error) {
                 if (binding) editor.open = true;
                 issue.textContent = t(messages[error.message] || "Could not confirm this request. Check the folder and try again.");
-                reuse.disabled = directory.disabled = allow.disabled = reject.disabled = false;
+                reuse.disabled = directory.disabled = allow.disabled = reject.disabled = stop.disabled = false;
             }
         }
         allow.onclick = () => decide(true);
         reject.onclick = () => decide(false);
+        stop.onclick = () => decide(false, false, "", true);
         const automatic = controls.automatic(stream, chat, proposal);
         if (automatic && !allow.disabled) {
             directory.value = automatic;

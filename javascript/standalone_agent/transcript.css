@@ -81,6 +81,7 @@
 .command-actions { display: flex; align-items: center; gap: 10px; }
 .command-actions span { margin-right: auto; }
 .command-review .command-allow { color: var(--on-primary); background: var(--action-fill,var(--primary)); font-weight: 600; }
+.command-review .command-stop { color: var(--error); }
 .run-status { margin-top: 8px; }
 @media (prefers-reduced-motion: no-preference) {
   .run-spinner { animation: run-spin 1.1s linear infinite; }

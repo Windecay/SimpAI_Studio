@@ -11,6 +11,7 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+AGENT_VERSION = "1.0.2"
 sys.path.insert(0, str(ROOT))
 WEB = ROOT / "javascript" / "standalone_agent"
 STATIC = {
@@ -153,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(agent.monitor.snapshot(agent))
         elif self.path == "/status":
             background = getattr(self.server, "background", None)
-            self.reply({"agent_version": "1.0.0", "model": agent.model, "state": agent.state, "vision": agent.vision, "context": agent.ctx,
+            self.reply({"agent_version": AGENT_VERSION, "model": agent.model, "state": agent.state, "vision": agent.vision, "context": agent.ctx,
                         "engine": agent.engine, "background": background.active() if background else {},
                         "folder_owner": self.server.conversations.folder_owner,
                         "reasoning_efforts": agent.reasoning_efforts,
@@ -299,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(exc.code, 409)
             except (sqlite3.Error, OSError):
                 return self.error("storage_failed", 503)
-        if self.path not in ("/chat", "/task-resume", "/task-reply", "/workspace", "/resources", "/cancel", "/jobs", "/missions", "/image-api", "/position", "/file-result", "/command-decision", "/conversations", "/roleplay", "/skills", "/model-memory") and not api:
+        if self.path not in ("/chat", "/task-resume", "/task-reply", "/task-events", "/workspace", "/resources", "/cancel", "/jobs", "/missions", "/image-api", "/position", "/file-result", "/command-decision", "/conversations", "/roleplay", "/skills", "/model-memory") and not api:
             return self.error("not_found", 404)
         try:
             size = int(self.headers.get("Content-Length", 0))
@@ -435,6 +436,19 @@ class Handler(BaseHTTPRequestHandler):
                 if not turn:
                     return self.error("task_unavailable", 410)
                 return self.follow(turn, None, body.get("folder_id", ""))
+            if self.path == "/task-events":
+                after = body.get("after", 0)
+                limit = body.get("limit", 128)
+                try:
+                    return self.reply({
+                        "chat": chat,
+                        "request_id": rid,
+                        "events": self.server.background.events(chat, rid, after, limit),
+                    })
+                except ValueError:
+                    return self.error("invalid_request")
+                except (sqlite3.Error, OSError):
+                    return self.error("storage_failed", 503)
             if self.path == "/cancel":
                 if not agent.cancel_turn(rid, chat):
                     return self.error("not_active", 409)

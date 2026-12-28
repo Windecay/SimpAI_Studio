@@ -252,9 +252,13 @@ class Jobs:
             self.studio = self.binding = None
             self.connection_state = "connecting" if base else "offline"
             self.approvals.clear()
-            self.items.clear()
             self._previews.clear()
             self._resource_windows.clear()
+            now = time.time()
+            for job in self.items.values():
+                if job["state"] == "waiting" and job.get("run_id"):
+                    self.change(job, "waiting", recovery_phase="reconnecting",
+                                recovery_attempts=0, recovered_at=now)
             if base:
                 try:
                     if self.direct:
@@ -279,7 +283,6 @@ class Jobs:
                     if self.studio is studio:
                         self.binding = None
                         self.approvals.clear()
-                        self.items.clear()
                         self._previews.clear()
                         self._resource_windows.clear()
             raise
@@ -293,6 +296,8 @@ class Jobs:
                 self.approvals.clear()
                 self._previews.clear()
                 self.authorization = authorization
+            instance_id = getattr(studio, "instance_id", "")
+            instance_id = instance_id if isinstance(instance_id, str) else ""
             if self.binding != binding:
                 self._resource_windows.clear()
                 restored = {}
@@ -314,9 +319,36 @@ class Jobs:
                     elif job["state"] in ("planning", "confirmed", "repairing"):
                         self.change(job, "paused", error="interrupted")
                     elif job["state"] == "waiting":
-                        # A restored run may have finished while the service was down.
-                        # Wait for a fresh backend receipt before counting it as running.
+                        # A restored run may have finished while the service was
+                        # down. Reattach to the original run_id and make the
+                        # recovery visible. Never create a replacement run.
+                        changes = dict(recovery_phase="reconnecting", recovery_attempts=0,
+                                       recovered_at=time.time())
+                        if instance_id:
+                            changes["studio_instance_id"] = instance_id
+                        # Do not advance the journal revision during attachment.
+                        # Another in-memory owner may still be closing its old
+                        # view while this new process is starting. The original
+                        # run_id is already durable, and the next poll commits
+                        # the first authoritative recovery transition.
+                        job.update(changes)
+                        self.due[job["id"]] = time.monotonic()
                         self._watch_job(job, "awaiting" if resources_log.job_phase(self, job) else None)
+            elif instance_id:
+                # The Agent can stay alive while Studio is restarted. The
+                # identity binding remains the same, so detect the process
+                # change from the queue instance and reattach waiting jobs.
+                for job in self.items.values():
+                    if job["state"] != "waiting" or not job.get("run_id"):
+                        continue
+                    previous_instance = job.get("studio_instance_id")
+                    if previous_instance and previous_instance != instance_id:
+                        job.update(recovery_phase="reconnecting", recovery_attempts=0,
+                                   recovered_at=time.time(), studio_instance_id=instance_id)
+                        self.due[job["id"]] = time.monotonic()
+                        self._watch_job(job, "awaiting" if resources_log.job_phase(self, job) else None)
+                    elif not previous_instance:
+                        job["studio_instance_id"] = instance_id
             return binding
 
     def _watch_job(self, job, phase):
@@ -795,7 +827,8 @@ class Jobs:
 
     def public(self):
         with self.lock:
-            fields = ("id", "chat", "state", "run_state", "resource_phase", "percent", "batch_total", "error", "answer", "task", "preset", "instruction",
+            fields = ("id", "chat", "state", "run_state", "resource_phase", "recovery_phase", "recovery_attempts",
+                      "recovered_at", "percent", "batch_total", "error", "answer", "task", "preset", "instruction",
                       "prompt", "snapshot", "frames", "created", "assets", "followup", "choice", "source_turn", "after_turn", "revision",
                       "iteration", "parent_id", "next_id", "goal", "feedback", "verdict", "observation", "suggestion",
                       "assessment_error", "assess_index", "auto_review", "iterate", "parameter_changes", "output_folder",
@@ -807,7 +840,8 @@ class Jobs:
                 if job.get("sample"):
                     # Only the authorized cast editor displays these jobs, never a local chat transcript.
                     continue
-                if job.get("cast") and self.studio.scopes is not None and "characters.read" not in self.studio.scopes:
+                scopes = getattr(self.studio, "scopes", None)
+                if job.get("cast") and scopes is not None and "characters.read" not in scopes:
                     continue
                 data = {k: job[k] for k in fields if k in job}
                 if not any(key in job for key in ("source_turn", "after_turn", "parent_id")):
@@ -823,8 +857,9 @@ class Jobs:
                 if job["state"] == "waiting" and self.backend == "studio" and job.get("run_id"):
                     data["run_token"] = fingerprint(job["run_id"])
                     data["cancel_requested"] = bool(job.get("cancel_requested") or job.get("run_state") in ("cancelling", "canceling"))
-                    data["cancel_scope_required"] = (isinstance(self.studio.scopes, (list, set, tuple))
-                                                     and "runs.cancel" not in self.studio.scopes)
+                    scopes = getattr(self.studio, "scopes", None)
+                    data["cancel_scope_required"] = (isinstance(scopes, (list, set, tuple))
+                                                     and "runs.cancel" not in scopes)
                 if job["state"] == "stopped" and job.get("failure_kind") == "cancelled":
                     data["cancelled"] = True
                 elif job["state"] == "stopped" and self.backend == "studio":
@@ -2221,11 +2256,19 @@ class Jobs:
                 run_state = result.get("state", "submitted")
                 resource = "waiting_gpu" if run_state in ("queued", "pending", "submitted") else "backend_running"
                 commit("waiting", run_id=result["run_id"], status_url=result["status_url"], resumed=time.time(),
-                       run_state=run_state, resource_phase=resource)
+                       run_state=run_state, resource_phase=resource,
+                       studio_instance_id=(getattr(studio, "instance_id", "")
+                                           if isinstance(getattr(studio, "instance_id", ""), str) else ""),
+                       recovery_phase="", recovery_attempts=0, recovered_at=0)
             elif state == "waiting":
                 if time.time() - job["resumed"] > 86400:
                     return commit("paused", error="wait_timeout")
                 result = self._poll(studio, job)
+                if job.get("recovery_phase") in ("reconnecting", "retrying"):
+                    instance_id = getattr(studio, "instance_id", "")
+                    instance_id = instance_id if isinstance(instance_id, str) else job.get("studio_instance_id", "")
+                    self.change(job, "waiting", recovery_phase="reconnected", recovery_attempts=0,
+                                studio_instance_id=instance_id)
                 if result["state"] == "finished":
                     release_error = ""
                     if self.direct:
@@ -2305,6 +2348,22 @@ class Jobs:
         except Exception as exc:
             code = getattr(exc, "code", "inference_failed")
             evidence = {"inference": exc.inference} if isinstance(exc, IncompleteOutput) else {}
+            if state == "waiting" and job.get("run_id") and code == "run_not_found":
+                attempts = int(job.get("recovery_attempts") or 0) + 1
+                if attempts < 3:
+                    self.due[job["id"]] = time.monotonic() + min(30, 2 ** min(attempts, 5))
+                    return commit("waiting", recovery_phase="retrying", recovery_attempts=attempts,
+                                  recovered_at=job.get("recovered_at") or time.time(), error=code)
+                self.due[job["id"]] = time.monotonic()
+                return commit("confirmed", run_id=None, status_url=None, run_state="",
+                              recovery_phase="resubmitting", recovery_attempts=attempts,
+                              recovered_at=job.get("recovered_at") or time.time(), error=code)
+            if state == "waiting" and job.get("run_id") and code in (
+                    "studio_connection_failed", "studio_request_failed", "credential_store_busy"):
+                attempts = int(job.get("recovery_attempts") or 0) + 1
+                self.due[job["id"]] = time.monotonic() + min(30, 2 ** min(attempts, 5))
+                return commit("waiting", recovery_phase="retrying", recovery_attempts=attempts,
+                              recovered_at=job.get("recovered_at") or time.time(), error=code)
             if state == "assessing":
                 return commit("done", iterate=False, assessment_error=code, **evidence)
             if isinstance(exc, workflows.WorkflowProblem) and state in ("planning", "repairing", "confirmed") and (

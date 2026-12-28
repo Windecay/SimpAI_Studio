@@ -11,7 +11,7 @@ from modules.standalone_resources import ChatSpace
 
 
 class Turn:
-    def __init__(self, task, folder, lang, notify=None, title=""):
+    def __init__(self, task, folder, lang, notify=None, title="", archive=None):
         self.task = task
         self.folder = folder
         self.lang = lang
@@ -28,6 +28,7 @@ class Turn:
         self.subscribers = 0
         self.notify = notify
         self.title = title
+        self.archive = archive
         self.question = self.response = None
         self.reply_deadline = 0
         self.interactive = bool(task.project)
@@ -35,9 +36,11 @@ class Turn:
         task.ask = self.ask
 
     def status(self):
+        stage = getattr(getattr(self.task, "trace", None), "data", {}).get("stage") or "preparing"
+        phase = self.last_state if self.last_state not in ("", "running") else stage
         return {"id": self.task.request_id, "waiting": bool(self.approval or self.question),
                 "folder": bool(self.folder) and not self.task.project, "native": bool(self.task.project),
-                "phase": self.last_state or "running"}
+                "phase": phase, "stage": stage}
 
     def report(self, state):
         if self.last_state == state:
@@ -199,6 +202,22 @@ class Turn:
                 self.ended = time.monotonic()
             self.sequence += 1
             self.events.append((self.sequence, event))
+            if self.archive:
+                try:
+                    self.archive.record_task_event(
+                        self.task.chat,
+                        self.task.request_id,
+                        self.sequence,
+                        {
+                            "phase": self.last_state or "running",
+                            "terminal": bool(self.terminal),
+                            "answer": deepcopy(self.answer),
+                            "memory": deepcopy(self.memory),
+                        },
+                    )
+                except Exception:
+                    # Checkpointing must never turn a valid model result into a failed turn.
+                    pass
             self.condition.notify_all()
 
     def read(self, cursor, folder):
@@ -281,6 +300,7 @@ class Background:
         self.agent, self.archive, self.lang = agent, archive, lang
         self.lock = threading.Lock()
         self.turns = {}
+        self.recovered = archive.recover_unfinished_tasks()
 
     def _prune(self):
         finished = sorted((turn.ended, key) for key, turn in self.turns.items() if turn.ended is not None)
@@ -313,7 +333,9 @@ class Background:
                                                   use_chat_space=use_chat_space)
                 if use_chat_space:
                     task.space = ChatSpace(self.archive, chat)
-                turn = self.turns[key] = Turn(task, folder, self.lang, self.agent.notify, title)
+                turn = self.turns[key] = Turn(
+                    task, folder, self.lang, self.agent.notify, title, archive=self.archive
+                )
                 threading.Thread(target=turn.run, args=(self.agent, body, jobs, self.archive),
                                  name="agent-background-turn", daemon=True).start()
                 return turn
@@ -326,6 +348,9 @@ class Background:
         with self.lock:
             self._prune()
             return self.turns.get((chat, rid))
+
+    def events(self, chat, rid, after=0, limit=128):
+        return self.archive.read_task_events(chat, rid, after, limit)
 
     def active(self):
         with self.lock:

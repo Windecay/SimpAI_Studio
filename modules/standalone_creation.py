@@ -190,6 +190,9 @@ _DIAGNOSIS = re.compile(
     r"日志|报错|失败|错误|卡住|没反应|卡在哪|卡在了|排队|队列|还要等|进度|没出图|没生成|"
     r"没动静|查一下状态|超时|崩了|显存不足|为什么没|怎么没|"
     r"\b(?:logs?|errors?|failed|failure|stuck|queued?|progress|timeout|oom|diagnose)\b", re.I)
+_GENERATION_STATUS_CONTEXT = re.compile(
+    r"生图|出图|生成|渲染|图片|图像|视频|任务卡|Studio|Comfy(?:UI|D)?|"
+    r"\b(?:image|video|generation|render)\b", re.I)
 _ATTACHMENT_PROBLEM = re.compile(
     r"unsupported_task|请选择可用的(?:图片|视频|音频)|(?:一直|反复|总是|还在)提示.{0,12}选择.{0,8}(?:图|视频|音频|素材)|"
     r"(?:没(?:有)?|未)(?:发现|识别|检测|读取|收到|找到)|(?:找不到|看不到|读不到|识别不到|无法识别)"
@@ -308,7 +311,8 @@ def turn_intent(text, *, sources=False, recent=False, documents=False):
         if _INFERENCE.search(text) or not recent:
             return "inference_log"
         return "diagnose"
-    if _DIAGNOSIS.search(text) and (media_request or recent or log_request(text) or re.search(r"Studio|生成|任务", text, re.I)):
+    if (_DIAGNOSIS.search(text)
+            and (media_request or recent or log_request(text) or _GENERATION_STATUS_CONTEXT.search(text))):
         return "diagnose"
     if illustration:
         return "mixed"

@@ -19,6 +19,7 @@ const archive = (() => {
         ...skillDesk.options(chat),
         ...(!chat.roleplay && !chat.ticket && chat.project ? {project:chat.project} : {}),
         ...(!chat.roleplay && chat.goal ? {goal:chat.goal} : {}),
+        ...(!chat.roleplay && chat.branch ? {branch:chat.branch} : {}),
         ...(!chat.roleplay && ["read","auto"].includes(chat.permission) ? {permission:chat.permission} : {}),
         ...(!chat.roleplay && chat.memory ? {memory:chat.memory} : {}),
         ...(chat.roleplay ? {roleplay:chat.roleplay, scene_library:chat.scene_library, roleplay_turn_intent:chat.roleplay_turn_intent,
@@ -108,6 +109,12 @@ const archive = (() => {
                     }
                     if (!chat.draft && chat.goal?.turn !== user.turnId) chat.draft = user.text;
                 }
+                const code = last.diagnostic?.code;
+                if (!chat.roleplay && !["cancelled","interrupted","task_unavailable","storage_failed",
+                    "chat_changed","connection_lost","identity_context_changed"].includes(code)) {
+                    chat.retryPrompt = true;
+                    chat.notice = [diagnosticMessage(last.diagnostic), t("Failed, retry available.")].filter(Boolean).join(" ");
+                }
             }
         }
         if (serial === selection) {
@@ -147,6 +154,54 @@ const archive = (() => {
     function save(chat) {
         chat.dirty = true;
         return flush(chat);
+    }
+    async function branch(chat, item) {
+        if (!chat || chat.roleplay || chat.ticket || !plainTurns(chat).includes(item)) throw new Error("invalid_request");
+        if (chat.saving) await chat.saving;
+        if (chat.error || chat.deleted || streams.has(chat)) throw new Error(chat.error || "busy");
+        const turns = plainTurns(chat);
+        const index = turns.indexOf(item);
+        if (index < 0) throw new Error("invalid_request");
+        const hasReply = item.role === "user" && turns[index + 1]?.role === "assistant";
+        const copied = structuredClone(turns.slice(0, index + (hasReply ? 2 : 1)));
+        let draft = "";
+        if (item.role === "user" && !hasReply) {
+            draft = item.text;
+            copied.pop();
+        }
+        const source = documentFor(chat);
+        const id = crypto.randomUUID();
+        const title = chat.name || turns.find(row => row.role === "user")?.text || t("New chat");
+        const copy = {
+            ...source,
+            id,
+            revision:0,
+            name:`${title} · ${t("Branch")}`.slice(0, 80),
+            turns:copied,
+            draft,
+            followup:"",
+            branch:{parent_id:chat.id, turn_id:item.turnId || "", created_at:Date.now()},
+            attachments:[],
+            unloaded:false,
+        };
+        delete copy.memory;
+        if (copy.goal && !copied.some(row => row.turnId === copy.goal.turn)) delete copy.goal;
+        delete copy.error;
+        delete copy.retry;
+        delete copy.background;
+        chats.unshift(copy);
+        show(copy);
+        await save(copy);
+        if (copy.error) {
+            chats = chats.filter(row => row !== copy);
+            if (current === copy) {
+                current = chat;
+                await choose(chat);
+            }
+            throw new Error(copy.error);
+        }
+        navigation();
+        return copy;
     }
     function edit(chat) {
         chat.dirty = true;
@@ -426,7 +481,7 @@ const archive = (() => {
     $("#deleteChat").onclick = () => modify(true);
     $("#leaveProject").onclick = () => modify(false, true);
     $("#renameChat").onclick = () => modify(false);
-    return {open, choose, selected, attachments, save, edit, status, call, flush, manage,
+    return {open, choose, selected, attachments, save, edit, branch, status, call, flush, manage,
         get defaultPrompt() { return defaultPrompt; }};
 })();
 checkConnection();

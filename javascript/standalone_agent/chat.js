@@ -3,7 +3,7 @@ const $ = selector => document.querySelector(selector);
 const stage = window.stage;
 const t = text => stage.__lang === "cn" ? stage.translations[text] || text : text;
 document.documentElement.lang = stage.__lang === "cn" ? "zh-CN" : "en";
-for (const el of document.querySelectorAll("#new,h2,small,#appearance span,#status,h1,#hint,#ideas button,#attach,#folder,#think")) {
+for (const el of document.querySelectorAll("#new,h2,small,#appearance span,#status,h1,#hint,#ideas button,#attach,#folder,#think,#messageRetry")) {
     el.textContent = t(el.textContent);
 }
 for (const attr of ["aria-label", "placeholder"]) {
@@ -16,6 +16,7 @@ history.replaceState(null, "", "/");
 if (key) sessionStorage.setItem("agentAccess", key);
 const input = $("#compose");
 const messages = $("article");
+const messageRetry = $("#messageRetry");
 const errors = {
     vector_incompatible:t("This model does not match the selected projection. Refresh or turn it off in System prompt."),
     vector_unavailable:t("The projection file is missing or damaged. Update Studio or turn it off in System prompt."),
@@ -257,6 +258,7 @@ function update() {
               asleep:"Asleep", waking:"Waking…", sleeping:"Sleeping…", idle:"Model not loaded"})[modelState] || "Local model") :
             t("Disconnected");
     if (current?.roleplay && !stopping && active) roleplay.progress(streams.get(current));
+    messageRetry.hidden = !current?.retryPrompt || !!active || reading || !!current.roleplay || !!current.ticket;
 }
 async function trackLoad(id, row) {
     if (active !== id || !row.isConnected || stopping || streams.get(current)?.started) return;
@@ -264,9 +266,16 @@ async function trackLoad(id, row) {
         const status = await (await request("/position", {request_id:id, chat:current.id})).json();
         if (active !== id || !row.isConnected || stopping || streams.get(current)?.started) return;
         const stream = streams.get(current);
+        const stages = {preparing:"Preparing request", queued:"Queued", gpu_wait:"Waiting for GPU",
+            loading:"Loading model", first_output:"Waiting for output", streaming:"Receiving output",
+            tool:"Running tool", saving:"Saving chat", connection:"Connecting to Agent", interrupted:"Interrupted"};
+        const stage = stages[status.stage];
         if (status.position) {
             $("#status").textContent = `${t("Queued")} · ${status.position}`;
             stream.status = t("Another conversation is using the model. Your message is queued.");
+        } else if (stage) {
+            $("#status").textContent = t(stage);
+            stream.status = t(stage);
         } else if (status.state === "waiting") {
             $("#status").textContent = t("Waiting for Studio");
             stream.status = t("Studio is using the GPU. This request will continue automatically.");
@@ -505,6 +514,7 @@ function show(chat) {
     $("#empty").hidden = !!chat.turns.length || !!chat.roleplay;
     $("#scroll").scrollTop = $("#scroll").scrollHeight;
     $("#message").textContent = chat.notice || "";
+    messageRetry.hidden = !chat.retryPrompt || !!active || reading || !!chat.roleplay || !!chat.ticket;
     showUsage(chat);
     window.refreshMissions?.(chat);
     $("#think").setAttribute("aria-pressed", String(!!chat.thinking));
@@ -746,6 +756,10 @@ input.addEventListener("paste", event => {
     void addAttachments([...event.clipboardData.files]);
 });
 input.oninput = event => {
+    if (current?.retryPrompt) {
+        current.retryPrompt = false;
+        messageRetry.hidden = true;
+    }
     const creating = window.getRoleplayGenerationContext?.(current);
     if (!creating) {
         current.draft = input.value;
@@ -767,6 +781,12 @@ input.onkeydown = event => {
         event.preventDefault();
         $("form").requestSubmit();
     }
+};
+messageRetry.onclick = () => {
+    if (!current?.retryPrompt || active || reading || !input.value.trim()) return;
+    current.retryPrompt = false;
+    messageRetry.hidden = true;
+    void sendMessage();
 };
 async function* events(response) {
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -808,6 +828,8 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
         return;
     }
     if (!connected || reading || (!goal && $("#send").disabled)) return;
+    current.retryPrompt = false;
+    messageRetry.hidden = true;
     let prompt = input.value.trim() || t("Describe the attachments.");
     if (!goal) goal = controls.command(prompt);
     if (goal === true) return;
@@ -1165,9 +1187,11 @@ async function followTurn(chat, stream, user, binding, body, saved) {
         answer.diagnostic ||= error.diagnostic || {code, request:stream.id, stage:"connection", http:error.status,
             elapsed_ms:Math.round(performance.now()-stream.start)};
         chat.notice = diagnosticMessage(answer.diagnostic);
-        if (!story && !stream.stopping && !["cancelled","interrupted","task_unavailable","storage_failed","chat_changed",
-                "connection_lost","identity_context_changed"].includes(answer.diagnostic.code)) {
+        const retryable = !story && !stream.stopping && !["cancelled","interrupted","task_unavailable","storage_failed","chat_changed",
+                "connection_lost","identity_context_changed"].includes(answer.diagnostic.code);
+        if (retryable) {
             chat.notice += " " + t("Failed, retry available.");
+            chat.retryPrompt = true;
         }
         if (!chat.draft && chat.goal?.turn !== stream.id) chat.draft = prompt;
         if (stream.attachments && !chat.attachments?.length) {
@@ -1203,6 +1227,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
             if (atBottom) pane.scrollTop = pane.scrollHeight;
             showUsage(chat);
             $("#message").textContent = chat.notice;
+            messageRetry.hidden = !chat.retryPrompt;
             // An explicit media request that could not be prepared should take
             // the user to the creation panel directly. The recovery button stays
             // in the transcript, but the user should not have to discover it or
@@ -1267,6 +1292,14 @@ async function checkConnection() {
                 tr:t, current:folderScope, previewShell:"/preview.html", commandReview:true,
                 browserHost:$("#deskLocal"), onBrowser:explorer.local, imageViewer:explorer.imageViewer,
                 onFolderSelected:projectList.assign,
+                onRestore:() => {
+                    if (!current) return;
+                    explorer.folder(workspace.attachment());
+                    projectList.sync();
+                    controls.sync();
+                    projects.sync();
+                    update();
+                },
                 onAttachMedia:(file, valid) => addAttachments([file], valid),
                 onAttachImage:async (image, snapshot) => {
                     if (active || reading) return t("Wait for the current task before adding an image.");
