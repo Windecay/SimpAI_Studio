@@ -32,7 +32,7 @@
       "clip_type": 1,
       "negative_prompt": "",
       "sampler": "er_sde",
-      "scheduler": "beta57",
+      "scheduler": "simple",
       "video_duration": 4
     },
     "class_type": "SceneInput",

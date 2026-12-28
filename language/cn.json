@@ -569,6 +569,7 @@
   "Output Audio": "输出音频",
   "Reference Audio": "参考音频",
   "Reference Audio Text": "参考音频文字",
+  "Recognize Reference Text": "识别参考文本",
   "Recommended: the spoken content in reference audio": "建议填写：参考音频里实际说的内容",
   "Enter text here...[pause=800ms] or [pause=0.8s] can add pause between sentences.": "在此输入文本...添加[pause=800ms] 或 [pause=0.8s] 可以在句子之间添加停顿",
   "e.g. A cheerful young woman...": "例如：开朗的年轻女性...",

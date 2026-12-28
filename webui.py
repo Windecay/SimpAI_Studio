@@ -6893,7 +6893,15 @@ with shared.gradio_root:
                         
                         with gr.Tab("Voice Clone"):
                             qwen_clone_ref_audio = gr.Audio(label="Reference Audio", sources=["upload"], type="numpy")
-                            qwen_clone_ref_text = gr.Textbox(label="Reference Audio Text", lines=3, placeholder="Recommended: the spoken content in reference audio", elem_id="qwen_clone_ref_text")
+                            with gr.Row(elem_classes=["qwen_clone_audio_actions"]):
+                                qwen_clone_ref_transcribe_btn = gr.Button(
+                                    "Recognize Reference Text",
+                                    variant="secondary",
+                                    size="sm",
+                                    min_width=120,
+                                    scale=1,
+                                )
+                            qwen_clone_ref_text = gr.Textbox(label="Reference Audio Text", lines=3, placeholder="Recognize the spoken content or enter it manually", elem_id="qwen_clone_ref_text")
                             qwen_clone_target_text = gr.Textbox(label="Target Text to Speech", lines=3, placeholder="Enter text here...[pause=800ms] or [pause=0.8s] can add pause between sentences.", elem_id="qwen_clone_target_text")
                             qwen_clone_batch_size = gr.Slider(label="Batch size", minimum=1, maximum=16, step=1, value=16)
                             with gr.Row():
@@ -7583,6 +7591,42 @@ with shared.gradio_root:
                                 yield gr_update(value=None), seed_int, _qwen_text(state_params, "Please enter \"Target Text to Speech\" before generating", "请先填写目标朗读文本")
                                 return
                             yield from _qwen_call_progress(webui_qwen_tts.qwen_tts_handler.voice_clone, seed_random, seed, unload, state_params, ref_audio=ref_audio, ref_text=ref_text, target_text=target_text, model_choice=model_choice, device=device, precision=precision, language=language, max_new_tokens=int(max_new_tokens), max_chars=int(split_max_chars), hard_max_chars=int(split_hard_max_chars), top_p=float(top_p), top_k=int(top_k), temperature=float(temperature), repetition_penalty=float(repetition_penalty), x_vector_only=False, attention=attention, unload_model_after_generate=bool(unload), batch_size=int(batch_size))
+
+                        def _qwen_transcribe_reference_audio(ref_audio, state_params):
+                            if ref_audio is None:
+                                return skip_component_update(), _qwen_text(state_params, "Upload reference audio first.", "请先上传参考音频。")
+                            try:
+                                from modules.speech_transcription import SpeechTranscriptionError, transcribe
+                                result = transcribe(
+                                    ref_audio,
+                                    filename="qwen-reference.wav",
+                                    language="Chinese" if isinstance(state_params, dict) and state_params.get("__lang") == "cn" else "",
+                                )
+                                return result["text"], _qwen_text(
+                                    state_params,
+                                    f"Recognized with {result.get('model', 'local ASR')}. Review the transcript before cloning.",
+                                    f"已识别（{result.get('model', '本地语音模型')}），请核对文本后再克隆。",
+                                )
+                            except SpeechTranscriptionError as exc:
+                                return skip_component_update(), _qwen_text(
+                                    state_params,
+                                    f"Speech recognition failed: {exc}",
+                                    f"语音识别失败：{exc}",
+                                )
+                            except Exception as exc:
+                                return skip_component_update(), _qwen_text(
+                                    state_params,
+                                    f"Speech recognition failed: {type(exc).__name__}: {exc}",
+                                    f"语音识别失败：{type(exc).__name__}: {exc}",
+                                )
+
+                        qwen_clone_ref_transcribe_btn.click(
+                            fn=_qwen_transcribe_reference_audio,
+                            inputs=[qwen_clone_ref_audio, state_topbar],
+                            outputs=[qwen_clone_ref_text, qwen_clone_info],
+                            queue=True,
+                            show_progress=False,
+                        )
 
                         qwen_clone_btn.click(fn=lambda state: _qwen_tts_begin(state, "voice_clone"), inputs=[state_topbar], outputs=[qwen_clone_btn, qwen_clone_stop_btn, qwen_clone_info], queue=False, show_progress=False).then(fn=qwen_voice_clone_fn, inputs=[qwen_clone_ref_audio, qwen_clone_ref_text, qwen_clone_target_text, qwen_tts_model_size, qwen_tts_precision, qwen_tts_device, qwen_tts_language, qwen_tts_seed_random, qwen_tts_seed, qwen_tts_max_new_tokens, qwen_tts_split_max_chars, qwen_tts_split_hard_max_chars, qwen_tts_top_p, qwen_tts_top_k, qwen_tts_temperature, qwen_tts_repetition_penalty, qwen_tts_attention, qwen_tts_unload, qwen_clone_batch_size, state_topbar], outputs=[qwen_clone_output, qwen_tts_seed, qwen_clone_info], queue=True, show_progress=False).then(fn=_qwen_tts_end, inputs=[], outputs=[qwen_clone_btn, qwen_clone_stop_btn], queue=False, show_progress=False)
                         qwen_clone_stop_btn.click(fn=lambda state: _qwen_tts_stop(state, "voice_clone"), inputs=[state_topbar], outputs=[qwen_clone_info], queue=False, show_progress=False)
@@ -15295,6 +15339,7 @@ def _canvas_workbench_standalone_html(request: Request):
         webpath("javascript/chat_documents.js"),
         webpath("javascript/vlm_file_workspace.js"),
         webpath("javascript/vlm_model_picker.js"),
+        webpath("javascript/speech_input.js"),
         webpath("javascript/describe_vlm_chat.js"),
         webpath("javascript/webui_danbooru_autocomplete.js"),
         webpath("javascript/papaparse.min_5.4.1.js"),
@@ -18918,6 +18963,90 @@ async def describe_image_vlm_chat_run_endpoint(request: Request, payload: dict =
                 "request_id": request_meta.get("request_id") or "",
             },
             status_code=500,
+        )
+
+
+@app.post("/describe-image/speech-transcribe")
+async def describe_image_speech_transcribe_endpoint(request: Request):
+    """Transcribe a browser-recorded audio blob with the shared local ASR model."""
+    from modules.speech_transcription import MAX_AUDIO_BYTES, SpeechTranscriptionError, transcribe
+
+    try:
+        principal = _agent_authorization.chat_context(
+            request,
+            request.headers.get("X-Speech-Language", "")[:8],
+        )
+        raw = await request.body()
+        if not raw or len(raw) > MAX_AUDIO_BYTES:
+            return JSONResponse({"ok": False, "error": "audio_invalid"}, status_code=413)
+        result = await run_in_threadpool(
+            transcribe,
+            raw,
+            filename=request.headers.get("X-File-Name", "recording.webm"),
+            language=request.headers.get("X-Speech-Language", ""),
+            prompt=request.headers.get("X-Speech-Prompt", ""),
+        )
+        return JSONResponse({"ok": True, **result}, status_code=200)
+    except SpeechTranscriptionError as exc:
+        status = 409 if exc.code in {"speech_model_missing", "speech_runtime_missing"} else 422
+        return JSONResponse({"ok": False, "error": exc.code, "details": str(exc)}, status_code=status)
+    except agent_api.AgentAPIError as exc:
+        return JSONResponse(exc.payload(), status_code=exc.status)
+    except Exception as exc:
+        logger.exception("Studio speech transcription failed")
+        return JSONResponse({"ok": False, "error": "speech_transcription_failed", "details": str(exc)[:400]},
+                            status_code=503)
+
+
+@app.get("/describe-image/speech-status")
+async def describe_image_speech_status_endpoint(request: Request):
+    from modules.speech_transcription import status
+
+    try:
+        _agent_authorization.chat_context(request, request.headers.get("X-Speech-Language", "")[:8])
+        return JSONResponse({"ok": True, **status()}, status_code=200)
+    except agent_api.AgentAPIError as exc:
+        return JSONResponse(exc.payload(), status_code=exc.status)
+
+
+@app.get("/describe-image/speech-models")
+async def describe_image_speech_models_endpoint(request: Request):
+    from modules.speech_model_catalog import catalog
+    from modules.speech_runtime import status as runtime_status
+
+    try:
+        _agent_authorization.chat_context(request, request.headers.get("X-Speech-Language", "")[:8])
+        return JSONResponse(
+            {"ok": True, "models": catalog(include_studio_queue=True), "runtime": runtime_status()},
+            status_code=200,
+        )
+    except agent_api.AgentAPIError as exc:
+        return JSONResponse(exc.payload(), status_code=exc.status)
+
+
+@app.post("/describe-image/speech-model-download")
+async def describe_image_speech_model_download_endpoint(request: Request):
+    from modules.speech_model_catalog import download_model
+
+    try:
+        _agent_authorization.chat_context(request, request.headers.get("X-Speech-Language", "")[:8])
+        payload = await request.json()
+        model_id = str((payload if isinstance(payload, dict) else {}).get("model_id") or "")
+        if not model_id:
+            return JSONResponse({"ok": False, "error": "model_id_required"}, status_code=422)
+        result = await run_in_threadpool(
+            download_model, model_id, async_task=True, use_studio_downloader=True
+        )
+        return JSONResponse({"ok": True, **result}, status_code=202)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+    except agent_api.AgentAPIError as exc:
+        return JSONResponse(exc.payload(), status_code=exc.status)
+    except Exception as exc:
+        logger.exception("ASR model download failed")
+        return JSONResponse(
+            {"ok": False, "error": "speech_model_download_failed", "details": str(exc)[:400]},
+            status_code=503,
         )
 
 

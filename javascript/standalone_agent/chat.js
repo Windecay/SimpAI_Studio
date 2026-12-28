@@ -84,6 +84,14 @@ const errors = {
     invalid_size: t("Request too large. Remove some attachments and try again."),
     cancelled: t("Generation stopped."),
     incomplete: t("Incomplete response. Please try again."),
+    speech_model_missing: t("The speech model is missing. Open Voice setup to choose and download Qwen3-ASR."),
+    speech_runtime_missing: t("Speech recognition runtime is missing. Open Voice setup to install it."),
+    speech_empty: t("No speech was recognized."),
+    speech_transcription_failed: t("Voice input failed. Check the speech model."),
+    NotFoundError: t("No microphone was found. Connect a microphone and try again."),
+    NotAllowedError: t("Microphone access was denied. Allow microphone access for this page."),
+    NotReadableError: t("The microphone is busy or unavailable. Close other recording apps and try again."),
+    OverconstrainedError: t("The selected microphone is unavailable. Choose another input device."),
     output_limit: t("The model reached its output limit before completing the reply."),
     content_filter: t("The model service filtered the response."),
     unfinished_sentence: t("The last sentence of the reply was left unfinished."),
@@ -613,6 +621,158 @@ $("#autoImprove").onchange = event => {
 $("#nextStep").oninput = () => { current.followup = $("#nextStep").value; archive.edit(current); };
 $("#attach").onclick = () => $("#upload").click();
 $("#attach").title = t("Add images, video, audio or documents. You can also drop files here.");
+const voiceInput = $("#voiceInput");
+const voiceStatus = $("#voiceStatus");
+const speechDialog = $("#speechDialog");
+const speechSettings = $("#speechSettings");
+const speechModel = $("#speechModel");
+const speechSetupStatus = $("#speechSetupStatus");
+const speechDownload = $("#speechDownload");
+const speechTitle = $("#speechTitle");
+const speechModelLabel = $("#speechModelLabel");
+const speechClose = $("#speechClose");
+if (voiceInput) voiceInput.textContent = t("Voice input");
+if (speechSettings) speechSettings.textContent = t("Voice setup");
+if (speechTitle) speechTitle.textContent = t("Voice input setup");
+if (speechModelLabel) speechModelLabel.textContent = t("Speech model");
+if (speechDownload) speechDownload.textContent = t("Download model");
+if (speechClose) speechClose.textContent = t("Close");
+let speechCatalog = null;
+async function loadSpeechCatalogStatus() {
+    const response = await fetch("/speech-model-status", {
+        headers: {Authorization: `Bearer ${key}`},
+        signal: AbortSignal.timeout(10000)
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.error?.code || "speech_status_failed");
+    speechCatalog = payload;
+    return payload;
+}
+async function loadSpeechCatalog() {
+    const response = await fetch("/speech-models", {
+        headers: {Authorization: `Bearer ${key}`},
+        signal: AbortSignal.timeout(30000)
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.error?.code || "speech_catalog_failed");
+    speechCatalog = payload;
+    const models = payload.models?.items || [];
+    speechModel.replaceChildren(...models.map(item => {
+        const option = new Option(`${item.label}${item.ready ? ` · ${t("Ready")}` : ""}`, item.id);
+        option.disabled = !item.files_available;
+        return option;
+    }));
+    speechModel.value = payload.models?.selected_model_id || models[0]?.id || "";
+    const runtime = payload.runtime || {};
+    const selected = models.find(item => item.id === speechModel.value);
+    speechSetupStatus.textContent = runtime.runtime_deferred
+        ? (selected?.ready ? t("Model is ready. Runtime will be checked when voice input starts.") :
+            t("Choose a model and download it. Runtime will be checked when voice input starts."))
+        : runtime.runtime_ready
+            ? (selected?.ready ? t("Runtime and selected model are ready.") :
+                t("Runtime ready. Download the selected model to enable voice input."))
+            : t("Restart Studio to install the voice runtime automatically.");
+    speechDownload.disabled = !selected || !!selected.ready || !selected.files_available;
+    return payload;
+}
+speechSettings?.addEventListener("click", async () => {
+    speechDialog?.showModal();
+    speechSetupStatus.textContent = t("Checking local speech runtime…");
+    try { await loadSpeechCatalog(); }
+    catch (_) { speechSetupStatus.textContent = t("Could not read the local speech catalog."); }
+});
+speechModel?.addEventListener("change", () => {
+    const item = (speechCatalog?.models?.items || []).find(row => row.id === speechModel.value);
+    speechDownload.disabled = !item || !!item.ready || !item.files_available;
+});
+speechDownload?.addEventListener("click", async () => {
+    const modelId = speechModel.value;
+    if (!modelId) return;
+    speechDownload.disabled = true;
+    speechSetupStatus.textContent = t("Adding the model files to the download queue…");
+    try {
+        const response = await fetch("/speech-model-download", {
+            method: "POST", headers: {"Authorization": `Bearer ${key}`, "Content-Type": "application/json"},
+            body: JSON.stringify({model_id: modelId}), signal: AbortSignal.timeout(30000)
+        });
+        if (!response.ok) {
+            const payload = await response.json().catch(() => ({}));
+            const error = payload?.error || {};
+            throw new Error(error.details || error.code || "speech_model_download_failed");
+        }
+        speechSetupStatus.textContent = t("Download queued. This panel will update when it is ready.");
+        const poll = async () => {
+            try {
+                const payload = await loadSpeechCatalogStatus();
+                const item = (payload.models?.items || []).find(row => row.id === modelId);
+                const downloads = payload.models?.downloads || [];
+                const failed = downloads.find(row =>
+                    String(row.task_id || "").startsWith(`asr/${modelId}/`) &&
+                    String(row.status || "") === "error");
+                const active = downloads.filter(row =>
+                    String(row.task_id || "").startsWith(`asr/${modelId}/`) &&
+                    String(row.status || "") !== "done");
+                const current = active.find(row => String(row.status || "") === "downloading") || active[0];
+                if (failed) {
+                    speechSetupStatus.textContent = `${t("Model download failed")}: ${failed.error || t("Try again.")}`;
+                    speechDownload.disabled = false;
+                } else if (!item?.ready) {
+                    if (current) {
+                        const percent = Number(current.percent);
+                        speechSetupStatus.textContent = Number.isFinite(percent) && percent > 0
+                            ? `${t("Downloading")} ${current.file_name || t("model")} · ${percent.toFixed(0)}%`
+                            : t("Preparing model download…");
+                    }
+                    window.setTimeout(poll, 2000);
+                } else {
+                    speechSetupStatus.textContent = t("Model ready. You can use voice input now.");
+                }
+            } catch (_) { window.setTimeout(poll, 3000); }
+        };
+        window.setTimeout(poll, 1500);
+    } catch (error) {
+        speechSetupStatus.textContent =
+            `${t("Model download could not be started")}: ${error?.message || t("unknown error")}`;
+        speechDownload.disabled = false;
+    }
+});
+if (voiceInput && window.SimpAISpeechInput) {
+    window.SimpAISpeechInput.bind({
+        button: voiceInput,
+        t,
+        setStatus: value => {
+            if (voiceStatus) voiceStatus.textContent = value || "";
+        },
+        errorText: error => errors[error?.name] || errors[error?.message] ||
+            t("Voice input failed. Check the speech model."),
+        transcribe: async (blob, metadata) => {
+            const response = await fetch("/transcribe", {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${key}`,
+                    "Content-Type": blob.type || "audio/webm",
+                    "X-File-Name": metadata.filename,
+                    "X-Speech-Language": stage.__lang === "cn" ? "Chinese" : ""
+                },
+                body: blob,
+                signal: AbortSignal.timeout(180000)
+            });
+            if (!response.ok) {
+                const payload = await response.json().catch(() => ({}));
+                throw Object.assign(new Error(payload?.error?.code || "speech_transcription_failed"),
+                    { diagnostic: payload?.error?.diagnostic });
+            }
+            return response.json();
+        },
+        onText: text => {
+            const currentText = String(input.value || "").trimEnd();
+            input.value = currentText ? `${currentText}\n${text}` : text;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.focus();
+            update();
+        }
+    });
+}
 async function composerImage(bitmap, name, chat) {
     const width = bitmap.naturalWidth || bitmap.width, height = bitmap.naturalHeight || bitmap.height;
     const ratio = Math.min(1, 1600 / Math.max(width, height));

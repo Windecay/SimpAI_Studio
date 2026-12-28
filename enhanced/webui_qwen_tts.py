@@ -264,6 +264,7 @@ class QwenTTSWrapper:
         keep_leading_s: float = 0.08,
         keep_trailing_s: float = 0.22,
         min_trim_s: float = 0.35,
+        preserve_trailing: bool = False,
     ) -> Tuple[torch.Tensor, bool, float, float]:
         w3 = self._audio_to_tensor_3d(w)
         try:
@@ -294,7 +295,8 @@ class QwenTTSWrapper:
                     return w3[..., :keep_n].contiguous(), True, 0.0, float(n - keep_n) / float(sample_rate)
                 return w3, False, 0.0, 0.0
 
-            speech_thr = float(max(0.003, min(0.018, 0.05 * rms_max)))
+            # Keep low-energy consonants such as final fricatives during silence trimming.
+            speech_thr = float(max(0.001, min(0.006, 0.01 * rms_max)))
             active = rms > speech_thr
             if not bool(active.any().item()):
                 soft_thr = float(max(0.0006, min(0.006, 0.15 * rms_max)))
@@ -329,7 +331,7 @@ class QwenTTSWrapper:
             keep_start = int(max(0, first_frame * hop - int(float(keep_leading_s) * float(sample_rate))))
             keep_end = int(min(n, last_frame * hop + win + int(float(keep_trailing_s) * float(sample_rate))))
             trim_start = keep_start if keep_start > min_trim else 0
-            trim_end = keep_end if n - keep_end > min_trim else n
+            trim_end = keep_end if not preserve_trailing and n - keep_end > min_trim else n
             if trim_end <= trim_start + int(0.08 * float(sample_rate)):
                 return w3, False, 0.0, 0.0
             changed = trim_start > 0 or trim_end < n
@@ -344,7 +346,11 @@ class QwenTTSWrapper:
         except Exception:
             return w3, False, 0.0, 0.0
 
-    def _trim_generated_silence_audio_dict(self, seg_audio: Dict[str, Any]) -> Dict[str, Any]:
+    def _trim_generated_silence_audio_dict(
+        self,
+        seg_audio: Dict[str, Any],
+        preserve_trailing: bool = False,
+    ) -> Dict[str, Any]:
         if not isinstance(seg_audio, dict):
             return seg_audio
         w = seg_audio.get("waveform")
@@ -357,8 +363,20 @@ class QwenTTSWrapper:
         if bool(seg_audio.get("_tts_pause")):
             seg_audio["waveform"] = self._audio_to_tensor_3d(w)
             return seg_audio
-        trimmed, changed, trim_head_s, trim_tail_s = self._trim_generated_silence_tensor(w, sr)
+        trimmed, changed, trim_head_s, trim_tail_s = self._trim_generated_silence_tensor(
+            w,
+            sr,
+            preserve_trailing=preserve_trailing,
+        )
         seg_audio["waveform"] = trimmed
+        if preserve_trailing:
+            seg_audio["_tts_preserve_trailing"] = True
+            logging.info(
+                "QwenTTS preserved generated final tail: samples=%s sr=%s head_trim=%.3fs",
+                int(trimmed.shape[-1]),
+                sr,
+                trim_head_s,
+            )
         if changed and (trim_head_s + trim_tail_s) >= 1.0:
             logging.info(
                 "QwenTTS trimmed generated silence: head=%.3fs tail=%.3fs sr=%s",
@@ -689,7 +707,11 @@ class QwenTTSWrapper:
             w = self._audio_to_tensor_3d(w)
             is_pause = bool(a.get("_tts_pause"))
             if not is_pause:
-                w, _, _, _ = self._trim_generated_silence_tensor(w, sr)
+                w, _, _, _ = self._trim_generated_silence_tensor(
+                    w,
+                    sr,
+                    preserve_trailing=bool(a.get("_tts_preserve_trailing")),
+                )
             waveforms.append(w)
 
         target_channels = int(waveforms[0].shape[1]) if getattr(waveforms[0], "ndim", 0) >= 2 else 1
@@ -1012,7 +1034,11 @@ class QwenTTSWrapper:
                         elif waveform.ndim == 2:
                             waveform = waveform.unsqueeze(0)
                         seg_audio = {"waveform": waveform, "sample_rate": sr}
-                        seg_audio = self._trim_generated_silence_audio_dict(self._move_audio_to_cpu(seg_audio))
+                        preserve_trailing = done_count + 1 >= len(segments)
+                        seg_audio = self._trim_generated_silence_audio_dict(
+                            self._move_audio_to_cpu(seg_audio),
+                            preserve_trailing=preserve_trailing,
+                        )
                         if sr_known is None:
                             sr_known = int(sr)
                         if not audios and leading_pause_s > 0.0:
@@ -1182,7 +1208,11 @@ class QwenTTSWrapper:
                         elif waveform.ndim == 2:
                             waveform = waveform.unsqueeze(0)
                         seg_audio = {"waveform": waveform, "sample_rate": sr}
-                        seg_audio = self._trim_generated_silence_audio_dict(self._move_audio_to_cpu(seg_audio))
+                        preserve_trailing = done_count + 1 >= len(segments)
+                        seg_audio = self._trim_generated_silence_audio_dict(
+                            self._move_audio_to_cpu(seg_audio),
+                            preserve_trailing=preserve_trailing,
+                        )
                         sr_known = int(sr)
                         audios.append(seg_audio)
                         if pause_s and float(pause_s) > 0.0:

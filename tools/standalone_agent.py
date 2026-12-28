@@ -3,15 +3,18 @@ import errno
 from contextlib import contextmanager, nullcontext, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import secrets
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-AGENT_VERSION = "1.0.2"
+AGENT_VERSION = "1.0.3"
 sys.path.insert(0, str(ROOT))
 WEB = ROOT / "javascript" / "standalone_agent"
 STATIC = {
@@ -22,6 +25,7 @@ STATIC = {
     "/transcript.css": (WEB / "transcript.css", "text/css"),
     "/markdown-it.js": (WEB.parent / "vendor/markdown-it/markdown-it-15.0.2.min.js", "text/javascript"),
     "/chat_rich_text.js": (WEB.parent / "chat_rich_text.js", "text/javascript"),
+    "/speech_input.js": (WEB.parent / "speech_input.js", "text/javascript"),
     "/transcript.js": (WEB / "transcript.js", "text/javascript"),
     "/message_actions.js": (WEB / "message_actions.js", "text/javascript"),
     "/theme.js": (WEB / "theme.js", "text/javascript"),
@@ -118,8 +122,10 @@ class Handler(BaseHTTPRequestHandler):
             self.headers_for(status, "application/json; charset=utf-8")
             self.wfile.write(json.dumps(data, ensure_ascii=False).encode())
 
-    def error(self, code, status=400):
+    def error(self, code, status=400, details=None):
         error = {"message": code, "code": code}
+        if details:
+            error["details"] = str(details)[:300]
         if self.path == "/chat" and getattr(self, "_chat_started", None) is not None:
             from modules.standalone_chat_diagnostics import ERRORS, TurnTrace
             trace = TurnTrace(self.server.agent, self._chat_request, self._chat_started)
@@ -150,6 +156,37 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"object": "list", "data": [{"id": agent.model, "object": "model",
                         "context_window": agent.ctx, "max_output_tokens": agent.ctx - 1,
                         "vision": agent.vision, "owned_by": "simpai"}]})
+        elif self.path == "/speech-status":
+            from modules.speech_model_catalog import local_status
+            self.reply({
+                "engine": "local_asr",
+                "model_id": local_status()["selected_model_id"],
+                "model_ready": False,
+                "model_configured": bool(local_status()["items"]),
+                "provider": "",
+                "runtime_deferred": True,
+                "automatic_download": False,
+            })
+        elif self.path == "/speech-models":
+            from modules.speech_model_catalog import local_status
+            try:
+                self.reply({"models": local_status(), "runtime": {
+                    "runtime_ready": None,
+                    "runtime_deferred": True,
+                    "automatic_install": False,
+                }})
+            except Exception as exc:
+                self.error("speech_model_status_failed", 503, details=str(exc)[:300])
+        elif self.path == "/speech-model-status":
+            from modules.speech_model_catalog import local_status
+            try:
+                self.reply({"models": local_status(), "runtime": {
+                    "runtime_ready": None,
+                    "runtime_deferred": True,
+                    "automatic_install": False,
+                }})
+            except Exception as exc:
+                self.error("speech_model_status_failed", 503, details=str(exc)[:300])
         elif self.path == "/monitor":
             self.reply(agent.monitor.snapshot(agent))
         elif self.path == "/status":
@@ -266,6 +303,116 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
+        if self.path == "/transcribe":
+            # Never import speech_transcription in the Agent process. It loads
+            # NumPy/OpenBLAS and can hold the interpreter during native DLL
+            # initialization. The isolated worker owns the ASR runtime.
+            max_audio_bytes = 80 * 1024 * 1024
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= max_audio_bytes:
+                    return self.error("invalid_size", 413)
+                notify = getattr(self.server.agent, "notify", None)
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    return self.error("invalid_size", 400)
+                filename = self.headers.get("X-File-Name", "recording.webm")
+                suffix = Path(filename).suffix or ".webm"
+                with tempfile.NamedTemporaryFile(
+                        prefix="simpai_agent_asr_", suffix=suffix, delete=False) as audio_file:
+                    audio_file.write(raw)
+                    audio_path = Path(audio_file.name)
+                try:
+                    worker = ROOT / "tools" / "speech_transcription_worker.py"
+                    completed = subprocess.run(
+                        [
+                            sys.executable, "-I", "-B", "-u", str(worker), str(audio_path),
+                            self.headers.get("X-Speech-Language", ""),
+                            self.headers.get("X-Speech-Prompt", ""),
+                        ],
+                        cwd=str(ROOT),
+                        env={
+                            **os.environ,
+                            "PYTHONNOUSERSITE": "1",
+                            # Keep diagnostics and any library output on the
+                            # worker pipe UTF-8 even when the launcher inherits
+                            # a legacy Windows console code page.
+                            "PYTHONUTF8": "1",
+                            "PYTHONIOENCODING": "utf-8",
+                        },
+                        # The Agent's stdin is the launcher's private control
+                        # pipe. Never let an ASR worker inherit that handle.
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=180,
+                        check=False,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                finally:
+                    audio_path.unlink(missing_ok=True)
+                lines = [line.strip() for line in (completed.stdout or "").splitlines() if line.strip()]
+                payload = json.loads(lines[-1]) if lines else {}
+                if completed.returncode != 0 and payload.get("ok") is not True:
+                    code = str(payload.get("code") or "speech_transcription_failed")
+                    message = str(payload.get("message") or "")[:400]
+                    status = 409 if code in {"speech_model_missing", "speech_runtime_missing"} else 422
+                    return self.error(code, status, details=message)
+                if payload.get("ok") is not True:
+                    return self.error("speech_transcription_failed", 503,
+                                      details="The ASR worker returned no result.")
+                result = payload.get("result") or {}
+                return self.reply(result)
+            except subprocess.TimeoutExpired:
+                return self.error("speech_transcription_timeout", 504)
+            except (json.JSONDecodeError, OSError, ValueError) as exc:
+                return self.error("speech_transcription_failed", 503, details=str(exc)[:300])
+        if self.path == "/speech-model-download":
+            from modules.speech_model_catalog import MODEL_CATALOG, download_model
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= 64 * 1024:
+                    return self.error("invalid_size", 413)
+                payload = json.loads(self.rfile.read(size).decode("utf-8"))
+                model_id = str((payload if isinstance(payload, dict) else {}).get("model_id") or "")
+                if not model_id:
+                    return self.error("model_id_required", 422)
+                if model_id not in {row["id"] for row in MODEL_CATALOG}:
+                    return self.error("unknown_asr_model", 422)
+
+                def start_download():
+                    try:
+                        download_model(model_id, async_task=True, use_studio_downloader=False)
+                    except Exception as exc:
+                        try:
+                            from modules.speech_model_catalog import _set_download
+                            _set_download(
+                                f"asr/{model_id}/__request__",
+                                status="error", queued=False, error=str(exc)[:300],
+                            )
+                        except Exception:
+                            pass
+
+                threading.Thread(
+                    target=start_download,
+                    name=f"speech-download-request-{model_id}",
+                    daemon=True,
+                ).start()
+                return self.reply({
+                    "model_id": model_id,
+                    "accepted": True,
+                    "status": "starting",
+                }, 202)
+            except ValueError as exc:
+                self.log_message("speech model download rejected: %s", exc)
+                return self.error(str(exc) or "speech_model_download_failed", 422)
+            except Exception as exc:
+                self.log_message("speech model download failed: %s", exc)
+                return self.error("speech_model_download_failed", 503,
+                                  details=str(exc)[:300])
         if self.path == "/chat":
             self._chat_started = time.monotonic()
             self._chat_request = secrets.token_hex(16)
@@ -300,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(exc.code, 409)
             except (sqlite3.Error, OSError):
                 return self.error("storage_failed", 503)
-        if self.path not in ("/chat", "/task-resume", "/task-reply", "/task-events", "/workspace", "/resources", "/cancel", "/jobs", "/missions", "/image-api", "/position", "/file-result", "/command-decision", "/conversations", "/roleplay", "/skills", "/model-memory") and not api:
+        if self.path not in ("/chat", "/task-resume", "/task-reply", "/task-events", "/workspace", "/resources", "/cancel", "/jobs", "/missions", "/image-api", "/position", "/file-result", "/command-decision", "/conversations", "/roleplay", "/skills", "/model-memory", "/transcribe", "/speech-model-download") and not api:
             return self.error("not_found", 404)
         try:
             size = int(self.headers.get("Content-Length", 0))
@@ -697,6 +844,11 @@ class ChatServer(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR lets two live processes take the same listener.
     allow_reuse_address = sys.platform != "win32"
     allow_reuse_port = False
+    # A browser can leave timed-out requests in CLOSE_WAIT while a speech
+    # catalog or download is being retried. Keep those handler threads from
+    # blocking shutdown or exhausting the small Windows listen backlog.
+    daemon_threads = True
+    request_queue_size = 64
 
 
 class ArchiveStartupError(Exception):
@@ -796,7 +948,20 @@ def serve(options):
             threading.Thread(target=jobs.run, name="agent-" + jobs.backend, daemon=True).start()
         server.ui_key, server.api_key = options["ui_key"], "" if agent.remote else options.get("api_key")
         server.address = f"127.0.0.1:{server.server_port}"
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        def serve_http():
+            # Keep the loopback listener alive if a transient server-side
+            # exception or an accidental shutdown returns from serve_forever.
+            # The launcher can still stop it through the normal stopped event.
+            while not stopped.is_set():
+                server._BaseServer__shutdown_request = False
+                try:
+                    server.serve_forever(poll_interval=0.25)
+                except Exception as exc:
+                    notify(error="agent_http_failed", kind=type(exc).__name__)
+                if not stopped.is_set():
+                    time.sleep(0.25)
+
+        threading.Thread(target=serve_http, name="agent-http", daemon=True).start()
         notify(ready=True, port=server.server_port, model=agent.model, vision=agent.vision, shared=strata_shared.enabled(),
                independent=agent.independent, engine=agent.engine, context=agent.ctx, memory_controls=True,
                model_key="" if agent.remote else model_key(options))

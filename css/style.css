@@ -8189,12 +8189,29 @@ dialog.describe-vlm-state-correction {
 }
 
 .describe-vlm-chat-compose-tools button,
-.describe-vlm-chat-compose-toolbar [data-describe-vlm-chat-pick-image] {
+.describe-vlm-chat-compose-toolbar [data-describe-vlm-chat-pick-image],
+.describe-vlm-chat-compose-toolbar [data-describe-vlm-chat-speech] {
   width: 34px !important;
   height: 34px !important;
   min-width: 34px !important;
   min-height: 34px !important;
   border-radius: 7px !important;
+}
+
+.describe-vlm-chat-compose-toolbar [data-describe-vlm-chat-speech].is-recording {
+  color: #fff !important;
+  background: #be123c !important;
+  border-color: #be123c !important;
+}
+
+.describe-vlm-chat-speech-status {
+  min-width: 0;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--describe-chat-muted, #a4a8b4);
+  font-size: 11px;
 }
 
 .describe-vlm-chat-compose-toolbar .describe-vlm-chat-image-toggle,

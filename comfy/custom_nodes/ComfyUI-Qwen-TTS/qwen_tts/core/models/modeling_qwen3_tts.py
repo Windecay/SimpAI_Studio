@@ -17,7 +17,7 @@
 import json
 import os
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 import torch
 from librosa.filters import mel as librosa_mel_fn
@@ -26,7 +26,7 @@ from torch.nn import functional as F
 from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation.stopping_criteria import StoppingCriteria, StoppingCriteriaList
-from transformers.generation import GenerationMixin
+from transformers.generation import GenerationMixin, LogitsProcessorList
 from transformers.integrations import use_kernel_forward_from_hub
 from transformers.masking_utils import (
     create_causal_mask,
@@ -54,6 +54,83 @@ from .configuration_qwen3_tts import (
 )
 
 logger = logging.get_logger(__name__)
+
+
+def _minimum_new_tokens_for_text_tokens(
+    text_token_length: int,
+    max_new_tokens: int,
+    trailing_text_hidden_length: Optional[int] = None,
+) -> int:
+    # ICL can place all target text in the prompt, leaving one trailing state.
+    # In that path, reserve enough codec frames for the full spoken target before allowing EOS.
+    generation_limit = max(1, int(max_new_tokens))
+    minimum_limit = max(2, generation_limit - 1)
+    text_length = max(0, int(text_token_length))
+    min_new_tokens = max(2, text_length + 1)
+    if trailing_text_hidden_length is not None and int(trailing_text_hidden_length) < text_length:
+        min_new_tokens = max(min_new_tokens, text_length * 3)
+    return min(min_new_tokens, minimum_limit)
+
+
+def _talker_generation_stop_info(
+    generated_sequences: Optional[torch.Tensor],
+    eos_token_id: int,
+    code_frame_count: int,
+    max_new_tokens: int,
+) -> Optional[dict]:
+    if not isinstance(generated_sequences, torch.Tensor) or generated_sequences.ndim != 2:
+        return None
+
+    sequence_eos_mask = generated_sequences == int(eos_token_id)
+    sequence_eos_indices = torch.argmax(sequence_eos_mask.int(), dim=1)
+    sequence_has_eos = sequence_eos_mask.any(dim=1)
+    sequence_frame_lengths = torch.where(
+        sequence_has_eos,
+        sequence_eos_indices,
+        torch.full_like(sequence_eos_indices, int(code_frame_count)),
+    )
+    effective_lengths = torch.clamp(sequence_frame_lengths, max=int(code_frame_count))
+    generated_token_count = int(generated_sequences.shape[1])
+    eos_stop_positions = [
+        int(sequence_eos_indices[index].item()) if bool(sequence_has_eos[index].item()) else None
+        for index in range(len(effective_lengths))
+    ]
+    max_tokens_reached = [
+        not bool(sequence_has_eos[index].item()) and generated_token_count >= int(max_new_tokens)
+        for index in range(len(effective_lengths))
+    ]
+    return {
+        "effective_lengths": effective_lengths,
+        "generated_token_counts": [generated_token_count] * len(effective_lengths),
+        "eos_stop_positions": eos_stop_positions,
+        "max_tokens_reached": max_tokens_reached,
+    }
+
+
+class _PerSampleMinimumLengthLogitsProcessor:
+    """Prevent EOS before each batch item has consumed its trailing text states."""
+
+    def __init__(self, min_new_tokens_per_sample: Sequence[int], eos_token_id: int):
+        self.min_new_tokens_per_sample = tuple(max(0, int(value)) for value in min_new_tokens_per_sample)
+        self.eos_token_id = int(eos_token_id)
+        self.prompt_length_to_skip = None
+
+    def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
+        if self.prompt_length_to_skip is None:
+            self.prompt_length_to_skip = int(input_ids.shape[-1])
+
+        generated_tokens = max(0, int(input_ids.shape[-1]) - self.prompt_length_to_skip)
+        blocked_rows = [
+            index
+            for index, minimum in enumerate(self.min_new_tokens_per_sample)
+            if generated_tokens < minimum
+        ]
+        if not blocked_rows:
+            return scores
+
+        scores = scores.clone()
+        scores[blocked_rows, self.eos_token_id] = float("-inf")
+        return scores
 
 
 class Res2NetBlock(torch.nn.Module):
@@ -2072,9 +2149,11 @@ class Qwen3TTSForConditionalGeneration(Qwen3TTSPreTrainedModel, GenerationMixin)
 
         # tts text prompt generate
         trailing_text_hiddens = []
+        target_text_token_lengths = []
         if speakers is None:
             speakers = [None] * len(input_ids)
         for index, (input_id, language, speaker) in enumerate(zip(input_ids, languages, speakers)):
+            target_text_token_lengths.append(int(input_id[:, 3:-5].shape[1]))
             if voice_clone_spk_embeds is None:
                 if speaker == "" or speaker == None: # Instruct create speaker
                     speaker_embed = None
@@ -2260,24 +2339,19 @@ class Qwen3TTSForConditionalGeneration(Qwen3TTSPreTrainedModel, GenerationMixin)
         trailing_text_hiddens = padded_hiddens
 
         try:
-            max_trailing_len = int(max(trailing_text_original_lengths)) if trailing_text_original_lengths else 0
+            max_new_tokens_limit = max(1, int(talker_kwargs.get("max_new_tokens", max_new_tokens)))
         except Exception:
-            max_trailing_len = 0
-        if max_trailing_len > 0:
-            try:
-                min_new_tokens_dynamic = int(max(16, round(max_trailing_len * 2.5)))
-            except Exception:
-                min_new_tokens_dynamic = 16
-            try:
-                max_new = int(talker_kwargs.get("max_new_tokens", max_new_tokens))
-            except Exception:
-                max_new = int(max_new_tokens)
-            if max_new > 0:
-                min_new_tokens_dynamic = min(min_new_tokens_dynamic, max(1, max_new - 1))
-            try:
-                talker_kwargs["min_new_tokens"] = max(int(talker_kwargs.get("min_new_tokens", 2)), int(min_new_tokens_dynamic))
-            except Exception:
-                talker_kwargs["min_new_tokens"] = int(min_new_tokens_dynamic)
+            max_new_tokens_limit = max(1, int(max_new_tokens))
+        eos_id = talker_kwargs["eos_token_id"]
+        min_new_tokens_per_sample = [
+            _minimum_new_tokens_for_text_tokens(
+                target_text_token_lengths[index],
+                max_new_tokens_limit,
+                trailing_text_original_lengths[index],
+            )
+            for index in range(len(target_text_token_lengths))
+        ]
+        eos_guard = _PerSampleMinimumLengthLogitsProcessor(min_new_tokens_per_sample, eos_id)
 
         # forward
         stopping_criteria = StoppingCriteriaList([_InterruptStoppingCriteria()])
@@ -2287,17 +2361,42 @@ class Qwen3TTSForConditionalGeneration(Qwen3TTSPreTrainedModel, GenerationMixin)
             trailing_text_hidden=trailing_text_hiddens,
             tts_pad_embed=tts_pad_embed,
             stopping_criteria=stopping_criteria,
+            logits_processor=LogitsProcessorList([eos_guard]),
             **talker_kwargs,
         )
 
         talker_codes = torch.stack([hid for hid in talker_result.hidden_states if hid is not None], dim=1)
-        
-        first_codebook = talker_codes[:, :, 0]
-        eos_id = talker_kwargs.get("eos_token_id", self.config.talker_config.codec_eos_token_id)
-        is_stop_token = (first_codebook == eos_id)
-        stop_indices = torch.argmax(is_stop_token.int(), dim=1)
-        has_stop_token = is_stop_token.any(dim=1)
-        effective_lengths = torch.where(has_stop_token, stop_indices, talker_codes.shape[1])
+        stop_info = _talker_generation_stop_info(
+            getattr(talker_result, "sequences", None),
+            eos_id,
+            talker_codes.shape[1],
+            max_new_tokens_limit,
+        )
+        if stop_info is not None:
+            effective_lengths = stop_info["effective_lengths"]
+            generated_token_counts = stop_info["generated_token_counts"]
+            eos_stop_positions = stop_info["eos_stop_positions"]
+            max_tokens_reached = stop_info["max_tokens_reached"]
+        else:
+            effective_lengths = torch.full(
+                (talker_codes.shape[0],),
+                talker_codes.shape[1],
+                device=talker_codes.device,
+                dtype=torch.long,
+            )
+            generated_token_counts = [None] * len(effective_lengths)
+            eos_stop_positions = [None] * len(effective_lengths)
+            max_tokens_reached = [None] * len(effective_lengths)
+        logger.info(
+            "Qwen3-TTS Talker stop: target_text_tokens=%s trailing_text_hidden=%s min_new_tokens=%s generated_tokens=%s eos_token_index=%s max_tokens_reached=%s max_new_tokens=%s",
+            target_text_token_lengths,
+            trailing_text_original_lengths,
+            min_new_tokens_per_sample,
+            generated_token_counts,
+            eos_stop_positions,
+            max_tokens_reached,
+            max_new_tokens_limit,
+        )
         
         talker_codes_list = [talker_codes[i, :length, ] for i, length in enumerate(effective_lengths)]
         talker_hidden_states_list = [None for _ in range(len(talker_codes_list))]

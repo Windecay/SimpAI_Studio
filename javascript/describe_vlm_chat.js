@@ -19156,6 +19156,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
        <label class="describe-vlm-chat-image-toggle" title="${escapeHtml(t('Automatically attach the most recent image in this chat. A manually referenced image takes priority.', '发送时自动附带对话中最近的一张图片。手动引用的图片优先。'))}"><input type="checkbox" data-describe-vlm-chat-auto-previous-image><i class="fa-solid fa-image" aria-hidden="true"></i><span>${escapeHtml(t('Attach previous chat image', '附带上一张对话图片'))}</span></label>
        <label class="describe-vlm-chat-unload-toggle" title="${escapeHtml(t('Unload the local VLM/LLM model after each reply.', '每次回复后卸载本地 VLM/LLM 模型。'))}"><input type="checkbox" data-describe-vlm-chat-unload-after><i class="fa-solid fa-power-off" aria-hidden="true"></i><span>${escapeHtml(t('Unload after reply', '回复后卸载模型'))}</span></label>
       <button type="button" data-describe-vlm-chat-pick-image title="${escapeHtml(roleplayDictionaryText('Attach files'))}" aria-label="${escapeHtml(roleplayDictionaryText('Attach files'))}"><i class="fa-solid fa-paperclip"></i></button>
+      <button type="button" data-describe-vlm-chat-speech title="${escapeHtml(localText('Voice input', '语音输入'))}" aria-label="${escapeHtml(localText('Voice input', '语音输入'))}"><i class="fa-solid fa-microphone"></i></button>
+      <span data-describe-vlm-chat-speech-status role="status" aria-live="polite"></span>
       <button type="button" data-describe-vlm-chat-file-workspace-open hidden aria-haspopup="dialog" title="${escapeHtml(roleplayDictionaryText('Local files'))}" aria-label="${escapeHtml(roleplayDictionaryText('Local files'))}"><i class="fa-solid fa-folder-open" aria-hidden="true"></i></button>
       <button type="button" class="describe-vlm-chat-roleplay-visual-draft-tool" data-describe-vlm-chat-roleplay-visual-draft title="${escapeHtml(localText('Ask the Agent to draft a story scene image', '让 Agent 生成场照提议'))}" aria-label="${escapeHtml(localText('Ask the Agent to draft a story scene image', '让 Agent 生成场照提议'))}" hidden><i class="fa-solid fa-clapperboard"></i></button>
       <button type="button" data-roleplay-memory-mention-trigger title="${escapeHtml(localText('Reference a story memory with @', '用 @ 引用故事记忆'))}" aria-label="${escapeHtml(localText('Reference a story memory with @', '用 @ 引用故事记忆'))}" hidden>@</button>
@@ -19241,6 +19243,48 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                 },
             },
         );
+        const speechButton = modal.querySelector('[data-describe-vlm-chat-speech]');
+        if (speechButton && !speechButton.dataset.speechBound && window.SimpAISpeechInput?.bind) {
+            speechButton.dataset.speechBound = '1';
+            const speechStatus = modal.querySelector('[data-describe-vlm-chat-speech-status]');
+            window.SimpAISpeechInput.bind({
+                button: speechButton,
+                iconOnly: true,
+                t: (en, cn) => localText(en, cn),
+                setStatus: value => {
+                    if (speechStatus) speechStatus.textContent = value || '';
+                },
+                errorText: error => ({
+                    speech_model_missing: localText('The speech model is missing.', '缺少语音模型。'),
+                    speech_runtime_missing: localText('The speech runtime is missing.', '缺少语音识别运行时。'),
+                    speech_empty: localText('No speech was recognized.', '没有识别到语音。'),
+                }[error?.message] || localText('Voice input failed.', '语音识别失败。')),
+                transcribe: async (blob, metadata) => {
+                    const response = await fetch('/describe-image/speech-transcribe', {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: {
+                            'Content-Type': blob.type || 'audio/webm',
+                            'X-File-Name': metadata.filename,
+                            'X-Speech-Language': state.__lang === 'cn' ? 'Chinese' : '',
+                        },
+                        body: blob,
+                        signal: AbortSignal.timeout(180000),
+                    });
+                    const payload = await response.json().catch(() => ({}));
+                    if (!response.ok) throw Object.assign(new Error(payload?.error || 'speech_transcription_failed'), payload);
+                    return payload;
+                },
+                onText: text => {
+                    const input = modal.querySelector('[data-describe-vlm-chat-input]');
+                    if (!input) return;
+                    const current = String(input.value || '').trimEnd();
+                    input.value = current ? `${current}\n${text}` : text;
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                    input.focus();
+                },
+            });
+        }
         setupChatScrollControls(modal);
         syncChatSettingsControls(modal);
         syncBusyControls(modal);

@@ -67,6 +67,13 @@ def _optional_accel_requirements_path():
         return req_file
     return os.path.join(root, req_file)
 
+
+def _optional_speech_requirements_path():
+    req_file = OPTIONAL_SPEECH_REQUIREMENTS_FILE
+    if os.path.isfile(req_file):
+        return req_file
+    return os.path.join(root, req_file)
+
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(root)
 os.chdir(root)
@@ -97,6 +104,7 @@ ORT_CUDA13_WHEEL_URL = os.environ.get(
 )
 ORT_CUDA13_INFO_PREFIX = "SIMPAI_ORT_INFO="
 OPTIONAL_ACCEL_REQUIREMENTS_FILE = os.environ.get("OPTIONAL_ACCEL_REQUIREMENTS_FILE", "requirements-optional-accel.txt")
+OPTIONAL_SPEECH_REQUIREMENTS_FILE = os.environ.get("OPTIONAL_SPEECH_REQUIREMENTS_FILE", "requirements-optional-speech.txt")
 
 OBSOLETE_CUSTOM_NODE_FOLDERS = ()
 
@@ -916,6 +924,27 @@ def prepare_environment():
     if runtime_profile.profile_name == "nvidia_cuda" and os.path.isfile(optional_accel_requirements):
         if REINSTALL_ALL or not requirements_met(optional_accel_requirements):
             logger.info('Optional accelerator dependencies do not match requirements-optional-accel.txt. NVIDIA launch flow will try to repair them during startup.')
+    optional_speech_requirements = _optional_speech_requirements_path()
+    if (
+        os.path.isfile(optional_speech_requirements)
+        and not os.environ.get("SIMPAI_DISABLE_SPEECH_RUNTIME_INSTALL")
+        and (REINSTALL_ALL or not requirements_met(optional_speech_requirements))
+    ):
+        logger.info("ASR runtime dependencies are missing. Installing requirements-optional-speech.txt during Studio startup.")
+        installed = install_with_routing(
+            ["install", "-U", "-r", optional_speech_requirements],
+            primary_url=index_url,
+            extra_url=extra_index_url,
+            python=python,
+            env=_make_pip_env(),
+            description="local ASR runtime",
+            emit=logger.info,
+            download_timeout=1800,
+        )
+        if installed and requirements_met(optional_speech_requirements):
+            logger.info("Local ASR runtime is ready.")
+        else:
+            logger.warning("Local ASR runtime installation did not complete. Studio will continue without voice input.")
     return
 
 def create_placeholder_files():

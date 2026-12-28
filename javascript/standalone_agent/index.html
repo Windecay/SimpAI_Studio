@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SimpAI Agent 1.0.2</title>
+  <title>SimpAI Agent 1.0.3</title>
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/chat.css">
   <link rel="stylesheet" href="/story.css">
@@ -16,6 +16,7 @@
   <script defer src="/language.js"></script>
   <script defer src="/markdown-it.js"></script>
   <script defer src="/chat_rich_text.js"></script>
+  <script defer src="/speech_input.js"></script>
   <script defer src="/line_changes.js"></script>
   <script defer src="/commands.js"></script>
   <script defer src="/transcript.js"></script>
@@ -270,6 +271,9 @@
         <div class="actions">
           <input id="upload" type="file" multiple hidden accept=".txt,.md,.json,image/png,image/jpeg,image/webp,.mp4,.webm,.mov,.mkv,.wav,.mp3,.flac,.ogg,.m4a,.weba">
           <button id="attach" type="button">＋ Attach</button>
+          <button id="voiceInput" type="button" aria-pressed="false">Voice input</button>
+          <button id="speechSettings" type="button" aria-haspopup="dialog">Voice setup</button>
+          <span id="voiceStatus" role="status" aria-live="polite"></span>
           <button id="folder" type="button" hidden>Local files</button>
           <button id="rpChatTools" type="button" aria-haspopup="dialog" hidden>Chat tools</button>
           <label id="rpPreviousWrap" hidden><input type="checkbox" id="rpPrevious"><span>Use last image</span></label>
@@ -286,6 +290,17 @@
       </form>
     </footer>
   </main>
+  <dialog id="speechDialog" class="rp-dialog" aria-labelledby="speechTitle">
+    <form method="dialog" class="dialog-card">
+      <h2 id="speechTitle">Voice input setup</h2>
+      <p id="speechSetupStatus" role="status">Checking local speech runtime…</p>
+      <label><span id="speechModelLabel">Speech model</span><select id="speechModel"></select></label>
+      <div class="dialog-actions">
+        <button id="speechDownload" type="button">Download model</button>
+        <button id="speechClose" value="cancel">Close</button>
+      </div>
+    </form>
+  </dialog>
   <section id="monitorPage" hidden aria-labelledby="monitorTitle">
     <div class="mon-wrap">
       <div class="mon-tools">

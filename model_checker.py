@@ -140,7 +140,7 @@ MODEL_SCAN_CATEGORIES = [
     'geometry_estimation', 'optical_flow', 'safety_checker',
     'layer_model', 'pulid', 'insightface', 'prompt_expansion', 'fooocus_expansion',
     'gemma3', 'jina_clip', 'rembg', 'birefnet', 'sam3', 'sam3dbody', 'sharp', 'sams', 'qwen-tts',
-    'latent_upscale_models', 'hunyuan_foley', 'liveportrait', 'gligen',
+    'latent_upscale_models', 'hunyuan_foley', 'liveportrait', 'gligen', 'ASR',
     'hypernetworks', 'photomaker', 'vosr2',
 ]
 
@@ -168,6 +168,7 @@ MODEL_ROOT_CATEGORY_FOLDERS = {
     "SEEDVR2": ("SEEDVR2",),
     "seedvr2": ("SEEDVR2",),
     "qwen-tts": ("qwen-tts",),
+    "ASR": ("ASR",),
 }
 
 LEGACY_CATEGORY_SEARCH_PATHS = {
@@ -404,6 +405,7 @@ def load_model_paths():
                             else [config.get("path_sharp") or os.path.join(simplemodels_root, "sharp")])],
             "sams": _config_paths(config, "path_sams", os.path.join(simplemodels_root, "sams")),
             "qwen-tts": _config_paths(config, "path_qwen_tts", os.path.join(simplemodels_root, "qwen-tts")),
+            "ASR": _config_paths(config, "path_asr", os.path.join(simplemodels_root, "ASR")),
             "latent_upscale_models": _config_paths(config, "path_latent_upscale_models", os.path.join(simplemodels_root, "latent_upscale_models")),
             "hunyuan_foley": _config_paths(config, "path_hunyuan_foley", os.path.join(simplemodels_root, "hunyuan_foley")),
         }
@@ -469,6 +471,7 @@ def load_model_paths():
             "sharp": [os.path.join(simplemodels_root, "sharp")],
             "sams": [os.path.join(simplemodels_root, "sams")],
             "qwen-tts": [os.path.join(simplemodels_root, "qwen-tts")],
+            "ASR": [os.path.join(simplemodels_root, "ASR")],
             "latent_upscale_models": [os.path.join(simplemodels_root, "latent_upscale_models")],
             "hunyuan_foley": [os.path.join(simplemodels_root, "hunyuan_foley")],
         }
@@ -4511,6 +4514,27 @@ packages["qwen4_unbound_package"] = {
     "note": "RCO-IQ3_XXS 双分片，含 Q8_0 视觉组件和内置 MTP。国内下载使用 ModelScope，支持 Strata 和 llama.cpp。",
     "files": qwen4_unbound.package_files(),
     "info_links": [f"https://hf-mirror.com/{qwen4_unbound.REPO}/tree/main/RCO-IQ3_XXS"],
+    "preset_sample": [],
+}
+packages["qwen3_asr_06b_package"] = {
+    "id": 66,
+    "name": "[66]Qwen3-ASR 0.6B 语音输入模型包",
+    "note": "独立 Agent、Studio VLM Chat 和 Qwen TTS 语音克隆共用的本地语音识别模型。默认优先魔搭，支持 HF 镜像备用。",
+    "files": [
+        "ASR,Qwen3-ASR-0.6B/chat_template.json,1161,75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff,https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master/chat_template.json,https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/chat_template.json",
+        "ASR,Qwen3-ASR-0.6B/config.json,6193,76d3ae4601ce939830b2517f4a6cadb86cc51316c3900af6b020b051c21a478c,https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master/config.json,https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/config.json",
+        "ASR,Qwen3-ASR-0.6B/configuration.json,56,c57f6a580d63f7465c6a22ba95847aee05a1ae1181f5abddffb943d9febda061,https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master/configuration.json,",
+        "ASR,Qwen3-ASR-0.6B/generation_config.json,142,1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c,https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master/generation_config.json,https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/generation_config.json",
+        "ASR,Qwen3-ASR-0.6B/merges.txt,1671853,8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5,https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master/merges.txt,https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/merges.txt",
+        "ASR,Qwen3-ASR-0.6B/model.safetensors,1876091704,79d6cbd4c98c7bbffe9db2edac07f56cd6637d0d5944b27f6c2b8353840323ea,https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master/model.safetensors,https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/model.safetensors",
+        "ASR,Qwen3-ASR-0.6B/preprocessor_config.json,330,45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d,https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master/preprocessor_config.json,https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/preprocessor_config.json",
+        "ASR,Qwen3-ASR-0.6B/tokenizer_config.json,12487,4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c,https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master/tokenizer_config.json,https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/tokenizer_config.json",
+        "ASR,Qwen3-ASR-0.6B/vocab.json,2776833,ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910,https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master/vocab.json,https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/vocab.json",
+    ],
+    "info_links": [
+        "https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B",
+        "https://huggingface.co/Qwen/Qwen3-ASR-0.6B",
+    ],
     "preset_sample": [],
 }
 MANUAL_DOWNLOAD_MAP = {

@@ -233,6 +233,9 @@ form:focus-within{border-color:var(--primary)}
 textarea{display:block;width:100%;resize:none;padding:3px 6px;font-size:16px;outline:none;max-height:24vh}
 .actions,#files{display:flex;align-items:center;gap:6px;font-size:14px}
 #effort{min-width:0;max-width:100%;padding:5px 4px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;font:inherit}
+#voiceInput{white-space:nowrap}
+#voiceInput.is-recording{background:#be123c;color:#fff1f2;border-color:#be123c}
+#voiceStatus{min-width:0;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
 @media(max-width:600px){.actions{flex-wrap:wrap}.actions #effort{font-size:13px}.actions #usage{font-size:11px}}
 #files{flex-wrap:wrap}
 #files button{max-width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}

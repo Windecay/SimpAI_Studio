@@ -1,0 +1,8 @@
+# Optional local speech-to-text runtime. Studio installs this during startup
+# when the packages are missing, using the normal dependency source routing.
+qwen-asr==0.0.6
+qwen-omni-utils==0.0.9
+nagisa==0.2.11
+soynlp==0.0.493
+sox==1.5.0
+accelerate==1.12.0
