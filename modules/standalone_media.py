@@ -219,13 +219,22 @@ def kinds(jobs, chat, sources):
     return result
 
 
-def vision_parts(jobs, chat, sources, types):
+def vision_parts(jobs, chat, sources, types, cancel_check=None, progress=None):
     import io
     from modules.standalone_jobs import samples, video_review_images, webp
+    from modules.standalone_video_sampling import VideoSamplingCancelled
+    from modules.vlm_harness import HarnessStopped
     from PIL import Image
+
+    def check():
+        if callable(cancel_check) and cancel_check():
+            raise HarnessStopped("cancelled")
+
+    check()
     # Reserve at least one slot for every visual attachment, up to four in total.
     extra_slots = 4 - sum(kind != "audio" for kind in types)
     for i, (source, kind) in enumerate(zip(sources, types), 1):
+        check()
         if kind == "audio":
             continue
         if kind == "image":
@@ -242,17 +251,24 @@ def vision_parts(jobs, chat, sources, types):
                    if "local" in source else
                    resolve(jobs, chat, source)[0].asset(
                        resolve(jobs, chat, source)[1]["asset_id"])[0])
-            sheets = [sheet for sheet, _ in video_review_images(raw, 1 + extra_slots)]
+            try:
+                sheets = [sheet for sheet, _ in video_review_images(
+                    raw, 1 + extra_slots, cancel_check=cancel_check, progress=progress)]
+            except VideoSamplingCancelled:
+                raise HarnessStopped("cancelled") from None
+            check()
             try:
                 urls = [webp(sheet, 1600) for sheet in sheets]
             except (ValueError, OSError, ImportError):
                 urls = []
             extra_slots -= max(0, len(urls) - 1)
+            check()
             yield {"type": "text", "text": (
                 f"Reference {i}: adaptive chronological video samples across {len(urls)} "
                 "time-ordered contact sheets. No audio."
             )}
         for url in urls:
+            check()
             yield {"type": "image_url", "image_url": {"url": url}}
 
 

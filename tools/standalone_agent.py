@@ -94,13 +94,19 @@ def install_component(option, value):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 30
+    protocol_version = "HTTP/1.0"
 
     def log_message(self, *args):
         pass
 
     def headers_for(self, status, mime):
+        # Every Agent request has a bounded lifetime. Explicitly close the
+        # response so browser polling cannot accumulate CLOSE_WAIT sockets
+        # after a tab or stream disappears.
+        self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", mime)
+        self.send_header("Connection", "close")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")

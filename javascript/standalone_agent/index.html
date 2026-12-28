@@ -222,6 +222,10 @@
         <div id="connection" role="status"></div>
         <p id="creationHint">Describe the result below. Task history is saved on this computer.</p>
       </section>
+      <section id="turnQueue" aria-labelledby="turnQueueTitle" hidden>
+        <div id="turnQueueTitle" role="status"></div>
+        <ol id="turnQueueList" role="list"></ol>
+      </section>
       <form>
         <div id="goalBar" hidden>
           <button type="button" id="goalInfo" aria-expanded="false"><strong></strong><span></span></button>
@@ -269,22 +273,24 @@
         <div id="rpMentions" role="listbox" aria-label="Memory" hidden></div>
         <textarea id="compose" rows="2" maxlength="24000" placeholder="Type a message. Shift + Enter for a new line." aria-label="Message" disabled></textarea>
         <div class="actions">
-          <input id="upload" type="file" multiple hidden accept=".txt,.md,.json,image/png,image/jpeg,image/webp,.mp4,.webm,.mov,.mkv,.wav,.mp3,.flac,.ogg,.m4a,.weba">
-          <button id="attach" type="button">＋ Attach</button>
-          <button id="voiceInput" type="button" aria-pressed="false">Voice input</button>
-          <button id="speechSettings" type="button" aria-haspopup="dialog">Voice setup</button>
-          <span id="voiceStatus" role="status" aria-live="polite"></span>
-          <button id="folder" type="button" hidden>Local files</button>
-          <button id="rpChatTools" type="button" aria-haspopup="dialog" hidden>Chat tools</button>
-          <label id="rpPreviousWrap" hidden><input type="checkbox" id="rpPrevious"><span>Use last image</span></label>
-          <label id="rpUnloadWrap" hidden><input type="checkbox" id="rpUnload"><span>Unload after reply</span></label>
-          <button id="think" type="button" aria-pressed="false">Thinking</button>
-          <select id="effort" aria-label="Thinking effort" hidden></select>
-          <button type="button" id="permissionOpen" aria-haspopup="menu" aria-expanded="false" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 5.5v6c0 5.4 5.7 9 8.5 10.5 2.8-1.5 8.5-5.1 8.5-10.5v-6Z"/><path d="m8 12 2.5 2.5L16 9"/></svg>
-            <span></span><span aria-hidden="true">⌄</span>
-          </button>
-          <span id="usage"></span>
+          <div class="composer-tools">
+            <input id="upload" type="file" multiple hidden accept=".txt,.md,.json,image/png,image/jpeg,image/webp,.mp4,.webm,.mov,.mkv,.wav,.mp3,.flac,.ogg,.m4a,.weba">
+            <button id="attach" type="button">＋ Attach</button>
+            <button id="voiceInput" type="button" aria-pressed="false">Voice input</button>
+            <button id="speechSettings" type="button" aria-haspopup="dialog">Voice setup</button>
+            <span id="voiceStatus" role="status" aria-live="polite"></span>
+            <button id="folder" type="button" hidden>Local files</button>
+            <button id="rpChatTools" type="button" aria-haspopup="dialog" hidden>Chat tools</button>
+            <label id="rpPreviousWrap" hidden><input type="checkbox" id="rpPrevious"><span>Use last image</span></label>
+            <label id="rpUnloadWrap" hidden><input type="checkbox" id="rpUnload"><span>Unload after reply</span></label>
+            <button id="think" type="button" aria-pressed="false">Thinking</button>
+            <select id="effort" aria-label="Thinking effort" hidden></select>
+            <button type="button" id="permissionOpen" aria-haspopup="menu" aria-expanded="false" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 5.5v6c0 5.4 5.7 9 8.5 10.5 2.8-1.5 8.5-5.1 8.5-10.5v-6Z"/><path d="m8 12 2.5 2.5L16 9"/></svg>
+              <span></span><span aria-hidden="true">⌄</span>
+            </button>
+            <span id="usage"></span>
+          </div>
           <button id="send" type="submit" aria-label="Send" disabled>↑</button>
         </div>
       </form>

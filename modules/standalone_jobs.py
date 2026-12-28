@@ -144,18 +144,66 @@ def video_frames(raw):
     yield from frames
 
 
-def video_review_images(raw, max_images=4):
+def video_review_images(raw, max_images=4, cancel_check=None, progress=None):
     """Build chronological contact sheets for visual review without exposing paths."""
-    from modules.prompt_actions import _build_contact_sheet
     from modules.standalone_video_sampling import sample
-    import numpy as np
-    frames, metadata = sample(raw)
+    from PIL import Image, ImageDraw, ImageFont
+
+    tile_width = 422
+    tile_height = 384
+    label_height = 32
+
+    def format_timestamp(seconds):
+        value = max(0.0, float(seconds or 0.0))
+        minutes = int(value // 60)
+        remaining = value - minutes * 60
+        return f"{minutes:02d}:{remaining:05.2f}"
+
+    def contact_sheet(frames, timestamps):
+        count = len(frames)
+        if count <= 0:
+            return None
+        columns = min(4, count)
+        rows = (count + columns - 1) // columns
+        sheet = Image.new("RGB", (columns * tile_width, rows * tile_height), (13, 17, 23))
+        draw = ImageDraw.Draw(sheet)
+        font = ImageFont.load_default()
+        for name in ("DejaVuSans.ttf", "arial.ttf"):
+            try:
+                font = ImageFont.truetype(name, 18)
+                break
+            except Exception:
+                pass
+        for index, frame in enumerate(frames):
+            row, column = divmod(index, columns)
+            left = column * tile_width
+            top = row * tile_height
+            content_height = tile_height - label_height
+            image = frame.convert("RGB")
+            image.thumbnail((tile_width - 8, content_height - 8),
+                            getattr(Image, "Resampling", Image).LANCZOS)
+            image_left = left + (tile_width - image.width) // 2
+            image_top = top + (content_height - image.height) // 2
+            sheet.paste(image, (image_left, image_top))
+            label_top = top + content_height
+            draw.rectangle((left, label_top, left + tile_width, top + tile_height),
+                           fill=(24, 31, 42))
+            label = f"Frame {index + 1}  {format_timestamp(timestamps[index] if index < len(timestamps) else 0)}"
+            draw.text((left + 12, label_top + 6), label, fill=(235, 241, 248), font=font)
+            draw.rectangle((left, top, left + tile_width - 1, top + tile_height - 1),
+                           outline=(58, 70, 86), width=1)
+        return sheet
+
+    frames, metadata = sample(raw, cancel_check=cancel_check, progress=progress)
     timestamps = metadata.get("timestamps") or []
     if not frames:
         return []
     groups = min(max(1, int(max_images)), len(frames))
     result = []
     for index in range(groups):
+        if callable(cancel_check) and cancel_check():
+            from modules.standalone_video_sampling import VideoSamplingCancelled
+            raise VideoSamplingCancelled()
         start = (len(frames) * index) // groups
         end = (len(frames) * (index + 1)) // groups
         if end <= start:
@@ -163,14 +211,16 @@ def video_review_images(raw, max_images=4):
         segment_frames = frames[start:end]
         segment_times = timestamps[start:end]
         keep = min(8, len(segment_frames))
-        selected = [round(value) for value in np.linspace(0, len(segment_frames) - 1, keep)]
-        sheet = _build_contact_sheet(
+        selected = [
+            round(index * (len(segment_frames) - 1) / (keep - 1)) if keep > 1 else 0
+            for index in range(keep)
+        ]
+        sheet = contact_sheet(
             [segment_frames[pos] for pos in selected],
             [segment_times[pos] for pos in selected],
         )
         if sheet is not None:
-            from PIL import Image
-            result.append((Image.fromarray(sheet).convert("RGB"),
+            result.append((sheet,
                            [segment_times[pos] for pos in selected]))
     return result
 

@@ -5,9 +5,28 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
-def sample(raw):
+class VideoSamplingCancelled(RuntimeError):
+    """The caller stopped a video sampling operation before it completed."""
+
+
+def _terminate(process):
+    if process.poll() is not None:
+        return
+    try:
+        process.terminate()
+        process.wait(timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            process.kill()
+            process.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def sample(raw, cancel_check=None, progress=None):
     """Return ordered PIL frames and honest sampler metadata, or fail closed."""
     from PIL import Image
 
@@ -17,13 +36,51 @@ def sample(raw):
     with tempfile.TemporaryDirectory(prefix="simpai-video-") as directory:
         path = Path(directory) / "input.mp4"
         path.write_bytes(raw)
-        try:
-            subprocess.run([sys.executable, "-I", "-B", str(decoder), str(path), "adaptive"],
-                           timeout=25, check=True, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except (OSError, subprocess.SubprocessError) as error:
-            raise ValueError("Video frame extraction failed") from error
+        command = [sys.executable, "-I", "-B", str(decoder), str(path), "adaptive"]
+        if cancel_check is None and progress is None:
+            try:
+                subprocess.run(command, timeout=25, check=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except (OSError, subprocess.SubprocessError) as error:
+                raise ValueError("Video frame extraction failed") from error
+        else:
+            if callable(cancel_check) and cancel_check():
+                raise VideoSamplingCancelled()
+            try:
+                process = subprocess.Popen(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except OSError as error:
+                raise ValueError("Video frame extraction failed") from error
+            started = time.monotonic()
+            next_progress = started
+            try:
+                while True:
+                    if callable(cancel_check) and cancel_check():
+                        raise VideoSamplingCancelled()
+                    now = time.monotonic()
+                    if callable(progress) and now >= next_progress:
+                        progress()
+                        next_progress = now + 0.5
+                    returncode = process.poll()
+                    if returncode is not None:
+                        if returncode:
+                            raise ValueError("Video frame extraction failed")
+                        break
+                    if now - started >= 25:
+                        raise subprocess.TimeoutExpired(command, 25)
+                    time.sleep(0.05)
+            except VideoSamplingCancelled:
+                raise
+            except (OSError, subprocess.SubprocessError) as error:
+                raise ValueError("Video frame extraction failed") from error
+            finally:
+                _terminate(process)
         try:
             metadata = json.loads((Path(directory) / "sampling.json").read_text(encoding="utf-8"))
             timestamps = metadata["timestamps"]

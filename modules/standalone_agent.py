@@ -861,6 +861,11 @@ class Agent:
         if "_workspace_refs" in body:
             raise HarnessStopped("invalid_request")
         cancelled = task.cancel if task else self.cancel
+
+        def media_progress():
+            if emit:
+                emit({"stage": "video_sampling", "heartbeat": True})
+
         custom = system_prompt(body, self.instruction)
         working = bool(task and emit and body.get("chat") and body.get("coordination") is True
                        and "roleplay" not in body and not body.get("cast_script"))
@@ -940,7 +945,13 @@ class Agent:
             from modules.standalone_roleplay import turn
             if sources and self.vision and jobs and body.get("chat"):
                 types = media.kinds(jobs, body["chat"], sources)
-                body = {**body, "roleplay_media_parts": list(media.vision_parts(jobs, body["chat"], sources, types))}
+                if "video" in types and emit:
+                    if task and task.trace:
+                        task.trace.stage("video_sampling")
+                    yield {"stage": "video_sampling", "heartbeat": True}
+                body = {**body, "roleplay_media_parts": list(media.vision_parts(
+                    jobs, body["chat"], sources, types,
+                    cancel_check=cancelled.is_set, progress=media_progress))}
             events = turn(self, body, task, _with_language_contract(custom, body.get("language", "en")))
             final = None
             for part in events:
@@ -1141,8 +1152,14 @@ class Agent:
             else:
                 source_types = media.kinds(jobs, body["chat"], sources)
                 if self.vision and not attachment_issue and any(kind != "audio" for kind in source_types):
+                    if "video" in source_types and emit:
+                        if task and task.trace:
+                            task.trace.stage("video_sampling")
+                        yield {"stage": "video_sampling", "heartbeat": True}
                     parts = [{"type": "text", "text": prompt},
-                             *media.vision_parts(jobs, body["chat"], sources, source_types)]
+                             *media.vision_parts(
+                                 jobs, body["chat"], sources, source_types,
+                                 cancel_check=cancelled.is_set, progress=media_progress)]
                     history = [*history[:-1], {"role": "user", "content": parts}]
         instruction = custom or "You are SimpAI Agent. Answer in the user's language."
         if jobs and body.get("chat"):

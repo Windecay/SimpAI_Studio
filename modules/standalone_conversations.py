@@ -8,6 +8,7 @@ import time
 
 from modules import standalone_goal
 from modules.agent_mcp_client import ConnectionError, _protect
+from modules.vlm_document_runtime import MAX_DOCUMENT_CHARS
 from modules.vlm_system_prompt_templates import (
     DEFAULT_TEMPLATE_CSV, MAX_TEMPLATE_CHARS, list_vlm_system_prompt_templates,
 )
@@ -146,6 +147,15 @@ def _turn(row, *, story=False, variant=False):
             if not isinstance(row[key], list) or len(row[key]) > 100:
                 raise ValueError("turn")
             result[key] = [text(item, 2048) for item in row[key]]
+    if row["role"] == "user" and not story and "documents" in row:
+        documents = row["documents"]
+        if not isinstance(documents, list) or len(documents) > 4 or any(not isinstance(item, dict) for item in documents):
+            raise ValueError("turn")
+        result["documents"] = [
+            {"name": text(item.get("name"), 2048), "ref": text(item.get("ref"), 174),
+             "text": text(item.get("text"), MAX_DOCUMENT_CHARS)}
+            for item in documents
+        ]
     if "media" in row:
         media = row["media"]
         if not isinstance(media, list) or len(media) > 4:
@@ -172,6 +182,8 @@ def _turn(row, *, story=False, variant=False):
             else:
                 raise ValueError("turn")
             result["media"].append({"name": name, "type": kind, **source})
+    if len(result.get("media", ())) + len(result.get("documents", ())) > 4:
+        raise ValueError("turn")
     if row["role"] == "assistant" and "activity" in row:
         result["activity"] = _activity(row["activity"])
     if not story and row["role"] == "assistant" and row.get("existing_job"):

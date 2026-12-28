@@ -53,7 +53,8 @@ const messageActions = (() => {
         const index = turns.indexOf(item);
         const start = item.role === "assistant" && turns[index - 1]?.role === "user" ? index - 1 : index;
         const first = turns[start];
-        target = {chat, item, first, rewind, draft:chat.draft || ""};
+        const attachments = turnAttachments(first);
+        target = {chat, item, first, rewind, draft:chat.draft || "", draftAttachments:pending.slice(), attachments};
         $("#messageEditorTitle").textContent = t(rewind ? "Rewind this exchange" : "Edit message");
         field.value = (rewind ? first : item).text;
         field.readOnly = rewind;
@@ -68,13 +69,16 @@ const messageActions = (() => {
                 .replace("{n}", turns.length - start));
         } else if (item.role === "user") {
             notes.push(t("Saving changes only this message. Resending replaces this exchange and all later messages."));
-            if (item.names?.length || chat.attachments?.length)
-                notes.push(t("Resending uses the attachments currently in the composer."));
         } else notes.push(t("Only the reply text changes. Tool records and later messages are kept."));
         if (rewind || item.role === "user") {
+            if (first.role === "user" && attachments.length)
+                notes.push(t(rewind ? "The original attachments go back to the composer." :
+                    "Edit and resend uses the original attachments."));
+            if (first.names?.length > attachments.length)
+                notes.push(t("Some original attachments are no longer available. Attach them again if needed."));
             notes.push(t("Saved files and creation tasks are kept."));
-            if (target.draft && target.draft !== first.text)
-                notes.push(t("Rewinding or resending replaces your current draft."));
+            if (target.draftAttachments.length || (target.draft && target.draft !== first.text))
+                notes.push(t("Rewinding or resending replaces your current draft and its attachments."));
         }
         $("#messageEffect").textContent = notes.join(" ");
         issue.textContent = "";
@@ -84,7 +88,9 @@ const messageActions = (() => {
     }
     async function commit(replace) {
         if (!target || busy) return;
-        const {chat, item, first, rewind, draft} = target, value = field.value;
+        const {chat, item, first, rewind, draft, draftAttachments, attachments} = target, value = field.value;
+        const unchanged = () => available(chat, item) && chat.turns.includes(first) && (chat.draft || "") === draft &&
+            draftAttachments.length === pending.length && draftAttachments.every((entry, i) => entry === pending[i]);
         if (!rewind && (!value.trim() || value.length > field.maxLength)) {
             issue.textContent = errors.invalid_request;
             return;
@@ -97,14 +103,14 @@ const messageActions = (() => {
         field.disabled = save.disabled = apply.disabled = cancel.disabled = true;
         try {
             await archive.flush(chat);
-            if (!available(chat, item) || !chat.turns.includes(first) || (chat.draft || "") !== draft || chat.error) {
+            if (!unchanged() || chat.error) {
                 issue.textContent = errors[chat.error] || errors.chat_changed;
                 return;
             }
             if (replace && !rewind) {
                 if (!connected) { issue.textContent = t("Disconnected"); return; }
                 if (workspace) await workspace.ready(folderScope());
-                if (!available(chat, item) || projectList.connecting() ||
+                if (!unchanged() || projectList.connecting() ||
                     (workspace && (chat.project || workspace.hasSelection()) && !workspace.attachment())) {
                     issue.textContent = errors.project_disconnected;
                     return;
@@ -115,6 +121,7 @@ const messageActions = (() => {
                 const index = chat.turns.indexOf(first);
                 chat.turns = chat.turns.filter((row, i) => i < index || !plain(row));
                 chat.draft = first.role === "user" ? value : draft;
+                if (first.role === "user") setComposerAttachments(chat, attachments);
                 if (chat.goal && !chat.turns.some(row => row.turnId === chat.goal.turn)) delete chat.goal;
             } else {
                 if (item.text === value) { dialog.close(); return; }
@@ -134,6 +141,7 @@ const messageActions = (() => {
             dialog.close();
             if (current !== chat) return;
             show(chat);
+            if (replace) window.syncCreationInputs?.();
             if (!replace) $("#scroll").scrollTop = scroll;
             else if (!rewind && !chat.error) void sendMessage();
             else input.focus();

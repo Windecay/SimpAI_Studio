@@ -161,6 +161,7 @@ function planStatus(rows) {
         .replace("{current}", current).replace("{total}", rows.length);
 }
 function activityStatus(part) {
+    if (part.stage === "video_sampling") return t("Reading video");
     const rows = part.plan || part.workers;
     const planned = planStatus(rows);
     if (planned) return planned;
@@ -179,6 +180,204 @@ function activityStatus(part) {
 let active = null, connected = false, vision = false, remote = false, pending = [], reading = false, stopping = false;
 let modelState = "";
 const streams = new Map();
+const MAX_TURN_QUEUE = 8;
+const turnQueues = new Map();
+const drainingTurnQueues = new Map();
+function turnQueue(chat, create = true) {
+    if (!chat?.id) return [];
+    let queue = turnQueues.get(chat.id);
+    if (!queue && create) {
+        queue = [];
+        turnQueues.set(chat.id, queue);
+    }
+    return queue || [];
+}
+function consumeQueuedMessage(chat, item) {
+    if (!chat || !item) return;
+    const queue = turnQueue(chat, false);
+    const index = queue.indexOf(item);
+    if (index >= 0) queue.splice(index, 1);
+    if (!queue.length) turnQueues.delete(chat.id);
+}
+function enqueueCurrentMessage(chat = current) {
+    const text = input.value.trim();
+    if (!text && !pending.length) return false;
+    const queue = turnQueue(chat);
+    if (queue.length >= MAX_TURN_QUEUE) {
+        $("#message").textContent = t("The message queue is full.");
+        return false;
+    }
+    queue.push({id:crypto.randomUUID(), text, attachments:pending.slice()});
+    input.value = chat.draft = "";
+    input.style.height = "auto";
+    setComposerAttachments(chat, []);
+    archive.edit(chat);
+    files();
+    if ($("#message").textContent === t("The message queue is full.")) $("#message").textContent = "";
+    return true;
+}
+async function drainTurnQueue(chat) {
+    if (!chat || chat !== current || chat.deleted || chat.background || !connected || active ||
+        stopping || reading || turnQueueView.holding(chat)) return;
+    const item = turnQueue(chat, false)[0];
+    if (!item) return;
+    const ongoing = drainingTurnQueues.get(chat);
+    if (ongoing) { ongoing.wake = true; return; }
+    const drain = {wake:false};
+    drainingTurnQueues.set(chat, drain);
+    try {
+        await sendMessage(0, null, null, item);
+    } finally {
+        drainingTurnQueues.delete(chat);
+        if (drain.wake || turnQueue(chat, false)[0] !== item) queueMicrotask(() => drainTurnQueue(chat));
+    }
+}
+const turnQueueView = (() => {
+    const panel = $("#turnQueue"), title = $("#turnQueueTitle"), list = $("#turnQueueList");
+    const label = "Message {position}: drag or use Up and Down to reorder";
+    let shown = "", drag;
+    function move(chat, id, index) {
+        if (chat !== current) return;
+        const queue = turnQueue(chat, false);
+        const from = queue.findIndex(item => item.id === id);
+        if (from < 0 || index < 0 || index >= queue.length || from === index) return;
+        queue.splice(index, 0, queue.splice(from, 1)[0]);
+        render(queue);
+    }
+    function render(queue) {
+        const key = queue.map(item => item.id).join(",");
+        if (key === shown) return;
+        shown = key;
+        release();
+        const chat = current, focused = document.activeElement;
+        const focusedRow = focused?.closest(".queued-turn");
+        const focusedIndex = [...list.children].indexOf(focusedRow);
+        panel.hidden = !queue.length;
+        title.textContent = queue.length ? t("Queued messages · {count}").replace("{count}", queue.length) : "";
+        list.replaceChildren(...queue.map((item, index) => {
+            const row = node("li", "", "queued-turn");
+            row.dataset.turnId = item.id;
+            const grip = node("button", "", "queue-grip");
+            grip.type = "button";
+            grip.disabled = queue.length < 2;
+            grip.title = grip.ariaLabel = t(label).replace("{position}", index + 1);
+            grip.innerHTML = '<svg viewBox="0 0 14 16" aria-hidden="true"><circle cx="4" cy="3" r="1.2"/><circle cx="10" cy="3" r="1.2"/><circle cx="4" cy="8" r="1.2"/><circle cx="10" cy="8" r="1.2"/><circle cx="4" cy="13" r="1.2"/><circle cx="10" cy="13" r="1.2"/></svg>';
+            const position = node("span", `${index + 1}.`, "queued-position");
+            position.setAttribute("aria-hidden", "true");
+            const body = node("div", "", "queued-body");
+            const text = node("span", item.text || t("Attachments only"), "queued-text");
+            text.title = item.text;
+            body.append(text);
+            if (item.attachments.length) {
+                const names = item.attachments.map(file => file.name).join(" · ");
+                const files = node("span", names, "queued-files");
+                files.title = names;
+                body.append(files);
+            }
+            const remove = node("button", "×", "queue-remove");
+            remove.type = "button";
+            remove.title = remove.ariaLabel = t("Remove queued message {position}").replace("{position}", index + 1);
+            remove.onclick = () => {
+                if (chat !== current || chat.deleted || !turnQueue(chat, false).includes(item)) return;
+                consumeQueuedMessage(chat, item);
+                if ($("#message").textContent === t("The message queue is full.")) $("#message").textContent = "";
+                update();
+                void drainTurnQueue(chat);
+            };
+            row.append(grip, position, body, remove);
+            return row;
+        }));
+        if (focusedIndex >= 0) {
+            const sameRow = [...list.children].find(row => row.dataset.turnId === focusedRow.dataset.turnId);
+            const nextRow = list.children[Math.min(focusedIndex, list.children.length - 1)];
+            const grip = focused.matches(".queue-grip") && sameRow?.querySelector(".queue-grip:not(:disabled)");
+            (grip || (sameRow || nextRow)?.querySelector(".queue-remove") || input).focus();
+        }
+    }
+    function release() {
+        if (!drag) return;
+        const state = drag;
+        drag = null;
+        cancelAnimationFrame(state.frame);
+        state.row.classList.remove("is-dragging");
+        state.target?.classList.remove("drop-before", "drop-after");
+        if (list.hasPointerCapture(state.pointer)) list.releasePointerCapture(state.pointer);
+        return state;
+    }
+    function paintTarget() {
+        const {x, y, from} = drag;
+        const bounds = list.getBoundingClientRect(), rows = [...list.children];
+        let to = from;
+        if (x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) {
+            const index = rows.findIndex(row => y < row.getBoundingClientRect().bottom);
+            to = index < 0 ? rows.length - 1 : index;
+        }
+        if (drag.to === to) return;
+        drag.target?.classList.remove("drop-before", "drop-after");
+        drag.to = to;
+        drag.target = to === from ? null : rows[to];
+        drag.target?.classList.add(to < from ? "drop-before" : "drop-after");
+    }
+    function scrollDrag() {
+        const bounds = list.getBoundingClientRect();
+        const {x, y} = drag;
+        if (x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) {
+            const edge = 18, before = list.scrollTop;
+            if (y < bounds.top + edge) list.scrollTop -= 6;
+            else if (y > bounds.bottom - edge) list.scrollTop += 6;
+            if (list.scrollTop !== before) paintTarget();
+        }
+        drag.frame = requestAnimationFrame(scrollDrag);
+    }
+    function finish(commit) {
+        const state = release();
+        if (!state) return;
+        if (commit) move(state.chat, state.row.dataset.turnId, state.to);
+        void drainTurnQueue(state.chat);
+    }
+    list.onpointerdown = event => {
+        const grip = event.target.closest(".queue-grip");
+        if (!grip || grip.disabled || event.button !== 0 || drag) return;
+        const row = grip.closest(".queued-turn"), from = [...list.children].indexOf(row);
+        event.preventDefault();
+        grip.focus({preventScroll:true});
+        drag = {row, chat:current, pointer:event.pointerId, from, to:from, startY:event.clientY};
+        list.setPointerCapture(event.pointerId);
+    };
+    list.onpointermove = event => {
+        if (drag?.pointer !== event.pointerId) return;
+        drag.x = event.clientX;
+        drag.y = event.clientY;
+        if (!drag.frame && Math.abs(drag.y - drag.startY) >= 4) {
+            drag.row.classList.add("is-dragging");
+            drag.frame = requestAnimationFrame(scrollDrag);
+        }
+        if (drag.frame) paintTarget();
+    };
+    list.onpointerup = event => {
+        if (drag?.pointer !== event.pointerId) return;
+        if (drag.frame) {
+            drag.x = event.clientX;
+            drag.y = event.clientY;
+            paintTarget();
+        }
+        finish(true);
+    };
+    list.onpointercancel = list.onlostpointercapture = event => {
+        if (drag?.pointer === event.pointerId) finish(false);
+    };
+    list.onkeydown = event => {
+        const row = event.target.closest(".queued-turn");
+        if (!row || !event.target.matches(".queue-grip") || drag || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+        event.preventDefault();
+        const index = [...list.children].indexOf(row);
+        move(current, row.dataset.turnId, index + (event.key === "ArrowUp" ? -1 : 1));
+        void drainTurnQueue(current);
+    };
+    document.addEventListener("keydown", event => { if (event.key === "Escape") finish(false); });
+    window.addEventListener("blur", () => finish(false));
+    return {render, holding:chat => drag?.chat === chat};
+})();
 let chats = [], current = null;
 let vectorKey = "", defaultVector = "";
 function vectorFor(chat) {
@@ -242,10 +441,14 @@ memoryButton.onclick = async () => {
 function update() {
     showMemory();
     messages.classList.toggle("history-busy", !!active || reading || !!current?.background);
-    $("#send").disabled = !connected || reading || stopping || (!active && !input.value.trim() && !pending.length);
-    $("#send").textContent = active ? "■" : "↑";
+    const queue = current ? turnQueue(current, false) : [];
+    turnQueueView.render(queue);
+    const canQueue = !!input.value.trim() || !!pending.length;
+    $("#send").disabled = !connected || reading || stopping || (!active && !canQueue);
+    const willQueue = canQueue && (active || queue.length);
+    $("#send").textContent = willQueue ? "↗" : active ? "■" : "↑";
     $("#send").classList.toggle("is-stop", !!active);
-    $("#send").ariaLabel = active ? t("Stop") : t("Send");
+    $("#send").ariaLabel = willQueue ? t("Queue message") : active ? t("Stop") : t("Send");
     for (const el of document.querySelectorAll("#attach,#think,#effort,#create,#files button,#ideas button")) {
         el.disabled = !current || !!active || reading || (el.id === "attach" && !!current.ticket);
     }
@@ -274,7 +477,7 @@ async function trackLoad(id, row) {
         const status = await (await request("/position", {request_id:id, chat:current.id})).json();
         if (active !== id || !row.isConnected || stopping || streams.get(current)?.started) return;
         const stream = streams.get(current);
-        const stages = {preparing:"Preparing request", queued:"Queued", gpu_wait:"Waiting for GPU",
+        const stages = {preparing:"Preparing request", video_sampling:"Reading video", queued:"Queued", gpu_wait:"Waiting for GPU",
             loading:"Loading model", first_output:"Waiting for output", streaming:"Receiving output",
             tool:"Running tool", saving:"Saving chat", connection:"Connecting to Agent", interrupted:"Interrupted"};
         const stage = stages[status.stage];
@@ -305,7 +508,7 @@ function files() {
             entry.type === "image" || entry.url || entry.job || entry.local ? t("Image") : "";
         const button = node("button", `${i+1}. ${label ? label + " · " : ""}${entry.name}  ×`);
         button.type = "button";
-        button.title = t("Included in follow-up questions. Click to remove.");
+        button.title = t("Attached to the next message. Click to remove.");
         button.onclick = () => { pending.splice(i, 1); attachmentsChanged(); };
         $("#files").append(button);
     });
@@ -314,6 +517,19 @@ function files() {
 function sources(attachments = pending) {
     return attachments.filter(x => x.url || x.job || x.local).map(x =>
         x.job ? {job:x.job,index:x.index} : x.local ? {local:x.local} : {url:x.url});
+}
+function turnAttachments(turn) {
+    const entries = [...(turn.media || []).filter(item => item.local || item.job), ...(turn.documents || [])];
+    const ordered = (turn.names || []).flatMap(name => {
+        const index = entries.findIndex(item => item.name === name);
+        return index < 0 ? [] : entries.splice(index, 1);
+    });
+    return ordered.concat(entries).map(item => ({...item}));
+}
+function setComposerAttachments(chat, attachments) {
+    chat.attachments = attachments;
+    if (chat === current) pending = attachments;
+    archive.rememberAttachments(chat);
 }
 function attachmentsChanged() {
     files();
@@ -534,6 +750,7 @@ function show(chat) {
     pending = chat.attachments ??= [];
     files();
     input.focus();
+    if (!stream && turnQueue(chat, false).length) queueMicrotask(() => drainTurnQueue(chat));
 }
 function newChat() {
     if (current && !current.name && !current.revision && !current.turns.length && !current.draft && !current.followup
@@ -843,6 +1060,7 @@ async function addAttachments(selected, valid = () => true) {
             if (/\.(txt|md|json)$/i.test(file.name)) {
                 const text = await file.text();
                 if (text.length > 128000) throw new Error(t("Limit each document to 128,000 characters."));
+                if (text.includes("\0")) throw new Error(t("This document contains invalid text."));
                 entries.push({name:file.name, text, ref:"chat-document:" + crypto.randomUUID()});
             } else if (/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
                 entries.push(await stageReference(file, "image", chat));
@@ -936,6 +1154,10 @@ input.onkeydown = event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         if (active) {
             if (controls.liveCommand()) event.preventDefault();
+            else if (input.value.trim() || pending.length) {
+                event.preventDefault();
+                void sendMessage();
+            }
             return;
         }
         event.preventDefault();
@@ -967,9 +1189,14 @@ $("form").onsubmit = event => {
     if (window.getRoleplayGenerationContext?.(current)) return $("#plan").click();
     return sendMessage();
 };
-async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
+async function sendMessage(autoplayTurn = 0, previous = null, goal = null, queuedMessage = null) {
+    if (stopping) return;
+    if (!queuedMessage && (active || (!goal && turnQueue(current, false).length)) && (input.value.trim() || pending.length)) {
+        if (enqueueCurrentMessage() && !active) void drainTurnQueue(current);
+        return;
+    }
     if (active) {
-        if (stopping) return;
+        if (queuedMessage) return;
         const id = active;
         const stream = streams.get(current);
         stream.stopping = stopping = true;
@@ -987,10 +1214,11 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
         }
         return;
     }
-    if (!connected || reading || (!goal && $("#send").disabled)) return;
+    if (!connected || reading || (!goal && !queuedMessage && $("#send").disabled)) return;
     current.retryPrompt = false;
     messageRetry.hidden = true;
-    let prompt = input.value.trim() || t("Describe the attachments.");
+    let prompt = queuedMessage ? queuedMessage.text || t("Describe the attachments.") :
+        input.value.trim() || t("Describe the attachments.");
     if (!goal) goal = controls.command(prompt);
     if (goal === true) return;
     if (!goal && !current.roleplay && !current.ticket) {
@@ -1006,12 +1234,17 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
     if (!goal && !current.roleplay && !current.ticket && /^\/(?:cast|选角)(?:\s|$)/i.test(prompt)) {
         return castDesk.command();
     }
+    const chat = current, draft = input.value, draftAttachments = pending.slice();
+    const canSend = () => chat === current && !chat.deleted && !active && !reading &&
+        (queuedMessage ? !turnQueueView.holding(chat) && turnQueue(chat, false)[0] === queuedMessage :
+            draft === input.value && draftAttachments.length === pending.length &&
+            draftAttachments.every((item, i) => item === pending[i]));
     let savedOutputs = [];
     if (!current.roleplay && workspace) {
-        const owner = current, draft = input.value;
         await workspace.ready(folderScope());
-        if (owner === current) savedOutputs = await projectOutputs.saved(owner,prompt);
-        if (owner !== current || owner.deleted || active || reading || draft !== input.value) return;
+        if (!canSend()) return;
+        savedOutputs = await projectOutputs.saved(chat, prompt);
+        if (!canSend()) return;
         if (projectList.connecting()) return;
         if (current.project && !workspace.attachment()) {
             $("#message").textContent = errors.project_disconnected;
@@ -1024,8 +1257,7 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
         }
     }
     if (!current.roleplay && window.flushJobEdits) {
-        const owner = current, draft = input.value;
-        if (!await window.flushJobEdits(owner.id) || owner !== current || owner.deleted || active || draft !== input.value) return;
+        if (!await window.flushJobEdits(chat.id) || !canSend()) return;
     }
     const plain = current.turns.filter(t => !t.job && !t.jobInput);
     const previousRows = plain.filter(t => !t.incomplete && !t.failed && !t.awaiting);
@@ -1058,15 +1290,16 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
             .map(({name,state,path,operation,exitCode}) => ({name,state,path,operation,exitCode}));
         interrupted = JSON.stringify({goal:plain.at(-2).text.slice(0,900), receipts}).slice(0,2400);
     }
-    const previousImage = current.roleplay && !current.ticket && !pending.length && vision &&
+    const queuedAttachments = queuedMessage?.attachments || [];
+    const previousImage = !queuedMessage && current.roleplay && !current.ticket && !pending.length && vision &&
         current.autoAttachPreviousImage && storyInput.lastImage(current);
-    const attachments = previousImage ? [previousImage] : pending;
+    const attachments = queuedMessage ? queuedAttachments : previousImage ? [previousImage] : draftAttachments;
     if (current.roleplay && attachments.length && !vision) {
         $("#message").textContent = t("This model cannot view images.");
         return;
     }
     const references = sources(attachments);
-    const docs = pending.filter(t => !t.url && !t.job && !t.local).map(t => ({...t}));
+    const docs = attachments.filter(t => !t.url && !t.job && !t.local).map(t => ({...t}));
     const imageHistory = rows.filter(row => Array.isArray(row.media) && row.media.length).slice(-48)
         .map(row => ({turn_id:row.turnId || "", message:row.text || "", media:row.media}));
     history.push({role:"user", content:prompt});
@@ -1074,9 +1307,10 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
         const source = t.job ? {job:t.job,index:t.index} : t.local ? {local:t.local} : {url:t.url};
         return {name:t.name, type:t.type || "image", ...source};
     });
-    const user = {role:"user", text:prompt, names:attachments.map(t => t.name), ...(media.length ? {media} : {})};
+    const user = {role:"user", text:prompt, names:attachments.map(t => t.name), ...(media.length ? {media} : {}),
+        ...(docs.length ? {documents:docs} : {})};
     const answer = {role:"assistant", text:"", reasoning:"", activity:[], incomplete:true};
-    const chat = current, stream = {id:crypto.randomUUID(), answer, prompt:chat.system_prompt, previous,
+    const stream = {id:crypto.randomUUID(), answer, prompt:chat.system_prompt, previous, attachments,
         start:performance.now(), status:t("Understanding request")};
     const story = chat.roleplay;
     const folder = !story && workspace?.attachment();
@@ -1093,19 +1327,17 @@ async function sendMessage(autoplayTurn = 0, previous = null, goal = null) {
     stream.native = !!grant;
     user.turnId = stream.id;
     if (goal) chat.goal = {text:goal.text, turn:stream.id};
-    if (story) {
-        storyDesk.begin(chat, user, answer);
-        if (pending.length) {
-            stream.attachments = pending;
-            chat.attachments = [];
-            archive.attachments(chat);
-        }
-    }
+    if (story) storyDesk.begin(chat, user, answer);
     chat.turns.push(user, answer);
-    chat.draft = goal?.resume && !/^\/(?:goal|目标)\s+(resume|继续)$/i.test(input.value.trim()) ? input.value : "";
     chat.notice = chat.usage = "";
+    if (queuedMessage) consumeQueuedMessage(chat, queuedMessage);
+    else {
+        chat.draft = goal?.resume && !/^\/(?:goal|目标)\s+(resume|继续)$/i.test(draft.trim()) ? draft : "";
+        setComposerAttachments(chat, []);
+    }
     streams.set(chat, stream);
     show(chat);
+    window.syncCreationInputs?.();
     const saved = archive.save(chat);
     const body = {messages:history, documents:docs, request_id:stream.id, chat:chat.id,
         system_prompt:stream.prompt, sources:references, image_history:imageHistory, local_file_workspace:!!binding, thinking:!!chat.thinking,
@@ -1349,17 +1581,20 @@ async function followTurn(chat, stream, user, binding, body, saved) {
         chat.notice = diagnosticMessage(answer.diagnostic);
         const retryable = !story && !stream.stopping && !["cancelled","interrupted","task_unavailable","storage_failed","chat_changed",
                 "connection_lost","identity_context_changed"].includes(answer.diagnostic.code);
-        if (retryable) {
+        const restoreDraft = !chat.deleted && !chat.draft && !chat.attachments?.length && chat.goal?.turn !== stream.id;
+        if (retryable && restoreDraft) {
             chat.notice += " " + t("Failed, retry available.");
             chat.retryPrompt = true;
         }
-        if (!chat.draft && chat.goal?.turn !== stream.id) chat.draft = prompt;
-        if (stream.attachments && !chat.attachments?.length) {
-            chat.attachments = stream.attachments;
-            archive.attachments(chat);
-            if (current === chat) { pending = chat.attachments; files(); }
+        if (restoreDraft) {
+            chat.draft = prompt;
+            setComposerAttachments(chat, stream.attachments || turnAttachments(user));
+            if (current === chat) {
+                input.value = chat.draft;
+                files();
+                window.syncCreationInputs?.();
+            }
         }
-        if (current === chat && !input.value) input.value = chat.draft;
     } finally {
         clearInterval(clock);
         clearTimeout(stream.timer);
@@ -1403,6 +1638,7 @@ async function followTurn(chat, stream, user, binding, body, saved) {
         if (!chat.deleted && !stream.archived) await archive.save(chat);
         if (current === chat) explorer.written();
         update();
+        if (current === chat && turnQueue(chat, false).length) queueMicrotask(() => drainTurnQueue(chat));
         if (memoryState) void checkConnection();
     }
     return stream.decision;
@@ -1461,13 +1697,23 @@ async function checkConnection() {
                     update();
                 },
                 onAttachMedia:(file, valid) => addAttachments([file], valid),
-                onAttachImage:async (image, snapshot) => {
-                    if (active || reading) return t("Wait for the current task before adding an image.");
-                    if (pending.length >= 4 || snapshot.size > 16 * 1024 * 1024) return t("Attach up to 4 files, 16 MB each.");
-                    const item = await composerImage(image, snapshot.name || "workspace-image.webp", current);
-                    if (pending.some(entry => entry.local === item.local)) return t("This image is already attached.");
-                    pending.push(item);
-                    attachmentsChanged();
+                onAttachImage:async (image, snapshot, valid) => {
+                    const blocked = attachmentBlock();
+                    if (blocked) return blocked;
+                    if (snapshot.size > 16 * 1024 * 1024) return t("Attach up to 4 files, 16 MB each.");
+                    const chat = current;
+                    reading = true;
+                    update();
+                    try {
+                        const item = await composerImage(image, snapshot.name || "workspace-image.webp", chat);
+                        if (chat !== current || !valid()) return;
+                        if (pending.some(entry => entry.local === item.local)) return t("This image is already attached.");
+                        pending.push(item);
+                        attachmentsChanged();
+                    } finally {
+                        reading = false;
+                        update();
+                    }
                 },
                 onAccess:(scope, folder) => {
                     if (scope.conversation !== current?.id) return;
@@ -1496,12 +1742,14 @@ async function checkConnection() {
         if (remote) $("#hint").textContent = t(vision
             ? "The API receives chat, document excerpts, prompts, images and review frames."
             : "The API receives chat, document excerpts and prompts. Visual review is off.");
+        const reconnected = !connected;
         connected = true;
         input.disabled = false;
         resumeTurn(current);
         window.refreshAgentJobs?.();
         if ($("#message").textContent === errors.unauthorized) $("#message").textContent = "";
         update();
+        if (reconnected) void drainTurnQueue(current);
     } catch (error) {
         if (!active) {
             connected = false;

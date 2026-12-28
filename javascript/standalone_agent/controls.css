@@ -38,13 +38,12 @@
 #goalSteps{flex-basis:100%;max-height:21vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);padding:2px 7px}
 #goalSteps div:first-child{color:var(--ink);margin-bottom:5px}
 #goalBar #goalClear{font-size:18px;color:var(--muted);line-height:1}
-@media(max-width:850px){.actions{gap:3px}.actions button,#permissionOpen{font-size:13px;padding:6px}#send{margin-left:auto}#usage{display:none}}
+@media(max-width:850px){.actions,.composer-tools{gap:3px}.composer-tools button,#permissionOpen{font-size:13px;padding:6px}#usage{display:none}}
 @media(max-width:520px){
     #goalInfo{align-items:stretch;gap:0;flex-direction:column}
     #quickCommands{max-height:30dvh;overflow:auto}
-    .actions{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;gap:3px}
-    .actions button,#permissionOpen{padding:6px 3px;font-size:12px}
-    .actions #effort{font-size:12px;width:100%;text-overflow:ellipsis}
+    .composer-tools button,#permissionOpen{padding:6px 3px;font-size:12px}
+    .composer-tools #effort{font-size:12px;text-overflow:ellipsis}
     #permissionOpen{gap:2px}#permissionOpen svg{width:14px}#permissionOpen span:last-child{display:none}
-    #send{grid-column:5;width:33px;height:34px}
+    #send{width:33px;height:34px}
 }

@@ -481,7 +481,7 @@ const archive = (() => {
     $("#deleteChat").onclick = () => modify(true);
     $("#leaveProject").onclick = () => modify(false, true);
     $("#renameChat").onclick = () => modify(false);
-    return {open, choose, selected, attachments, save, edit, branch, status, call, flush, manage,
+    return {open, choose, selected, attachments, rememberAttachments, save, edit, branch, status, call, flush, manage,
         get defaultPrompt() { return defaultPrompt; }};
 })();
 checkConnection();

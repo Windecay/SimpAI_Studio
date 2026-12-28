@@ -10,7 +10,6 @@
 #rpInputTools #rpStop,#rpDraftReview #rpDraftCancel{color:var(--error)}
 #rpPreviousWrap,#rpUnloadWrap{display:flex;align-items:center;font-size:13px;gap:4px;flex:none;white-space:nowrap;color:var(--muted);cursor:pointer}
 #rpPreviousWrap input,#rpUnloadWrap input{margin:0;width:15px;height:15px}
-.roleplaying .actions{flex-wrap:wrap}
 .roleplaying .actions button:not(#send){padding:5px 7px;font-size:13px}
 .roleplaying #usage{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #rpDraftReview,#rpMentions{margin:5px 0;padding:6px 8px;font-size:13px;background:var(--rail);border-radius:6px}
@@ -148,9 +147,8 @@
   #rpInputTools,#rpInputTools .rp-autoplay-tools{gap:2px}
   #rpInputTools button,.roleplaying .actions button:not(#send){padding:5px}
   .roleplaying form{padding:9px}
-  .roleplaying .actions{gap:3px}
+  .roleplaying .actions,.roleplaying .composer-tools{gap:3px}
   .roleplaying :is(#rpPreviousWrap,#rpUnloadWrap){order:1}
-  .roleplaying #send{order:2;margin-left:auto}
   #rpNext{max-width:36vw;min-width:0}
   #rpWorldSettings .prompt-tools input[type=search]{flex-basis:100%}
   #rpStrip #rpPresence{overflow-x:auto}
