@@ -5,6 +5,19 @@ from typing import Callable
 import gradio as gr
 
 
+_CRITICAL_VISIBILITY_HTML = (
+    '<style id="simpai-critical-visibility">'
+    '.simpai-mounted-hidden{display:none!important;}'
+    'html.simpai-ui-booting #scene_panel,'
+    'html.simpai-ui-booting #scene_advanced_parameters_accordion,'
+    'html.simpai-ui-booting #scene_director_accordion,'
+    'html.simpai-ui-booting #scene_resolution_override_accordion,'
+    'html.simpai-ui-booting #scene_aspect_ratio_row{display:none!important;}'
+    '</style>'
+    '<script>(function(){try{document.documentElement.classList.add("simpai-ui-booting");}catch(e){}})();</script>'
+)
+
+
 def install_template_response_hook(*, js: str, css: str) -> None:
     """Inject WebUI assets through a single TemplateResponse hook."""
     templates = gr.routes.templates
@@ -15,7 +28,10 @@ def install_template_response_hook(*, js: str, css: str) -> None:
 
     def template_response(*args, **kwargs):
         res = original(*args, **kwargs)
-        res.body = res.body.replace(b"</head>", f"{js}</head>".encode("utf8"))
+        res.body = res.body.replace(
+            b"</head>",
+            f"{_CRITICAL_VISIBILITY_HTML}{js}</head>".encode("utf8"),
+        )
         res.body = res.body.replace(b"</body>", f"{css}</body>".encode("utf8"))
         res.init_headers()
         try:

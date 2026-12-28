@@ -91,7 +91,7 @@ function textNodesUnder(el) {
     var n, a = [], walk = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
             if (node.nodeType === Node.ELEMENT_NODE) {
-                return isTagCartLocalizationExcluded(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+                return isTagCartLocalizationExcluded(node, true) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
             }
             return NodeFilter.FILTER_ACCEPT;
         }
@@ -100,15 +100,14 @@ function textNodesUnder(el) {
     return a;
 }
 
-function isTagCartLocalizationExcluded(target) {
+function isTagCartLocalizationExcluded(target, selfOnly = false) {
     if (!target) return false;
 
     const element = target.nodeType === Node.TEXT_NODE ? target.parentElement : target;
     if (!element || !element.closest) return false;
 
-    return !!element.closest(
-        '[translate="no"], #draggable-container, #custom-tags-editor, #selected-tags-container, #tag-display-container, .tagcart-panel, .tagcart-editor, [data-describe-vlm-message-body], .describe-vlm-chat-reasoning-text'
-    );
+    const selector = '[translate="no"], #draggable-container, #custom-tags-editor, #selected-tags-container, #tag-display-container, .tagcart-panel, .tagcart-editor, [data-describe-vlm-message-body], .describe-vlm-chat-reasoning-text';
+    return selfOnly ? element.matches(selector) : !!element.closest(selector);
 }
 
 function canBeTranslated(node, text) {
@@ -188,11 +187,10 @@ function processTextNode(node) {
 
     const rev = getReverseLocalization();
     const parent = node.parentElement;
-    const originalFromAttr =
-        (parent && parent.getAttribute && parent.getAttribute('data-original-text')) ||
-        (parent && parent.closest && parent.closest('label') && parent.closest('label').getAttribute('data-original-text')) ||
-        (parent && parent.closest && parent.closest('span') && parent.closest('span').getAttribute('data-original-text')) ||
-        null;
+    const label = parent.closest('label');
+    const closestSpan = parent.closest('span');
+    const originalFromAttr = parent.getAttribute('data-original-text') ||
+        label?.getAttribute('data-original-text') || closestSpan?.getAttribute('data-original-text');
 
     const hasCJK = (s) => /[\u4e00-\u9fff]/.test(String(s || ""));
     let identity = text;
@@ -238,12 +236,10 @@ function processTextNode(node) {
              p.setAttribute("data-original-text", originalText);
         }
 
-        let label = p.closest('label');
         if (label && label.getAttribute("data-original-text") !== originalText) {
              label.setAttribute("data-original-text", originalText);
         }
 
-        let closestSpan = p.closest('span');
         if (closestSpan && closestSpan.getAttribute("data-original-text") !== originalText) {
             closestSpan.setAttribute("data-original-text", originalText);
         }
@@ -1325,18 +1321,27 @@ function refresh_input_image_tab_label() {
 function localizeWholePage() {
     processNode(gradioApp());
     processNode(document.getElementById("simpleai_floating_host"));
+    localizeComponentAttributes();
+    refresh_qwen_tts_localization();
+    refresh_scene_localization();
+    syncLocalizedCssContent();
+    syncGradioUploadPromptLanguage();
+}
 
+function localizeComponentAttributes() {
+    const app = gradioApp();
     function elem(comp) {
         var elem_id = comp.props.elem_id ? comp.props.elem_id : "component-" + comp.id;
-        return gradioApp().getElementById(elem_id);
+        return app.getElementById(elem_id);
     }
 
-    for (var comp of window.gradio_config.components) {
+    for (var comp of window.gradio_config?.components || []) {
+        if (!comp.props) continue;
         if (comp.props.webui_tooltip) {
             let e = elem(comp);
 
             let tl = e ? getTranslation(e.title) : undefined;
-            if (tl !== undefined) {
+            if (tl !== undefined && e.title !== tl) {
                 e.title = tl;
             }
         }
@@ -1348,11 +1353,6 @@ function localizeWholePage() {
             }
         }
     }
-
-    refresh_qwen_tts_localization();
-    refresh_scene_localization();
-    syncLocalizedCssContent();
-    syncGradioUploadPromptLanguage();
 }
 
 function syncLocalizedCssContent() {
@@ -1397,38 +1397,26 @@ function shouldSkipFullLocalizationClick(target) {
     }
 }
 
-function syncGradioUploadPromptLanguage(root) {
-    try {
-        const isEnglish = (typeof locale_lang !== 'undefined' && locale_lang === 'en');
-        if (!isEnglish) return;
-        const replacements = {
-            '将图像拖放到此处': 'Drop image here',
-            '将文件拖放到此处': 'Drop file here',
-            '- 或 -': '- or -',
-            '点击上传': 'Click to upload'
-        };
-        const targetRoot = root && root.querySelectorAll ? root : gradioApp();
-        if (!targetRoot) return;
-        const walker = document.createTreeWalker(targetRoot, NodeFilter.SHOW_TEXT, {
-            acceptNode(node) {
-                const text = (node.nodeValue || '').trim();
-                if (!replacements[text]) return NodeFilter.FILTER_REJECT;
-                const parent = node.parentElement;
-                if (!parent || !parent.closest) return NodeFilter.FILTER_REJECT;
-                return parent.closest('.wrap, .upload-container, .file-preview-holder, .image-container')
-                    ? NodeFilter.FILTER_ACCEPT
-                    : NodeFilter.FILTER_REJECT;
-            }
-        });
-        const nodes = [];
-        while (walker.nextNode()) nodes.push(walker.currentNode);
-        nodes.forEach((node) => {
-            const text = (node.nodeValue || '').trim();
-            if (replacements[text]) {
-                node.nodeValue = node.nodeValue.replace(text, replacements[text]);
-            }
-        });
-    } catch (e) {}
+const uploadPromptTranslations = new Map([
+    ['将图像拖放到此处', 'Drop image here'],
+    ['将文件拖放到此处', 'Drop file here'],
+    ['- 或 -', '- or -'],
+    ['点击上传', 'Click to upload'],
+]);
+
+function localizeUploadText(node) {
+    const text = node.nodeValue.trim();
+    const replacement = uploadPromptTranslations.get(text);
+    if (replacement && node.parentElement?.closest('.wrap, .upload-container, .file-preview-holder, .image-container')) {
+        node.nodeValue = node.nodeValue.replace(text, replacement);
+    }
+}
+
+function syncGradioUploadPromptLanguage(root = gradioApp()) {
+    if (typeof locale_lang === 'undefined' || locale_lang !== 'en' || !root) return;
+    if (root.nodeType === Node.TEXT_NODE) return localizeUploadText(root);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) localizeUploadText(walker.currentNode);
 }
 window.syncGradioUploadPromptLanguage = syncGradioUploadPromptLanguage;
 
@@ -1480,13 +1468,8 @@ function bindSceneNativeImageDropChrome(root) {
         };
         const searchRoot = root && root.querySelectorAll ? root : app;
         if (searchRoot) {
-            const targets = [];
-            selectors.forEach((selector) => {
-                if (searchRoot.matches && searchRoot.matches(selector)) {
-                    targets.push(searchRoot);
-                }
-                searchRoot.querySelectorAll(selector).forEach((node) => targets.push(node));
-            });
+            const targets = Array.from(searchRoot.querySelectorAll(selectorText));
+            if (searchRoot.matches?.(selectorText)) targets.push(searchRoot);
             targets.forEach((target) => {
                 if (!target || target.dataset.sceneNativeDropChromeBound === '1') return;
                 target.dataset.sceneNativeDropChromeBound = '1';
@@ -1576,6 +1559,122 @@ function scheduleGradioFullscreenPortal(root) {
 }
 window.syncGradioFullscreenPortal = syncGradioFullscreenPortal;
 
+// Gradio mounts nested subtrees in bursts. Walk each added subtree once, even
+// when its descendants also appear in the same batch of mutation records.
+function* localizeChanges(roots, attributes, ownWrites) {
+    function translate(node) {
+        const before = node.nodeValue;
+        processTextNode(node);
+        if (locale_lang === 'en' && !isTagCartLocalizationExcluded(node)) localizeUploadText(node);
+        if (node.nodeValue !== before) ownWrites.set(node, node.nodeValue);
+    }
+
+    for (const root of roots) {
+        if (!root.isConnected || isTagCartLocalizationExcluded(root)) continue;
+        let parent = root.parentNode;
+        while (parent && !roots.has(parent)) parent = parent.parentNode;
+        if (parent) continue;
+        if (root.nodeType === Node.TEXT_NODE) {
+            translate(root);
+            yield;
+            continue;
+        }
+        if (!root.querySelectorAll) continue;
+        if (root.title || root.placeholder) attributes.add(root);
+        for (const element of root.querySelectorAll('[title], [placeholder]')) attributes.add(element);
+        // A component may unmount the current text node between slices.
+        const walker = document.createNodeIterator(root, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+            if (!node.isConnected || !node.nodeValue.trim()) continue;
+            translate(node);
+            yield;
+        }
+        yield;
+    }
+    for (const element of attributes) {
+        if (!element.isConnected || isTagCartLocalizationExcluded(element)) continue;
+        if (element.title) {
+            const title = getTranslation(element.title);
+            if (title !== undefined && title !== element.title) element.title = title;
+        }
+        if (element.placeholder) localizePlaceholderNode(element);
+        yield;
+    }
+}
+
+function bindDynamicLocalization() {
+    const app = gradioApp();
+    const floating = document.getElementById('simpleai_floating_host');
+    for (const root of [app, floating]) {
+        if (!root || root.__simpleaiGlobalLocalizationObserverBound || (root === floating && app.contains(root))) continue;
+        root.__simpleaiGlobalLocalizationObserverBound = true;
+        const ownWrites = new WeakMap();
+        let pending = new Set([root]);
+        let attributes = new Set();
+        let running = false;
+        let changes;
+        let needsBindings = true;
+        const flush = () => {
+            const deadline = performance.now() + 6;
+            if (!changes) {
+                changes = localizeChanges(pending, attributes, ownWrites);
+                pending = new Set();
+                attributes = new Set();
+            }
+            try {
+                while (!changes.next().done) {
+                    if (performance.now() >= deadline) {
+                        setTimeout(flush, 0);
+                        return;
+                    }
+                }
+            } catch (error) {
+                console.warn("[UI-TRACE] localization.batch_failed", error);
+            }
+            changes = null;
+            running = false;
+            if (needsBindings) {
+                needsBindings = false;
+                bindSceneNativeImageDropChrome(root);
+                refresh_qwen_tts_localization();
+                scheduleSceneDirectorLocalizationRefresh();
+            }
+            if (pending.size || attributes.size) schedule();
+        };
+        const schedule = () => {
+            if (running) return;
+            running = true;
+            requestAnimationFrame(flush);
+        };
+        const observer = new MutationObserver(mutations => {
+            for (const mutation of mutations) {
+                if (mutation.type === 'attributes') {
+                    attributes.add(mutation.target);
+                } else if (mutation.type === 'characterData') {
+                    const written = ownWrites.get(mutation.target);
+                    ownWrites.delete(mutation.target);
+                    if (written === mutation.target.nodeValue) continue;
+                    pending.add(mutation.target);
+                } else {
+                    if (!mutation.addedNodes.length || isTagCartLocalizationExcluded(mutation.target)) continue;
+                    for (const node of mutation.addedNodes) {
+                        if (node.nodeType === Node.ELEMENT_NODE) needsBindings = true;
+                        else if (node.nodeType !== Node.TEXT_NODE) continue;
+                        pending.add(node);
+                    }
+                }
+            }
+            if (pending.size || attributes.size) schedule();
+        });
+        observer.observe(root, {
+            childList: true, subtree: true, characterData: true,
+            attributes: true, attributeFilter: ['title', 'placeholder'],
+        });
+        schedule();
+    }
+}
+
 document.addEventListener("DOMContentLoaded", function() {
     bindSceneNativeImageDropChrome();
     syncGradioFullscreenPortal();
@@ -1614,100 +1713,8 @@ document.addEventListener("DOMContentLoaded", function() {
         return;
     }
 
-    onUiUpdate(function(m) {
-        m.forEach(function(mutation) {
-            mutation.addedNodes.forEach(function(node) {
-                processNode(node);
-                syncGradioUploadPromptLanguage(node);
-                bindSceneNativeImageDropChrome(node);
-                syncGradioFullscreenPortal(node);
-            });
-            if (mutation.target) {
-                processNode(mutation.target);
-                syncGradioUploadPromptLanguage(mutation.target);
-                bindSceneNativeImageDropChrome(mutation.target);
-                syncGradioFullscreenPortal(mutation.target);
-            }
-        });
-        try {
-            refresh_qwen_tts_localization();
-            refresh_scene_localization();
-        } catch (e) {}
-    });
-
-    localizeWholePage();
-
-    function bind_global_dynamic_localization_observer() {
-        const roots = [
-            gradioApp(),
-            document.getElementById("simpleai_floating_host"),
-        ].filter(Boolean);
-
-        roots.forEach((root) => {
-            if (root.__simpleaiGlobalLocalizationObserverBound === true) return;
-            if (root.dataset && root.dataset.globalLocalizationObserverBound === '1') return;
-            root.__simpleaiGlobalLocalizationObserverBound = true;
-            if (root.dataset) root.dataset.globalLocalizationObserverBound = '1';
-            try {
-                processNode(root);
-                syncGradioUploadPromptLanguage(root);
-                syncLocalizedCssContent();
-            } catch (e) {}
-
-            let scheduled = false;
-            const pending = new Set();
-
-            const scheduleFlush = () => {
-                if (scheduled) return;
-                scheduled = true;
-                requestAnimationFrame(() => {
-                    scheduled = false;
-                    const nodes = Array.from(pending);
-                    pending.clear();
-                    nodes.forEach((n) => {
-                        try {
-                            processNode(n);
-                            syncGradioUploadPromptLanguage(n);
-                            bindSceneNativeImageDropChrome(n);
-                            syncGradioFullscreenPortal(n);
-                        } catch (e) {}
-                    });
-                    try {
-                        refresh_qwen_tts_localization();
-                        refresh_scene_localization();
-                        syncLocalizedCssContent();
-                    } catch (e) {}
-                });
-            };
-
-            const observer = new MutationObserver((mutations) => {
-                for (const mutation of mutations) {
-                    if (isTagCartLocalizationExcluded(mutation.target)) continue;
-                    if (mutation.type === 'childList') {
-                        mutation.addedNodes.forEach((n) => pending.add(n));
-                        if (mutation.target) pending.add(mutation.target);
-                    } else if (mutation.type === 'characterData') {
-                        if (mutation.target) pending.add(mutation.target);
-                        const p = mutation.target && mutation.target.parentElement ? mutation.target.parentElement : null;
-                        if (p) pending.add(p);
-                    } else if (mutation.type === 'attributes') {
-                        if (mutation.target) pending.add(mutation.target);
-                    }
-                }
-                if (pending.size) scheduleFlush();
-            });
-
-            observer.observe(root, {
-                childList: true,
-                subtree: true,
-                characterData: true,
-                attributes: true,
-                attributeFilter: ['title', 'placeholder'],
-            });
-        });
-    }
-
-    bind_global_dynamic_localization_observer();
+    bindDynamicLocalization();
+    syncLocalizedCssContent();
     document.addEventListener("click", (event) => {
         const target = event.target && event.target.closest
             ? event.target.closest('[role="tab"], .tab-nav button, button[aria-controls]')
@@ -1716,9 +1723,7 @@ document.addEventListener("DOMContentLoaded", function() {
         if (target) scheduleFullLocalizationRefresh("tab_click");
     }, true);
     if (typeof onAfterUiUpdate === 'function') {
-        onAfterUiUpdate(() => {
-            bind_global_dynamic_localization_observer();
-        });
+        onAfterUiUpdate(bindDynamicLocalization);
     }
 
     if (localization.rtl) { // if the language is from right to left,

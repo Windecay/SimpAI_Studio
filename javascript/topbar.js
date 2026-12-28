@@ -45,7 +45,6 @@ let presetStoreObserver = null;
 let presetStoreObservedEl = null;
 let presetStoreUpdateQueued = false;
 let presetStoreUpdating = false;
-let topbarLocalizationHookInstalled = false;
 let topbarLocalizationAppliedLocale = null;
 let topbarOptimisticInstalled = false;
 let topbarLastPreset = null;
@@ -3123,6 +3122,7 @@ function failSimpleAIWorkspaceThemeNavigation() {
 async function completeSimpleAIStudioLoad(params, aspect) {
     // Reached only after the server has applied the initial preset values.
     // Do not replace this with a timer or a DOM-mounted approximation.
+    window.SimpAIStudioPerformance?.mark?.("studio.initial_values_applied", {});
     window.__simpleai_ui_ready = true;
     refresh_topbar_status_js(params);
     syncImageAndTtsPanelsFromCheckboxes("load_ready");
@@ -3133,6 +3133,7 @@ async function completeSimpleAIStudioLoad(params, aspect) {
     if (typeof bindPluginBtn === "function") bindPluginBtn();
     window.SimpAIWelcomeMedia?.sync();
     await waitForSimpleAIUiPaint();
+    window.SimpAIStudioPerformance?.mark?.("studio.initial_paint", {});
     await window.SimpAIWorkspaceRecovery?.restoreInitialPresetDraft?.(params);
     window.__simpleai_main_load_complete = true;
     window.dispatchEvent(new CustomEvent("simpai:studio-load-completed"));
@@ -3229,20 +3230,15 @@ async function set_language(newLocale) {
         : (window.stage = {});
     stage.__lang = newLocale;
 
-    if (!topbarLocalizationHookInstalled) {
-        topbarLocalizationHookInstalled = true;
-        onUiUpdate(function(m) {
-            m.forEach(function(mutation) {
-                mutation.addedNodes.forEach(function(node) {
-                    processNode(node);
-                });
-            });
-        });
-    }
-
     if (topbarLocalizationAppliedLocale !== locale_lang || shouldReloadTranslations) {
         topbarLocalizationAppliedLocale = locale_lang;
-        localizeWholePage();
+        if (shouldReloadTranslations) {
+            bindDynamicLocalization();
+            localizeWholePage();
+        } else {
+            // Mounted text is already covered by the localization observer.
+            localizeComponentAttributes();
+        }
         localizePresetStoreUi();
         scheduleTopbarNavDrawerUpdate();
         try { syncFinishedGalleryBrowserLocalizedControls(); } catch (e) {}

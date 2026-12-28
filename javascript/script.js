@@ -4357,7 +4357,10 @@ document.addEventListener("DOMContentLoaded", function() {
     function syncSceneFrontendVisibility() {
         const paramsOverride = arguments.length ? arguments[0] : undefined;
         const params = resolveSceneVisibilityParams(paramsOverride);
-        if (!params) return;
+        if (!params) return false;
+        const app = typeof gradioApp === 'function' ? gradioApp() : document;
+        const scenePanel = app?.querySelector?.('#scene_panel') || document.getElementById('scene_panel');
+        if (!scenePanel) return false;
         const sceneFrontend = params && typeof params === 'object'
             ? (params.scene_frontend || { divisible: params.__scene_divisible || [] })
             : null;
@@ -4385,7 +4388,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 try { window.closeSam3FramesEditor(); } catch (e) {}
             }
             try { window.SimpAISketch?.releaseHidden?.(); } catch (e) {}
-            return;
+            return true;
         }
 
         setVisible('image_input_panel', false);
@@ -4510,6 +4513,7 @@ document.addEventListener("DOMContentLoaded", function() {
             setVisible(id, !disvisible.has(id) && !relightHiddenControls.has(id));
         });
         try { window.SimpAISketch?.releaseHidden?.(); } catch (e) {}
+        return true;
     }
 
     function syncAllMountedDynamicVisibility() {
@@ -4518,7 +4522,15 @@ document.addEventListener("DOMContentLoaded", function() {
         syncPromptPanelVisibility();
         syncInpaintMaskVisibility();
         syncEnhanceMaskVisibility();
-        syncSceneFrontendVisibility(paramsOverride);
+        const sceneVisibilityResolved = syncSceneFrontendVisibility(paramsOverride);
+        if (sceneVisibilityResolved) {
+            const bootRoot = document.documentElement;
+            const wasBooting = !!bootRoot?.classList?.contains('simpai-ui-booting');
+            bootRoot?.classList?.remove('simpai-ui-booting');
+            if (wasBooting) {
+                window.SimpAIStudioPerformance?.mark?.('scene.initial_visibility_ready', { initial: true });
+            }
+        }
         try { window.SimpAISketch?.releaseHidden?.(); } catch (e) {}
     }
 

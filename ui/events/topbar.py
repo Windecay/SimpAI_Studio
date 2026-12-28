@@ -1215,6 +1215,44 @@ def bind_topbar_load_chain(
 
     load_reset_layout_ui_fn = reset_layout_ui_fn or topbar_module.reset_layout_ui
 
+    # Only group updates that consume the same mounted values. The layout,
+    # preset values, model choices and ready signal each need a separate turn.
+    panel_outputs = [image_input_panel, engine_class_display] + layout_image_tab + [tts_panel, qwen_tts_checkbox]
+    # The panel toggle skips the style selector. Its preset update owns that
+    # output, so do not register it twice in the same Gradio dependency.
+    panel_indices = [i for i, component in enumerate(panel_outputs) if component is not style_selections]
+    layout_outputs = (
+        list(scene_control_visibility_outputs or []) + [style_selections]
+        + [panel_outputs[i] for i in panel_indices] + ip_types + [advanced_column] + setting_core_tabs + [output_format]
+    )
+    inpaint_outputs = [
+        inpaint_additional_prompt, outpaint_selections, example_inpaint_prompts,
+        inpaint_disable_initial_latent, inpaint_engine, inpaint_strength, inpaint_respective_field,
+    ]
+
+    def _load_layout_controls(sp, image_checked, tts_checked, *ip_values):
+        scene_updates = _load_scene_control_visibility(sp)
+        style_update = reset_preset_styles_fn(sp)
+        panels = _normalize_updates(toggle_image_input_panel(image_checked, tts_checked), len(panel_outputs), "load.panels")
+        return (
+            scene_updates + [style_update] + [panels[i] for i in panel_indices]
+            + _normalize_updates(sanitize_ip_types(sp, *ip_values), len(ip_types), "load.ip_types")
+            + [gr_update()]
+            + _normalize_updates(enforce_scene_setting_core_tabs_visibility(sp), len(setting_core_tabs), "load.tabs")
+            + [apply_preferred_output_format(sp)]
+        )
+
+    def _load_post_controls(sp, mode, engine, outpaint, aspect):
+        updates = (
+            _normalize_updates(sync_scene_models_from_main(sp), scene_model_output_count, "load.scene_models")
+            + [enforce_scene_panel_visibility(sp)]
+            + _normalize_updates(enforce_scene_setting_core_tabs_visibility(sp), len(setting_core_tabs), "load.post_tabs")
+        )
+        topbar_module.sync_message(sp)
+        return updates + _normalize_updates(
+            inpaint_mode_change(mode, engine, outpaint, sp), len(inpaint_outputs), "load.inpaint",
+        ) + [aspect]
+
     load_chain = root_blocks.load(
         fn=lambda x: x,
         inputs=system_params,
@@ -1253,45 +1291,9 @@ def bind_topbar_load_chain(
         queue=False,
         show_progress=False,
     ).then(
-        fn=_load_scene_control_visibility,
-        inputs=[state_topbar],
-        outputs=scene_control_visibility_outputs or [],
-        queue=False,
-        show_progress=False,
-    ).then(
-        reset_preset_styles_fn,
-        inputs=[state_topbar],
-        outputs=[style_selections],
-        queue=False,
-        show_progress=False,
-    ).then(
-        toggle_image_input_panel,
-        inputs=[input_image_checkbox, qwen_tts_checkbox],
-        outputs=[image_input_panel, engine_class_display] + layout_image_tab + [tts_panel, qwen_tts_checkbox],
-        queue=False,
-        show_progress=False,
-    ).then(
-        sanitize_ip_types,
-        inputs=[state_topbar] + ip_types,
-        outputs=ip_types,
-        queue=False,
-        show_progress=False,
-    ).then(
-        fn=lambda checked, st: gr_update(),
-        inputs=[advanced_checkbox, state_topbar],
-        outputs=[advanced_column],
-        queue=False,
-        show_progress=False,
-    ).then(
-        enforce_scene_setting_core_tabs_visibility,
-        inputs=[state_topbar],
-        outputs=setting_core_tabs,
-        queue=False,
-        show_progress=False,
-    ).then(
-        apply_preferred_output_format,
-        inputs=[state_topbar],
-        outputs=[output_format],
+        _load_layout_controls,
+        inputs=[state_topbar, input_image_checkbox, qwen_tts_checkbox] + ip_types,
+        outputs=layout_outputs,
         queue=False,
         show_progress=False,
     ).then(
@@ -1313,48 +1315,11 @@ def bind_topbar_load_chain(
         queue=False,
         show_progress=False,
     ).then(
-            sync_scene_models_from_main,
-            inputs=[state_topbar],
-            outputs=scene_generation_model_ctrls,
-            queue=False,
-            show_progress=False,
-        ).then(
-            enforce_scene_panel_visibility,
-            inputs=[state_topbar],
-            outputs=[scene_panel],
-            queue=False,
-            show_progress=False,
-        ).then(
-            enforce_scene_setting_core_tabs_visibility,
-            inputs=[state_topbar],
-            outputs=setting_core_tabs,
-            queue=False,
-            show_progress=False,
-        ).then(
-            topbar_module.sync_message,
-            inputs=state_topbar,
-            queue=False,
-            show_progress=False,
-    ).then(
-        inpaint_mode_change,
-        inputs=[inpaint_mode, inpaint_engine_state, outpaint_selections, state_topbar],
-        outputs=[
-            inpaint_additional_prompt,
-            outpaint_selections,
-            example_inpaint_prompts,
-            inpaint_disable_initial_latent,
-            inpaint_engine,
-            inpaint_strength,
-            inpaint_respective_field,
-        ],
+        _load_post_controls,
+        inputs=[state_topbar, inpaint_mode, inpaint_engine_state, outpaint_selections, aspect_ratio_sync_source],
+        outputs=scene_generation_model_ctrls + [scene_panel] + setting_core_tabs + inpaint_outputs + [aspect_ratios_selection],
         show_progress=False,
         queue=False,
-    ).then(
-        lambda x: x,
-        inputs=aspect_ratio_sync_source,
-        outputs=aspect_ratios_selection,
-        queue=False,
-        show_progress=False,
     ).then(
         fn=lambda: time.time_ns(),
         outputs=[ui_ready_state],

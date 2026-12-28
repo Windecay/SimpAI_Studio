@@ -122,6 +122,13 @@ _BLOCKS_INITIAL_RELOAD_PATCHED = """\t// The constructors already applied the in
 
 \t\tuntrack(() => {
 \t\t\tapp_tree.reload("""
+_BLOCKS_EVENT_ARGS_ORIGINAL = """  async set_event_args(id, args) {
+    let current_args = {};
+    const current_state = await this.get_state_cb?.(id);"""
+_BLOCKS_EVENT_ARGS_PATCHED = """  async set_event_args(id, args) {
+    if (id == null || Object.keys(args).length === 0) return () => {};
+    let current_args = {};
+    const current_state = await this.get_state_cb?.(id);"""
 _APP_TREE_LOADING_UPDATE_ORIGINAL = """\tasync update_state(id, new_state, check_visibility = true) {
 \t\tconst node = find_node_by_id(this.root, id);"""
 _APP_TREE_RELOAD_START = "\treload(components, layout, dependencies, config) {\n"
@@ -216,6 +223,9 @@ def _asset_needs_startup_performance_patch(text: str) -> bool:
 def _patch_startup_performance_asset(text: str) -> str:
     if _BLOCKS_INITIAL_RELOAD_ORIGINAL in text and "new AppTree(" in text:
         text = text.replace(_BLOCKS_INITIAL_RELOAD_ORIGINAL, _BLOCKS_INITIAL_RELOAD_PATCHED, 1)
+        # Chained events have no component target. Looking up null rebuilds
+        # the entire node index on every miss, even for empty event arguments.
+        text = text.replace(_BLOCKS_EVENT_ARGS_ORIGINAL, _BLOCKS_EVENT_ARGS_PATCHED, 1)
     if "simpleai_loading_status_cache" not in text and all(marker in text for marker in (
         _APP_TREE_LOADING_UPDATE_ORIGINAL, _APP_TREE_RELOAD_START, _APP_TREE_RERENDER_START,
     )):
