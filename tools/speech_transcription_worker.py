@@ -7,6 +7,7 @@ backend failure must not terminate the Agent HTTP server.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -29,40 +30,46 @@ def _emit(payload: dict) -> None:
         print(data.decode("ascii"), end="", flush=True)
 
 
-def main() -> int:
-    if len(sys.argv) < 2:
-        _emit({
-            "ok": False,
-            "code": "audio_not_found",
-            "message": "The audio file is unavailable.",
-        })
-        return 2
-    audio_path = Path(sys.argv[1])
+def recognize(audio_path: Path, language="", prompt="") -> dict:
     try:
         from modules.speech_transcription import SpeechTranscriptionError, transcribe
-
-        result = transcribe(
-            str(audio_path),
-            filename=audio_path.name,
-            language=sys.argv[2] if len(sys.argv) > 2 else "",
-            prompt=sys.argv[3] if len(sys.argv) > 3 else "",
-        )
-        _emit({"ok": True, "result": result})
-        return 0
-    except SpeechTranscriptionError as exc:
-        _emit({
-            "ok": False,
-            "code": exc.code,
-            "message": str(exc)[:400],
-        })
-        return 3
     except Exception as exc:
-        _emit({
-            "ok": False,
-            "code": "speech_transcription_failed",
-            "message": str(exc)[:400],
-        })
-        return 4
+        return {"ok": False, "code": "speech_transcription_failed", "message": str(exc)[:400]}
+
+    try:
+        result = transcribe(
+            str(audio_path), filename=audio_path.name, language=language, prompt=prompt,
+        )
+        return {"ok": True, "result": result}
+    except SpeechTranscriptionError as exc:
+        return {"ok": False, "code": exc.code, "message": str(exc)[:400]}
+    except Exception as exc:
+        return {"ok": False, "code": "speech_transcription_failed", "message": str(exc)[:400]}
+
+
+def serve() -> int:
+    # Reserve stdout for replies before importing any native runtime. Python
+    # and native library diagnostics go to stderr, not the private reply pipe.
+    with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as replies:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        for line in sys.stdin.buffer:
+            request = json.loads(line)
+            payload = recognize(Path(request["path"]), request["language"], request["prompt"])
+            payload["id"] = request["id"]
+            replies.write(b"\nSIMPAI-ASR " + json.dumps(payload, ensure_ascii=True).encode("ascii") + b"\n")
+            replies.flush()
+    return 0
+
+
+def main() -> int:
+    if sys.argv[1:] == ["--serve"]:
+        return serve()
+    if len(sys.argv) < 2:
+        _emit({"ok": False, "code": "audio_not_found", "message": "The audio file is unavailable."})
+        return 2
+    payload = recognize(Path(sys.argv[1]), *sys.argv[2:4])
+    _emit(payload)
+    return 0 if payload["ok"] else 4 if payload["code"] == "speech_transcription_failed" else 3
 
 
 if __name__ == "__main__":

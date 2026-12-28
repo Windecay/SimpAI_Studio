@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import threading
@@ -318,7 +317,6 @@ class Handler(BaseHTTPRequestHandler):
                 size = int(self.headers.get("Content-Length", 0))
                 if not 0 < size <= max_audio_bytes:
                     return self.error("invalid_size", 413)
-                notify = getattr(self.server.agent, "notify", None)
                 raw = self.rfile.read(size)
                 if len(raw) != size:
                     return self.error("invalid_size", 400)
@@ -329,52 +327,19 @@ class Handler(BaseHTTPRequestHandler):
                     audio_file.write(raw)
                     audio_path = Path(audio_file.name)
                 try:
-                    worker = ROOT / "tools" / "speech_transcription_worker.py"
-                    completed = subprocess.run(
-                        [
-                            sys.executable, "-I", "-B", "-u", str(worker), str(audio_path),
-                            self.headers.get("X-Speech-Language", ""),
-                            self.headers.get("X-Speech-Prompt", ""),
-                        ],
-                        cwd=str(ROOT),
-                        env={
-                            **os.environ,
-                            "PYTHONNOUSERSITE": "1",
-                            # Keep diagnostics and any library output on the
-                            # worker pipe UTF-8 even when the launcher inherits
-                            # a legacy Windows console code page.
-                            "PYTHONUTF8": "1",
-                            "PYTHONIOENCODING": "utf-8",
-                        },
-                        # The Agent's stdin is the launcher's private control
-                        # pipe. Never let an ASR worker inherit that handle.
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=180,
-                        check=False,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
+                    payload = self.server.speech.transcribe(
+                        audio_path, self.headers.get("X-Speech-Language", ""), self.headers.get("X-Speech-Prompt", ""))
                 finally:
                     audio_path.unlink(missing_ok=True)
-                lines = [line.strip() for line in (completed.stdout or "").splitlines() if line.strip()]
-                payload = json.loads(lines[-1]) if lines else {}
-                if completed.returncode != 0 and payload.get("ok") is not True:
+                if payload.get("ok") is not True:
                     code = str(payload.get("code") or "speech_transcription_failed")
                     message = str(payload.get("message") or "")[:400]
                     status = 409 if code in {"speech_model_missing", "speech_runtime_missing"} else 422
                     return self.error(code, status, details=message)
-                if payload.get("ok") is not True:
-                    return self.error("speech_transcription_failed", 503,
-                                      details="The ASR worker returned no result.")
-                result = payload.get("result") or {}
-                return self.reply(result)
-            except subprocess.TimeoutExpired:
+                return self.reply(payload["result"])
+            except TimeoutError:
                 return self.error("speech_transcription_timeout", 504)
-            except (json.JSONDecodeError, OSError, ValueError) as exc:
+            except (OSError, ValueError, RuntimeError) as exc:
                 return self.error("speech_transcription_failed", 503, details=str(exc)[:300])
         if self.path == "/speech-model-download":
             from modules.speech_model_catalog import MODEL_CATALOG, download_model
@@ -856,6 +821,18 @@ class ChatServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
 
+    def __init__(self, *args, **kwargs):
+        from modules.standalone_speech import StandaloneSpeech
+
+        self.speech = StandaloneSpeech()
+        super().__init__(*args, **kwargs)
+
+    def server_close(self):
+        try:
+            self.speech.close()
+        finally:
+            super().server_close()
+
 
 class ArchiveStartupError(Exception):
     """A local archive failed to open, independently of the inference engine."""
@@ -945,6 +922,7 @@ def serve(options):
             server.comfy = Jobs(agent, options, server.lang, directory, backend="comfy")
             server.cloud = Jobs(agent, options, server.lang, directory, backend="cloud")
         server.jobs.peer, server.comfy.peer = server.comfy, server.jobs
+        server.jobs.release_speech_gpu = server.comfy.release_speech_gpu = server.speech.release_for_generation
         for jobs in (server.jobs, server.comfy, server.cloud):
             jobs.missions = server.missions
         server.jobs.cloud = server.cloud
@@ -1020,6 +998,7 @@ def serve(options):
             server.jobs.stopped.set()
             server.comfy.stopped.set()
             server.cloud.stopped.set()
+            server.speech.close()
             agent.stop_tasks()
             server.shutdown()
             if preloader is not None:

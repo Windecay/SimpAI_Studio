@@ -246,6 +246,7 @@ def _result_state(job):
 
 class Jobs:
     def __init__(self, agent, options, lang, directory=None, *, backend="studio"):
+        self.release_speech_gpu = None
         self.agent, self.lang = agent, lang
         self.backend = backend
         self.approvals = GenerationApprovals(backend)
@@ -2300,6 +2301,8 @@ class Jobs:
                          if job["task"] == "workflow" else {})
                 if checked.get("cloud_binding"):
                     extra["expected_cloud_binding"] = checked["cloud_binding"]
+                if self.release_speech_gpu:
+                    self.release_speech_gpu()
                 result = studio.submit(job["plan"], request_id, **extra)
                 if not result.get("run_id") or not result.get("status_url"):
                     raise ConnectionError("unexpected_run")
@@ -2488,6 +2491,8 @@ class Jobs:
                 self.change(job, "submitting", run_id=run_id, resumed=time.time(), resource_phase="submitting")
             error = ""
             try:
+                if self.release_speech_gpu:
+                    self.release_speech_gpu()
                 studio.submit(checked, attempt_id, review=_result_state(job) != "done" or bool(job.get("continue_work")))
             except Exception:
                 error = "submission_uncertain"
