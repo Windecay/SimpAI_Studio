@@ -25,6 +25,7 @@ class _Grant:
     credential: str = field(default='', repr=False)
     loopback_only: bool = False
     redeemed: bool = False
+    shareable: bool = False
 
 
 class _Authority:
@@ -62,13 +63,13 @@ class _Authority:
         self.grants[key] = grant
         return key
 
-    def issue(self, state):
+    def issue(self, state, *, shareable=False):
         with self.lock:
             self._refresh()
             ua_hash = state['ua_hash']
             if not isinstance(ua_hash, str) or len(ua_hash) != 64:
                 return ''
-            grant = _Grant(ua_hash, time.monotonic() + _ENTRY_TTL)
+            grant = _Grant(ua_hash, time.monotonic() + _ENTRY_TTL, shareable=bool(shareable))
             if self.admin:
                 if state['user'].get_did() != self.admin:
                     return ''
@@ -87,12 +88,16 @@ class _Authority:
                 grant = _Grant(ua_hash, 0, loopback_only=True)
             else:
                 grant = self.grants.get(ticket)
-                if not grant or grant.ua_hash != ua_hash or (grant.loopback_only and not loopback):
+                if not grant or (not grant.shareable and grant.ua_hash != ua_hash) or (grant.loopback_only and not loopback):
                     return None
                 if not self._authorized(grant):
                     del self.grants[ticket]
                     return None
-            if not grant.redeemed:
+            if grant.shareable:
+                if not grant.redeemed:
+                    grant.redeemed = True
+                    grant.expires = time.monotonic() + _SESSION_TTL
+            elif not grant.redeemed:
                 self.grants.pop(ticket, None)
                 grant.redeemed = True
                 grant.expires = time.monotonic() + _SESSION_TTL
@@ -140,8 +145,8 @@ def ensure_chat_auth():
         os.environ['SIMPAI_CHAT_AUTH_SECRET'] = _server.secret
 
 
-def issue_entry_ticket(state):
+def issue_entry_ticket(state, *, shareable=False):
     try:
-        return _server.authority.issue(state) if _server else ''
+        return _server.authority.issue(state, shareable=shareable) if _server else ''
     except Exception:
         return ''

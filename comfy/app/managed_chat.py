@@ -74,8 +74,7 @@ class ManagedChat:
         session = await self.authorize(request, entry=True)
         if not session:
             raise web.HTTPForbidden(text='请从 Studio 重新进入工作流')
-        response = (web.HTTPFound(location='./') if 'p' in request.query else
-                    web.FileResponse(os.path.join(self.server.web_root, 'index.html')))
+        response = web.FileResponse(os.path.join(self.server.web_root, 'index.html'))
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.set_cookie(self.cookie, session, httponly=True, secure=request.secure, samesite='Lax')

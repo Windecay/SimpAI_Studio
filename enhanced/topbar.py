@@ -5148,7 +5148,7 @@ def update_comfyd_url(state):
     from html import escape
     from modules.comfyd_chat_auth import issue_entry_ticket
 
-    ticket = issue_entry_ticket(state)
+    ticket = issue_entry_ticket(state, shareable=True)
     if not ticket:
         return ""
     listen_host = str(getattr(args_manager.args, "listen", "") or "127.0.0.1")
