@@ -1066,7 +1066,7 @@ class AgentService:
         from modules.agent_api_contract import ModelQuery
         catalog = self.models(ModelQuery(kind="base", preset_id=node["preset"]["name"],
                                          theme=node.get("runtime", {}).get("scene_theme", ""),
-                                         query=requested, limit=100), node, context)
+                                         query=requested, limit=100), context)
         rows = [row for row in catalog.get("items") or [] if isinstance(row, dict)]
         target = self._model_basename(requested)
         matches = [row for row in rows if self._model_basename(row.get("name")) == target]

@@ -6,7 +6,7 @@ huggingface_hub==0.35.1
 diffusers>=0.36.0 #0.29.0
 torchsde==0.2.6 #
 
-accelerate==1.10.1 #0.32.1
+accelerate==1.12.0 #0.32.1
 av>=17.1.0
 # Accelerator-specific optional packages (for example bitsandbytes) live in
 # requirements-optional-accel.txt and are installed by NVIDIA-aware launch flows.
