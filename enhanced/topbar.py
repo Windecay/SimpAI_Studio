@@ -1798,6 +1798,7 @@ def _build_canvas_scene_schema(scene_frontend, _include_theme_params=True):
     )
     return {
         "version": scene_frontend.get("version", ""),
+        "comic_lettering": scene_frontend.get("comic_lettering", ""),
         "themes": themes,
         "default_theme": default_theme,
         "theme_labels": copy.deepcopy(scene_frontend.get("theme_labels") or {}),
@@ -2922,8 +2923,16 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
             if message:
                 raise gr.Error(meta_parser.localized_ui_text(state_params, message))
 
+        lettering_family = scene_frontend.get("comic_lettering")
         yue2_method = yue2_music.method_key(meta_parser.get_scene_task_method(scene_frontend, scene_theme))
-        if yue2_method in yue2_music.METHODS:
+        if lettering_family:
+            from modules.comic_lettering import canvas_source, validate_committed
+
+            try:
+                validate_committed(scene_additional_prompt, canvas_source(scene_canvas_image), lettering_family)
+            except ValueError as error:
+                raise gr.Error(meta_parser.localized_ui_text(state_params, str(error))) from error
+        elif yue2_method in yue2_music.METHODS:
             scene_additional_prompt = str(scene_additional_prompt or "")
             if yue2_method == yue2_music.REARRANGE:
                 score_error = yue2_music.abc_input_error(scene_additional_prompt_2)
@@ -2931,7 +2940,7 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
                     raise gr.Error(meta_parser.localized_ui_text(state_params, score_error))
         else:
             scene_additional_prompt = f'{scene_additional_prompt}{scene_additional_prompt_2}'
-        if util.is_chinese(scene_additional_prompt) and not scene_frontend['task_method'][scene_theme].lower().endswith('_cn'):
+        if not lettering_family and util.is_chinese(scene_additional_prompt) and not scene_frontend['task_method'][scene_theme].lower().endswith('_cn'):
             scene_additional_prompt = vlm.translate(scene_additional_prompt, 'Slim Model')
         resolution_profile = resolution_preprocess.get_resolution_profile(state_params, scene_theme)
         resolution_target_size = resolution_preprocess.resolve_target_size(
@@ -2963,7 +2972,7 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
             ) and (
                 resolution_target_size is None or resolution_target_size == (image_width, image_height)
             )
-        resize_image_flag = not resolution_original_input
+        resize_image_flag = not (resolution_original_input or lettering_family)
         mask_color_flag = False
         preprocessor_methods = modules.flags.get_value_by_scene_theme(state_params, scene_theme, 'image_preprocessor_method', [])
         if len(preprocessor_methods)>0:
@@ -3034,7 +3043,7 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
         if scene_input_image8 is not None:
             scene_input_image8 = util.resize_image_by_max_area(scene_input_image8, max_area=1024 * 1024) if resize_image_flag else scene_input_image8
 
-        if scene_canvas_image is not None:
+        if scene_canvas_image is not None and not lettering_family:
             image = scene_canvas_image['image']
             rgb = image[:, :, :3]
             alpha = image[:, :, 3]
@@ -5067,6 +5076,8 @@ def update_topbar_js_params(state, include_canvas_catalogs=True):
         __scene_aspect_ratios=scene_aspect_ratios,
         __scene_control_props=_build_scene_control_props(scene_frontend, scene_theme),
         __scene_task_method=str(scene_task_method or ""),
+        __scene_comic_lettering=scene_frontend.get("comic_lettering"),
+        __scene_comic_lettering_canvas=bool(scene_frontend.get("comic_lettering")),
         __scene_pose_studio={
             key: copy.deepcopy(scene_frontend[key])
             for key in ("pose_studio_reference_slots", "pose_studio_output_slot")

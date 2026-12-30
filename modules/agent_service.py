@@ -421,7 +421,7 @@ class AgentService:
         from modules.agent_tts import SpeechTools
         return SpeechTools(self)
 
-    def execute(self, name, arguments, context):
+    def execute(self, name, arguments, context, *, cancel_check=None):
         _require_context(context)
         if (context.authorization or {}).get("kind") == "inference_key":
             raise AgentAPIError("inference_key_scope", "Use this inference key with the local Chat Completions endpoint.", 403)
@@ -438,11 +438,15 @@ class AgentService:
         scope = {"submit": "runs.submit", "cancel": "runs.cancel", "upload": "assets.write", "download_models": "models.download",
                  "workflow_import": "assets.write", "workflow_update": "assets.write", "workflow_submit": "runs.submit",
                  "tts_submit": "runs.submit",
-                 "system_status": "node.read", "vlm_analyze": "vlm.infer", "vlm_chat": "vlm.infer"}.get(handler, "read")
+                 "system_status": "node.read", "vlm_analyze": "vlm.infer", "vlm_chat": "vlm.infer",
+                 "comic_lettering_recognize": "vlm.infer"}.get(handler, "read")
         if handler == "queue" and request.scope == "node":
             scope = "node.read"
         require_scope(context, scope)
-        data = getattr(self, handler)(request, context)
+        if handler == "comic_lettering_recognize":
+            data = self.comic_lettering_recognize(request, context, cancel_check=cancel_check)
+        else:
+            data = getattr(self, handler)(request, context)
         return {"ok": True, "api_version": API_VERSION, "data": data}
 
     def capabilities(self, request, context):
@@ -480,6 +484,13 @@ class AgentService:
                 "skills_url": f"{API_PREFIX}/skills", "prompt_guidance_url": f"{API_PREFIX}/prompts/guidance",
                 "image_tagging_url": f"{API_PREFIX}/prompts/wd14",
                 "image_tagging_status_url": f"{API_PREFIX}/prompts/wd14/status",
+                "comic_lettering": {
+                    "recognition_tool": "simpai.comic_lettering.recognize",
+                    "plan_field": "lettering_plan",
+                    "coordinates": "0-1000 whole-image left, top, right, bottom",
+                    "default_target_language": "zh-CN",
+                    "generation_confirmation": "caller_managed",
+                },
                 "vlm_models_url": f"{API_PREFIX}/vlm/models", "vlm_status_url": f"{API_PREFIX}/vlm/status",
                 "vlm_analyze_url": f"{API_PREFIX}/vlm/analyze", "vlm_chat_url": f"{API_PREFIX}/vlm/chat",
                 "local_llm": {"api_base": f"{API_PREFIX}/llm", "models_url": f"{API_PREFIX}/llm/models",
@@ -547,6 +558,68 @@ class AgentService:
 
     def vlm_analyze(self, request, context):
         return self.vlm.analyze(request, context)
+
+    def comic_lettering_recognize(self, request, context, *, cancel_check=None):
+        from modules import comic_lettering
+        from modules.agent_vlm_contract import VLMChat, VLMStatus
+
+        asset = self.backend.asset(request.asset_id, context)
+        if not str(asset.get("mime") or "").startswith("image/"):
+            raise AgentAPIError("input_type_mismatch", "Comic lettering requires an owned image asset.", 422)
+        source = comic_lettering.image_from_path(asset["path"])
+        size = [int(source.shape[1]), int(source.shape[0])]
+        try:
+            plan = comic_lettering.normalize_plan(request.plan, size)
+        except ValueError as exc:
+            raise AgentAPIError("invalid_lettering_plan", str(exc), 422) from exc
+
+        model_status = self.vlm.status(VLMStatus(model=request.model), context)
+        if not model_status.get("ready"):
+            raise AgentAPIError(
+                "vlm_model_missing",
+                "The selected local VLM or its required files are unavailable.",
+                409,
+                {"model": request.model, "missing_files": model_status.get("missing_files") or []},
+            )
+        if request.operation == "recognize" and "image" not in model_status.get("capabilities", []):
+            raise AgentAPIError("vlm_vision_unavailable", "The selected local VLM has no ready image capability.", 409)
+        n_ctx = min(8192, int(model_status.get("context_limit") or 8192))
+        if n_ctx < 2048:
+            raise AgentAPIError("vlm_context_limit", "The selected model's context is too small for lettering recognition.", 409)
+
+        def infer(image, system, message):
+            content = [{"type": "text", "text": message}]
+            if image is not None:
+                content.append({"type": "image_asset", "asset_id": request.asset_id})
+            completion = VLMChat(
+                model=request.model,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": content},
+                ],
+                max_tokens=min(6144, n_ctx - 1024),
+                temperature=0.15,
+                vram_policy="standard",
+                n_ctx=n_ctx,
+                timeout_seconds=180,
+                enable_thinking=False,
+            )
+            result = self.vlm.complete(completion, context, cancel_check=cancel_check)
+            return result["choices"][0]["message"].get("content") or ""
+
+        try:
+            updated = comic_lettering.recognize(
+                plan, source, infer, translate=request.operation == "translate",
+            )
+        except ValueError as exc:
+            raise AgentAPIError("lettering_recognition_failed", str(exc), 422) from exc
+        return {
+            "asset_id": request.asset_id,
+            "model": request.model,
+            "operation": request.operation,
+            "plan": updated,
+            "generation_started": False,
+        }
 
     def queue(self, request, context):
         if request.scope == "node":
@@ -623,7 +696,7 @@ class AgentService:
             and explicit_routing is not False
             and (not fixed_prompt or explicit_routing is True)
         )
-        return {"preset_id": entry["name"], "backend_engine": entry.get("backend_engine"),
+        summary = {"preset_id": entry["name"], "backend_engine": entry.get("backend_engine"),
                 "automatic_routing": automatic_routing,
                 "prompt_mode": prompt_mode,
                 **({"generation_surface": "studio"} if studio_only else {}),
@@ -631,6 +704,10 @@ class AgentService:
                 "tasks": capability.get("supported_tasks") or [], "themes": (entry.get("schema") or {}).get("themes") or [],
                 "model_status": "missing" if entry.get("missing") else "unchecked",
                 "details_url": f"{API_PREFIX}/presets/{quote(entry['name'], safe='')}"}
+        family = (entry.get("schema") or {}).get("comic_lettering")
+        if family in {"moss", "ideogram"}:
+            summary["comic_lettering"] = family
+        return summary
 
     def presets(self, request, context):
         rows = [self._summary(entry) for entry in self._catalog(context).values()]
@@ -746,9 +823,11 @@ class AgentService:
             properties["scene_additional_prompt_2"].update(minLength=1, maxLength=yue2_music.MAX_ABC_LENGTH)
             parameter_schema["required"] = ["scene_additional_prompt_2"]
         qwen21 = planner._task_method_key(method) in planner._QWEN21_EDIT_METHODS
+        family = schema.get("comic_lettering")
         spec = {**self._summary(entry), "theme": theme, "task_method": method,
                 "inputs": {key: copy.deepcopy(value) for key, value in capability.items()
                            if key not in {"supported_tasks", "output_type", "prompt_mode", "prompt_policy"}},
+                **({"comic_lettering": family} if family in {"moss", "ideogram"} else {}),
                 "mask": "required" if "mask" in capability.get("interaction_requirements", []) else "unavailable" if schema.get("disable_canvas_mask", True) else "optional",
                 "prompt_reference_format": "none" if promptless else "<imageN>" if qwen21 else "<Picture N>" if "minimax_h3" in method or "p_h3_image" in method else "natural_language",
                 "parameters": parameters,
@@ -1359,7 +1438,7 @@ class AgentService:
 
     def _prepare(self, request, context):
         from modules.agent_prompting import check_encoding
-        for field in ("instruction", "prompt", "parameters", "negative_prompt"):
+        for field in ("instruction", "prompt", "parameters", "negative_prompt", "lettering_plan"):
             check_encoding(getattr(request, field), field)
         if not (request.instruction.strip() or request.task.strip() or request.preset_id.strip()):
             raise AgentAPIError("task_required", "Supply an instruction, task or explicit preset.", 422)
@@ -1377,6 +1456,8 @@ class AgentService:
             raise AgentAPIError("preset_required", "Select a preset before supplying a theme.", 422)
         if (request.parameter_profile or request.parameter_profile_selection_required) and not request.preset_id:
             raise AgentAPIError("preset_required", "Select a preset before choosing a private parameter profile.", 422)
+        if request.lettering_plan is not None and not request.preset_id:
+            raise AgentAPIError("preset_required", "Select a comic lettering preset before supplying a lettering plan.", 422)
         catalog = self._catalog(context)
         if request.preset_id:
             selected = self._entry(request.preset_id, context, catalog)
@@ -1417,6 +1498,7 @@ class AgentService:
                                                     honor_lora_intent=False)
         if not plan.get("preset"):
             raise AgentAPIError("no_compatible_preset", "No available preset supports this task and these input types/counts.", 409, {"task": plan.get("task")})
+        inputs_by_ref = {item.ref or f"input_{index}": item for index, item in enumerate(request.inputs, 1)}
         # Probe candidates until a ready route is found, without invoking a VLM.
         checked = set()
         while True:
@@ -1429,6 +1511,62 @@ class AgentService:
                 plan.update({"theme": spec["theme"], "task_method": spec["task_method"]})
             node = self._node(entry, spec, request, plan)
             node, _ = self._apply_profile(node, request, context, profile)
+            lettering_family = spec.get("comic_lettering") or ""
+            if lettering_family and request.lettering_plan is None:
+                raise AgentAPIError(
+                    "lettering_plan_required",
+                    "A reviewed lettering_plan is required for this preset.",
+                    422,
+                )
+            if request.lettering_plan is not None:
+                if lettering_family not in {"moss", "ideogram"}:
+                    raise AgentAPIError(
+                        "lettering_preset_required",
+                        "Choose a preset whose details declare comic_lettering before using lettering_plan.",
+                        422,
+                    )
+                lettering_bindings = [
+                    binding for binding in plan.get("media_bindings") or []
+                    if binding.get("slot") == "scene_canvas_image"
+                ]
+                if (
+                    len(request.inputs) != 1
+                    or request.inputs[0].type != "image"
+                    or len(lettering_bindings) != 1
+                ):
+                    raise AgentAPIError(
+                        "lettering_source_required",
+                        "Comic lettering needs exactly one image bound to scene_canvas_image.",
+                        422,
+                    )
+                source_input = inputs_by_ref.get(lettering_bindings[0]["ref"])
+                if source_input is None or not source_input.asset_id:
+                    raise AgentAPIError(
+                        "lettering_source_required",
+                        "Upload the comic source image before planning lettering.",
+                        409,
+                    )
+                source_asset = self.backend.asset(source_input.asset_id, context)
+                if not str(source_asset.get("mime") or "").startswith("image/"):
+                    raise AgentAPIError("input_type_mismatch", "Comic lettering requires an image asset.", 422)
+                from modules import comic_lettering
+                try:
+                    source_image = comic_lettering.image_from_path(source_asset["path"])
+                    lettering_manifest = comic_lettering.commit_plan(
+                        request.lettering_plan, source_image, lettering_family,
+                    )
+                    committed = comic_lettering.decode_object(lettering_manifest)
+                except (KeyError, OSError, ValueError) as exc:
+                    raise AgentAPIError("invalid_lettering_plan", str(exc), 422) from exc
+                node["params"][comic_lettering.SOURCE_PARAM] = lettering_manifest
+                normalized_lettering = {
+                    "family": lettering_family,
+                    "target_language": committed["target_language"],
+                    "regions": committed["regions"],
+                    "model_prompt": committed["model_prompt"],
+                    "source_digest": committed["source_digest"],
+                }
+                plan["lettering"] = copy.deepcopy(normalized_lettering)
             if request.base_model:
                 resolved_model = self._resolve_base_model(request, node, context)
                 node.setdefault("models_config", {}).setdefault("overrides", {})["base_model"] = resolved_model
@@ -1800,6 +1938,9 @@ def execute_registered_tool(name, arguments, context):
             request = schema.model_validate(arguments)
             method = service.vlm.analyze if name.endswith(".analyze") else service.vlm.complete
             return method(request, principal, cancel_check=context.get("cancel_check"))
-        return service.execute(name, arguments, context.get("agent_api_context"))["data"]
+        return service.execute(
+            name, arguments, context.get("agent_api_context"),
+            cancel_check=context.get("cancel_check"),
+        )["data"]
     except AgentAPIError as exc:
         return {"ok": False, "code": exc.code, "error": exc.message, "details": exc.details}

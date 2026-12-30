@@ -19469,6 +19469,18 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             : [];
         const persistedGeneration = normalizeCreativeGeneration(action.generation) || { state: 'awaiting_confirmation', assets: [] };
         const reformat = normalizeRoleplayPromptReformat(action.prompt_reformat);
+        let letteringPlan = null;
+        if (action.lettering_plan != null) {
+            try {
+                const encoded = JSON.stringify(action.lettering_plan);
+                if (encoded.length > 64000) return null;
+                const parsed = JSON.parse(encoded);
+                if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.regions)) return null;
+                letteringPlan = parsed;
+            } catch (_) {
+                return null;
+            }
+        }
         // A one-shot rewrite has no resumable stream or generation run after a reload.
         if (reformat.state === 'running' && reformat.request_id.startsWith('creative_h3_prompt') && !persistedGeneration.run_id) {
             reformat.state = 'failed';
@@ -19491,6 +19503,8 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             target: 'canvas_run',
             task: CREATIVE_GENERATION_TASKS.has(task) ? task : 'text_to_image',
             requested_task: String(action.requested_task || action.task_request?.task || '').trim().slice(0, 80),
+            lettering_plan: letteringPlan,
+            lettering_preset: String(action.lettering_preset || '').trim().slice(0, 200),
             media_inputs: persistedMediaInputs,
             prompt,
             preset: String(action.preset || (action.execution_plan?.status === 'no_compatible_route' || CREATIVE_VIDEO_TASKS.has(task) ? '' : CREATIVE_DEFAULT_PRESET)).slice(0, 200),
@@ -26286,6 +26300,15 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         return ordered.filter((key) => slots.some((slot) => String(slot?.key || '') === key && slot?.visible !== false));
     }
 
+    function creativePresetLetteringFamily(entry) {
+        const family = String(
+            entry?.schema?.comic_lettering
+            || entry?.default_engine?.scene_frontend?.comic_lettering
+            || ''
+        ).trim().toLowerCase();
+        return ['moss', 'ideogram'].includes(family) ? family : '';
+    }
+
     function creativePresetVideoSlots(entry) {
         const ordered = ['scene_video', 'scene_reference_video', 'scene_reference_video2'];
         const declared = Array.isArray(entry?.media_capability?.video_slots)
@@ -27016,6 +27039,12 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
                     supported_tasks: creativeThemeSupportedTasks(entry, theme)
                 }]))
             };
+            const letteringFamily = String(
+                entry?.schema?.comic_lettering
+                || entry?.default_engine?.scene_frontend?.comic_lettering
+                || ''
+            ).trim().toLowerCase();
+            if (['moss', 'ideogram'].includes(letteringFamily)) capability.comic_lettering = letteringFamily;
             const durationMin = Number(durationParam?.min);
             const durationMax = Number(durationParam?.max);
             if (Number.isFinite(durationMin)) capability.video_duration_min = durationMin;
@@ -28271,6 +28300,25 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
 </div>`;
     }
 
+    function renderCreativeLetteringPlan(action, disabled = '') {
+        const plan = action?.lettering_plan;
+        const regions = Array.isArray(plan?.regions) ? plan.regions : [];
+        if (!regions.length) return '';
+        const regionRows = regions.map((region, index) => {
+            const box = Array.isArray(region?.bbox) ? region.bbox : [];
+            const location = box.length === 4 ? `${box[0]}, ${box[1]} – ${box[2]}, ${box[3]}` : '';
+            return `<div class="describe-vlm-chat-lettering-region">
+  <div><b>${escapeHtml(localText(`Box ${index + 1}`, `文字框 ${index + 1}`))}</b>${location ? `<small>${escapeHtml(location)}</small>` : ''}</div>
+  <span class="describe-vlm-chat-lettering-source">${escapeHtml(String(region?.source || localText('(unreadable)', '（无法辨认）')))}</span>
+  <label><span>${escapeHtml(localText('Replacement', '替换文字'))}</span><textarea rows="2" data-describe-vlm-chat-lettering-replacement="${index}" ${disabled}>${escapeHtml(String(region?.replacement || ''))}</textarea></label>
+</div>`;
+        }).join('');
+        return `<details class="describe-vlm-chat-lettering-plan">
+  <summary>${escapeHtml(localText(`Text regions · ${regions.length}`, `文字区域 · ${regions.length}`))}</summary>
+  <div class="describe-vlm-chat-lettering-list">${regionRows}</div>
+</details>`;
+    }
+
     function renderCreativeOutpaintOptions(action, actionRef, disabled = '') {
         if (String(action?.task || '') !== 'image_outpaint') return '';
         if (!creativePresetSupportsOutpaintDirections(creativePresetEntry(action?.preset))) return '';
@@ -28405,6 +28453,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
   ${offerNote}
   ${renderRoleplayVisualCharacterOptions(action, actionRef, disabled)}
   ${renderCreativeMediaInputs(action, actionRef, disabled)}
+  ${renderCreativeLetteringPlan(action, disabled)}
   ${renderCreativeOutpaintOptions(action, actionRef, disabled)}
   <div class="describe-vlm-chat-generation-prompt">
     <div class="describe-vlm-chat-generation-prompt-head"><span>${escapeHtml(localText('Prompt', '提示词'))}</span>${action.roleplay_visual ? `<button type="button" class="describe-vlm-chat-generation-reformat" data-describe-vlm-chat-generation-reformat-prompt="${escapeHtml(actionRef)}" title="${escapeHtml(localText('Rewrite the prompt for the selected Preset', '按当前 Preset 重新整理提示词'))}" aria-label="${escapeHtml(localText('Rewrite the prompt for the selected Preset', '按当前 Preset 重新整理提示词'))}" ${promptReformatActive ? 'disabled' : ''}><i class="fa-solid ${promptReformatActive ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i><span>${escapeHtml(promptReformatActive ? localText('Preparing', '整理中') : localText('Adapt to Preset', '按 Preset 整理'))}</span></button>` : optimizeButton}</div>
@@ -28562,6 +28611,13 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         if (!card) return found;
         found.action.prompt = String(card.querySelector('[data-describe-vlm-chat-generation-prompt]')?.value || found.action.prompt || '').trim();
         found.action.preset = String(card.querySelector('[data-describe-vlm-chat-generation-preset]')?.value || found.action.preset || CREATIVE_DEFAULT_PRESET);
+        if (Array.isArray(found.action.lettering_plan?.regions)) {
+            card.querySelectorAll('[data-describe-vlm-chat-lettering-replacement]').forEach((field) => {
+                const index = Number(field.getAttribute('data-describe-vlm-chat-lettering-replacement'));
+                if (!Number.isInteger(index) || !found.action.lettering_plan.regions[index]) return;
+                found.action.lettering_plan.regions[index].replacement = String(field.value || '').slice(0, 280);
+            });
+        }
         const parameterProfileSelect = card.querySelector('[data-describe-vlm-chat-generation-parameter-profile]');
         const parameterProfileOption = parameterProfileSelect?.selectedOptions?.[0];
         found.action.parameter_profile = String(
@@ -29289,6 +29345,7 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         return JSON.stringify({ preset: action.preset, task: action.task, prompt: action.prompt,
             aspect_ratio: action.aspect_ratio, image_number: action.image_number,
             parameter_profile: action.parameter_profile, execution_plan: action.execution_plan,
+            lettering_plan: action.lettering_plan,
             media_inputs: action.media_inputs });
     }
 
@@ -29955,6 +30012,23 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
         }
         action.preset = entry.name;
         mediaInputs = clampCreativeActionMediaInputs(action, entry);
+        if (action.lettering_plan) {
+            const letteringFamily = creativePresetLetteringFamily(entry);
+            if (
+                !letteringFamily
+                || mediaInputs.length !== 1
+                || mediaKind(mediaInputs[0]) !== 'image'
+                || creativePresetImageSlots(entry)[0] !== 'scene_canvas_image'
+            ) {
+                action.generation.state = 'failed';
+                action.generation.error = localText(
+                    'Comic lettering requires one image and a comic lettering Preset.',
+                    '漫画嵌字需要一张源图和专用嵌字 Preset。'
+                );
+                persistCreativeAction(true, {}, runtime);
+                return;
+            }
+        }
         const sourceName = action.preset_source === 'session_preference' ? 'session_preference' : action.preset_source === 'user' ? 'request_hint' : 'automatic';
         const executionPlan = creativeExecutionPlanForEntry(action, entry, sourceName);
         action.execution_plan = executionPlan;
@@ -30037,6 +30111,9 @@ ${receipts.length ? `<details data-memory-repair-results open><summary>${t('Save
             parameterProfile: executionPlan.parameter_profile,
             parameterProfileFingerprint: executionPlan.parameter_profile_fingerprint
         });
+        if (presetNode && action.lettering_plan) {
+            presetNode.comic_lettering_plan = action.lettering_plan;
+        }
         if (!api || !presetNode || typeof api.presetModelStatus !== 'function' || typeof api.runNode !== 'function') {
             action.generation.state = 'failed';
             action.generation.error = localText('Canvas generation API is unavailable.', 'Canvas 生图接口不可用。');

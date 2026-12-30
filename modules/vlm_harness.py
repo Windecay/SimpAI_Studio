@@ -413,7 +413,9 @@ def _catalog(registry, context):
                 continue
             if scoped is not None and "read" not in scoped:
                 continue
-            if name in {"simpai.vlm.chat", "simpai.vlm.analyze"} and scoped is not None and "vlm.infer" not in scoped:
+            if name in {
+                "simpai.vlm.chat", "simpai.vlm.analyze", "simpai.comic_lettering.recognize",
+            } and scoped is not None and "vlm.infer" not in scoped:
                 continue
             if name == "simpai.system.status" and (
                 principal.user_context.get("role") not in {"local", "admin"}

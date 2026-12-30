@@ -8,6 +8,15 @@
   },
   "areas": [
     {
+      "key": "comic_lettering_recognition_en",
+      "title": "Comic Lettering Recognition and Translation",
+      "doc": "comic_lettering_recognition_en.md",
+      "language": "en",
+      "ownership": "hybrid",
+      "source": {"path": "modules/comic_lettering.py"},
+      "contract_summary": "Read comic text and return editable regions on a 0–1000 grid. Preserve reviewed region IDs and translate only their source text."
+    },
+    {
       "key": "h3_image_prompting_en",
       "title": "Native MiniMax H3-Image Prompting",
       "doc": "h3_image_prompting_en.md",

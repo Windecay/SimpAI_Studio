@@ -1,0 +1,177 @@
+{
+  "default_model": "moss_image_sft_int8_convrot.safetensors",
+  "default_clip_model": "qwen3.5_9b_w4a8_gptq.safetensors",
+  "default_vae": "moss_image_vae_bf16.safetensors",
+  "default_refiner": "None",
+  "default_refiner_switch": 0.5,
+  "default_upscale_model": "default",
+  "default_loras": [
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ]
+  ],
+  "default_cfg_scale": 4.0,
+  "default_sample_sharpness": 0,
+  "default_sampler": "euler",
+  "default_scheduler": "normal",
+  "default_performance": "Speed",
+  "default_styles": [],
+  "default_aspect_ratio": "origin|Original",
+  "default_resolution_quantize_step": 16,
+  "default_image_number": 1,
+  "default_overwrite_step": 30,
+  "default_prompt": "Comic lettering",
+  "default_prompt_negative": "",
+  "supported_tasks": [
+    "image_edit"
+  ],
+  "prompt_agent_required": false,
+  "preset_category": "MOSS",
+  "model_list": [
+    "diffusion_models,moss_image_sft_int8_convrot.safetensors,5413698958,0,https://modelscope.cn/models/Comfy-Org/MOSS-Image/resolve/master/diffusion_models/moss_image_sft_int8_convrot.safetensors,https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors",
+    "text_encoders,qwen3.5_9b_w4a8_gptq.safetensors,7343591088,0,https://modelscope.cn/models/Comfy-Org/MOSS-Image/resolve/master/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors,https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
+    "vae,moss_image_vae_bf16.safetensors,124774710,81a27c7135775f149648fa35a58eec6d78a3e6a9bb9273885b51895cbc212d5d,https://modelscope.cn/models/windecay/SimpAI_dev/resolve/master/SimpleModels/vae/moss_image_vae_bf16.safetensors",
+    "loras,moss_edit/adapter_model.safetensors,297382216,17a48b8c605dcffdedb92a2b887d18cf316505be90802717669fb6556098dcdf,https://modelscope.cn/models/ChenkinLab/Moss-Image-Edit/resolve/master/adapter_model.safetensors,https://huggingface.co/chinoll/Moss-Image-Edit/resolve/2e6ecc52b6c773dcf02723834239d7e1ac807793/adapter_model.safetensors",
+    "loras,moss_edit/adapter_config.json,53712,b6b471cf7bc77b0874af03be618f8a06b6997d92b35de12c47a06b292ade2669,https://modelscope.cn/models/ChenkinLab/Moss-Image-Edit/resolve/master/adapter_config.json,https://huggingface.co/chinoll/Moss-Image-Edit/resolve/2e6ecc52b6c773dcf02723834239d7e1ac807793/adapter_config.json"
+  ],
+  "default_engine": {
+    "backend_engine": "Comfy",
+    "engine_type": "image",
+    "backend_params": {
+      "pe_model": "None"
+    },
+    "disvisible": [
+      "input_image_checkbox",
+      "prompt_panel_checkbox",
+      "performance_selection",
+      "enhance_checkbox",
+      "negative_prompt",
+      "guidance_scale",
+      "sharpness",
+      "sampler_name",
+      "scheduler_name"
+    ],
+    "disinteractive": [
+      "input_image_checkbox",
+      "prompt_panel_checkbox",
+      "performance_selection"
+    ],
+    "available_aspect_ratios_selection": "Custom",
+    "scene_frontend": {
+      "version": "m1.2",
+      "theme_title": "Comic Lettering",
+      "theme": [
+        "MOSS Edit Lettering"
+      ],
+      "comic_lettering": "moss",
+      "task_method": {
+        "MOSS Edit Lettering": "moss_lettering_cn"
+      },
+      "prompt": {
+        "MOSS Edit Lettering": "Comic lettering"
+      },
+      "prompt_skill_docs": {
+        "default": {
+          "en": [
+            "comic_lettering_recognition_en.md"
+          ],
+          "cn": [
+            "comic_lettering_recognition_en.md"
+          ]
+        }
+      },
+      "director_capability": {
+        "automatic_routing": false,
+        "prompt_mode": "none",
+        "image_policy": "required",
+        "min_images": 1,
+        "max_images": 1,
+        "video_policy": "forbidden",
+        "audio_policy": "forbidden"
+      },
+      "disable_canvas_mask": true,
+      "image_slot_labels": {
+        "scene_canvas_image": "Comic source image"
+      },
+      "disvisible": [
+        "scene_theme",
+        "scene_input_image1",
+        "scene_input_image2",
+        "scene_input_image3",
+        "scene_input_image4",
+        "scene_input_image5",
+        "scene_input_image6",
+        "scene_input_image7",
+        "scene_input_image8",
+        "scene_additional_prompt",
+        "scene_additional_prompt_2",
+        "scene_video",
+        "scene_audio",
+        "scene_audio2",
+        "scene_audio3",
+        "scene_reference_video",
+        "scene_reference_video2",
+        "scene_batch",
+        "scene_video_duration",
+        "scene_aspect_ratio",
+        "scene_image_number",
+        "scene_refiner_model",
+        "scene_var_number",
+        "scene_var_number2",
+        "scene_var_number3",
+        "scene_var_number4",
+        "scene_var_number5",
+        "scene_var_number6",
+        "scene_var_number7",
+        "scene_var_number8",
+        "scene_var_number9",
+        "scene_var_number10",
+        "scene_switch_option1",
+        "scene_switch_option2",
+        "scene_switch_option3",
+        "scene_switch_option4"
+      ],
+      "overwrite_step": 30,
+      "overwrite_step_min": 8,
+      "overwrite_step_max": 80,
+      "sampler": "euler",
+      "aspect_ratio": [
+        "origin|Original"
+      ],
+      "resolution_control": {
+        "mode": "input_passthrough",
+        "source": "scene_canvas",
+        "base_width": 1024,
+        "base_height": 1024,
+        "quantize": 16,
+        "interactive": false,
+        "frontend_preprocess": false,
+        "preprocess_target": "none"
+      },
+      "image_preprocessor_method": {
+        "MOSS Edit Lettering": [
+          [
+            "-normalization"
+          ]
+        ]
+      }
+    }
+  }
+}

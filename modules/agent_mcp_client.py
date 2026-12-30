@@ -260,7 +260,9 @@ class StudioConnection:
 
     def call_tool(self, name, arguments):
         timeout = 30
-        if name in {"simpai.vlm.chat", "simpai.vlm.analyze"}:
+        if name == "simpai.comic_lettering.recognize":
+            timeout = 190
+        elif name in {"simpai.vlm.chat", "simpai.vlm.analyze"}:
             requested = arguments.get("timeout_seconds", 120) if isinstance(arguments, dict) else 120
             if isinstance(requested, int) and not isinstance(requested, bool) and 1 <= requested <= 600:
                 timeout = requested + 10

@@ -281,6 +281,15 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
         comfy_params.update_mapping_rule("base_model", "UNETLoader:base_model:unet_name")
         comfy_params.update_mapping_rule("clip_model", "CLIPLoader:clip_model:clip_name")
         comfy_params.update_mapping_rule("vae_model", "VAELoader:vae_model:vae_name")
+    if task_method_l in {"scene_moss_lettering_cn", "scene_ideogram46_lettering_cn"}:
+        from modules.comic_lettering import SOURCE_PARAM
+
+        for name in ("steps", "cfg", "additional_prompt"):
+            comfy_params.update_mapping_rule(name, f"SceneInput:SceneInput:{name}")
+        comfy_params.update_mapping_rule(SOURCE_PARAM, "SceneInput:SceneInput:inpaint_image")
+        comfy_params.update_mapping_rule("base_model", "UNETLoader:base_model:unet_name")
+        comfy_params.update_mapping_rule("clip_model", "CLIPLoader:clip_model:clip_name")
+        comfy_params.update_mapping_rule("vae_model", "VAELoader:vae_model:vae_name")
     if task_method_l.removeprefix("scene_").startswith("moss_reference"):
         # All reference modes route images, strengths and weights through
         # SceneInput. Native mapping covers those fields; keep CFG wired too.

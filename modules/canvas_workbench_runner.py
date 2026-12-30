@@ -2107,6 +2107,36 @@ def _build_task_preview(preset_node, materialized_inputs):
     }
 
 
+def _prepare_comic_lettering_plan(preset_node, materialized_inputs):
+    if not isinstance(preset_node, dict):
+        return
+    raw_plan = preset_node.get("comic_lettering_plan")
+    if raw_plan is None:
+        return
+    schema = preset_node.get("schema") if isinstance(preset_node.get("schema"), dict) else {}
+    family = str(schema.get("comic_lettering") or "").strip()
+    if family not in {"moss", "ideogram"}:
+        raise ValueError("Comic lettering plans require a comic lettering Preset.")
+    source_inputs = [
+        item for item in materialized_inputs or []
+        if isinstance(item, dict) and item.get("slot") == "scene_canvas_image"
+    ]
+    if len(source_inputs) != 1:
+        raise ValueError("Comic lettering needs exactly one source image in scene_canvas_image.")
+    asset_ref = source_inputs[0].get("asset_ref") if isinstance(source_inputs[0].get("asset_ref"), dict) else {}
+    image_path = str(asset_ref.get("path") or "")
+    source = _load_image_array(image_path, "RGB")
+    from modules import comic_lettering
+
+    committed = comic_lettering.commit_plan(raw_plan, source, family)
+    params = preset_node.get("params")
+    if not isinstance(params, dict):
+        params = {}
+        preset_node["params"] = params
+    params[comic_lettering.SOURCE_PARAM] = committed
+    preset_node.pop("comic_lettering_plan", None)
+
+
 def dry_run_node(payload, state_params):
     if not isinstance(payload, dict):
         return {"ok": False, "error": "payload is not an object"}
@@ -2118,6 +2148,14 @@ def dry_run_node(payload, state_params):
     placeholder_node_id = payload.get("placeholder_node_id") or ""
     preset_node = payload.get("preset_node") if isinstance(payload.get("preset_node"), dict) else {}
     materialized_inputs, errors = _materialize_run_inputs(payload, state_params)
+    try:
+        _prepare_comic_lettering_plan(preset_node, materialized_inputs)
+    except (OSError, TypeError, ValueError) as exc:
+        errors.append({
+            "slot": "scene_canvas_image",
+            "node_id": preset_node.get("id"),
+            "error": str(exc) or "Comic lettering plan is invalid.",
+        })
 
     runtime = preset_node.get("runtime") if isinstance(preset_node.get("runtime"), dict) else {}
     params = preset_node.get("params") if isinstance(preset_node.get("params"), dict) else {}
@@ -2829,6 +2867,15 @@ def run_node(payload, state_params):
         if errors:
             response = _discard_preparation(reservation)
             return response or {"ok": False, "error": "input materialization failed", "errors": errors}
+        try:
+            _prepare_comic_lettering_plan(preset_node, materialized_inputs)
+        except (OSError, TypeError, ValueError) as exc:
+            response = _discard_preparation(reservation)
+            return response or {
+                "ok": False,
+                "error": "comic_lettering_plan_invalid",
+                "details": str(exc) or "Comic lettering plan is invalid.",
+            }
         task_preview = _build_task_preview(preset_node, materialized_inputs)
         task_args_preview = build_canvas_task_args_preview(payload, materialized_inputs, state_params)
         async_args_preview = task_args_preview.get("async_args_preview") if isinstance(task_args_preview, dict) else {}

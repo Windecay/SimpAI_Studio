@@ -1,0 +1,320 @@
+{
+  "1": {
+    "class_type": "SceneInput",
+    "_meta": {
+      "title": "SceneInput"
+    },
+    "inputs": {
+      "prompt": "",
+      "additional_prompt": "",
+      "ip_image": "None",
+      "ip_image1": "None",
+      "ip_image2": "None",
+      "ip_image3": "None",
+      "inpaint_image": "None",
+      "inpaint_mask": "None",
+      "width": 1024,
+      "height": 1024,
+      "cfg": 4.0,
+      "steps": 30,
+      "var_number": 0,
+      "var_number2": 0,
+      "var_number3": 0,
+      "var_number4": 0,
+      "var_number5": 0,
+      "var_number6": 0,
+      "var_number7": 0,
+      "var_number8": 0,
+      "var_number9": 0,
+      "var_number10": 0,
+      "switch_option1": false,
+      "switch_option2": false,
+      "switch_option3": false,
+      "switch_option4": false,
+      "model_type": 1,
+      "model_type2": 1,
+      "clip_type": 1,
+      "negative_prompt": "",
+      "sampler": "euler",
+      "scheduler": "normal",
+      "video_duration": 0,
+      "ip_image4": "None",
+      "ip_image5": "None",
+      "ip_image6": "None",
+      "ip_image7": "None"
+    }
+  },
+  "2": {
+    "class_type": "SeedInput",
+    "_meta": {
+      "title": "SeedInput"
+    },
+    "inputs": {
+      "seed": 0
+    }
+  },
+  "3": {
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "base_model"
+    },
+    "inputs": {
+      "unet_name": "moss_image_sft_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "4": {
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "clip_model"
+    },
+    "inputs": {
+      "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
+      "type": "moss_image",
+      "device": "default"
+    }
+  },
+  "5": {
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "vae_model"
+    },
+    "inputs": {
+      "vae_name": "moss_image_vae_bf16.safetensors"
+    }
+  },
+  "6": {
+    "class_type": "LoadInputImage",
+    "_meta": {
+      "title": "Comic source image"
+    },
+    "inputs": {
+      "image_name": [
+        "1",
+        4
+      ],
+      "image": "None"
+    }
+  },
+  "7": {
+    "class_type": "SimpAIComicLetteringPrepare",
+    "inputs": {
+      "image": [
+        "6",
+        0
+      ],
+      "plan": [
+        "1",
+        1
+      ],
+      "family": "moss"
+    }
+  },
+  "8": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": [
+        "7",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    }
+  },
+  "9": {
+    "class_type": "SetLatentNoiseMask",
+    "inputs": {
+      "samples": [
+        "8",
+        0
+      ],
+      "mask": [
+        "7",
+        1
+      ]
+    }
+  },
+  "10": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "MOSS Edit Adapter"
+    },
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "lora_name": "moss_edit\\adapter_model.safetensors",
+      "strength_model": 1.0
+    }
+  },
+  "simpai_lora_stack_main": {
+    "class_type": "SimpAILoraStack",
+    "_meta": {
+      "title": "lora_stack_main"
+    },
+    "inputs": {
+      "model": [
+        "10",
+        0
+      ],
+      "clip": [
+        "4",
+        0
+      ],
+      "stack_json": "{\"version\":1,\"items\":[]}",
+      "branch": "main"
+    }
+  },
+  "11": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": [
+        "7",
+        2
+      ],
+      "clip": [
+        "simpai_lora_stack_main",
+        1
+      ]
+    }
+  },
+  "12": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    }
+  },
+  "13": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "",
+      "clip": [
+        "simpai_lora_stack_main",
+        1
+      ]
+    }
+  },
+  "14": {
+    "class_type": "SimpAIMossEditReference",
+    "inputs": {
+      "positive": [
+        "11",
+        0
+      ],
+      "negative": [
+        "13",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ],
+      "reference_max_edge": 0,
+      "width": [
+        "7",
+        3
+      ],
+      "height": [
+        "7",
+        4
+      ],
+      "images.image0": [
+        "7",
+        0
+      ]
+    }
+  },
+  "15": {
+    "class_type": "SimpAIMossEditScheduler",
+    "inputs": {
+      "steps": [
+        "1",
+        9
+      ],
+      "shift": 5.0
+    }
+  },
+  "16": {
+    "class_type": "SamplerCustom",
+    "inputs": {
+      "model": [
+        "simpai_lora_stack_main",
+        0
+      ],
+      "add_noise": true,
+      "noise_seed": [
+        "2",
+        0
+      ],
+      "cfg": [
+        "1",
+        8
+      ],
+      "positive": [
+        "14",
+        0
+      ],
+      "negative": [
+        "14",
+        1
+      ],
+      "latent_image": [
+        "9",
+        0
+      ],
+      "sampler": [
+        "12",
+        0
+      ],
+      "sigmas": [
+        "15",
+        0
+      ]
+    }
+  },
+  "18": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "16",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    }
+  },
+  "19": {
+    "class_type": "SimpAIComicLetteringComposite",
+    "inputs": {
+      "original": [
+        "6",
+        0
+      ],
+      "generated": [
+        "18",
+        0
+      ],
+      "mask": [
+        "7",
+        5
+      ]
+    }
+  },
+  "20": {
+    "class_type": "SaveImageWebsocket",
+    "_meta": {
+      "title": "result_image1"
+    },
+    "inputs": {
+      "images": [
+        "19",
+        0
+      ]
+    }
+  }
+}

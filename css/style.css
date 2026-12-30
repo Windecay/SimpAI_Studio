@@ -24218,6 +24218,51 @@ html.simpai-gallery-browser-overlay-active #preview_generating .simpleai-welcome
     color: #fca5a5;
 }
 
+.describe-vlm-chat-lettering-plan {
+    min-width: 0;
+    padding: 7px 9px;
+    border: 1px solid var(--describe-chat-line, #494c56);
+    border-radius: 6px;
+    background: var(--describe-chat-panel, #242529);
+    color: var(--describe-chat-text, #f3f4f8);
+}
+
+.describe-vlm-chat-lettering-plan > summary {
+    color: var(--describe-chat-muted, #a4a8b4);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.describe-vlm-chat-lettering-list {
+    display: grid;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.describe-vlm-chat-lettering-region {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--describe-chat-line, #494c56);
+}
+
+.describe-vlm-chat-lettering-region > div {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 10px;
+    color: var(--describe-chat-muted, #a4a8b4);
+    font-size: 10px;
+}
+
+.describe-vlm-chat-lettering-source {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    color: var(--describe-chat-text, #f3f4f8);
+    font-size: 12px;
+}
+
 .describe-vlm-chat-generation textarea,
 .describe-vlm-chat-generation select,
 .describe-vlm-chat-generation input[type="number"] {

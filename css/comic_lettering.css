@@ -1,0 +1,439 @@
+#comic_lettering_entry_host {
+    display: none;
+    align-items: center;
+    justify-content: stretch;
+    min-height: 42px;
+    margin: 8px 0 12px;
+}
+#comic_lettering_entry_host.is-active {
+    display: flex;
+}
+#comic_lettering_entry_host[hidden] {
+    display: none !important;
+}
+#comic_lettering_entry_host > .html-container,
+#comic_lettering_entry_host > .html-container .prose,
+#comic_lettering_entry_host .sai-lettering-entry-slot {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}
+#comic_lettering_entry_host > .html-container {
+    display: block !important;
+}
+#comic_lettering_entry_host .sai-lettering-entry {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    height: 42px !important;
+    min-height: 42px !important;
+    padding: 0 16px !important;
+    display: inline-flex !important;
+    position: relative !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 9px !important;
+    border: 1px solid #fdba74 !important;
+    border-radius: 8px !important;
+    background: linear-gradient(180deg, #fb923c 0%, #f97316 100%) !important;
+    background-clip: border-box !important;
+    color: #fff7ed !important;
+    font-size: 14px !important;
+    line-height: 1 !important;
+    font-weight: 800 !important;
+    letter-spacing: 0 !important;
+    overflow: hidden !important;
+    clip-path: inset(0 round 8px) !important;
+    appearance: none !important;
+    -webkit-appearance: none !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
+    cursor: pointer !important;
+    transition: filter 120ms ease, transform 120ms ease, box-shadow 120ms ease !important;
+}
+#comic_lettering_entry_host .sai-lettering-entry:hover:not(:disabled) {
+    border-color: #fed7aa !important;
+    background: linear-gradient(180deg, #fdba74 0%, #f97316 100%) !important;
+    color: #fff7ed !important;
+    filter: none !important;
+    transform: none !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
+}
+#comic_lettering_entry_host .sai-lettering-entry:active:not(:disabled) {
+    filter: brightness(.96) !important;
+    transform: none !important;
+}
+#comic_lettering_entry_host .sai-lettering-entry:focus-visible {
+    border-color: #fed7aa !important;
+    background: linear-gradient(180deg, #fdba74 0%, #f97316 100%) !important;
+    color: #fff7ed !important;
+    filter: none !important;
+    transform: none !important;
+    outline: none !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
+}
+#comic_lettering_entry_host .sai-lettering-entry:disabled {
+    cursor: default !important;
+    opacity: .5 !important;
+    transform: none !important;
+}
+#comic_lettering_entry_host .sai-lettering-entry::before,
+#comic_lettering_entry_host .sai-lettering-entry::after {
+    display: none !important;
+    content: none !important;
+}
+
+.sai-lettering-entry[hidden], .sai-lettering-dialog [hidden] { display: none !important; }
+.sai-lettering-icon { width: 1em; height: 1em; flex: none; }
+#comic_lettering_entry_host .sai-lettering-icon {
+    width: 13px;
+    height: 13px;
+}
+
+.sai-lettering-dialog {
+    --sai-lettering-border: var(--border-color-primary, #d9d9e3);
+    --sai-lettering-surface: var(--block-background-fill, #fff);
+    --sai-lettering-recess: var(--background-fill-secondary, #f4f4f6);
+    --sai-lettering-hover: var(--button-secondary-background-fill-hover, #efeff3);
+    --sai-lettering-muted: var(--body-text-color-subdued, #69717c);
+    --sai-lettering-accent: var(--color-accent, #c66013);
+    position: fixed;
+    inset: 50% auto auto 50%;
+    margin: 0;
+    transform: translate(-50%, -50%);
+    box-sizing: border-box;
+    width: min(1120px, calc(100vw - 32px));
+    max-width: none;
+    height: min(780px, calc(100dvh - 32px));
+    max-height: none;
+    padding: 0;
+    border: 1px solid var(--sai-lettering-border);
+    border-radius: 14px;
+    overflow: hidden;
+    background: var(--sai-lettering-surface);
+    color: var(--body-text-color, #222);
+    box-shadow: 0 24px 80px #0006;
+    font: 13px/1.45 var(--font, system-ui, sans-serif);
+}
+.sai-lettering-dialog.simpleai-resizable-popup {
+    min-width: 0;
+    min-height: 0;
+    scrollbar-gutter: auto;
+    --simpleai-resize-handle-offset-x: 6px;
+    --simpleai-resize-handle-offset-y: 6px;
+}
+
+.sai-lettering-dialog[open] {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.sai-lettering-dialog::backdrop { background: #101216aa; }
+.sai-lettering-dialog button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .36rem;
+    min-height: 32px;
+    padding: 5px 10px;
+    border: 1px solid var(--sai-lettering-border);
+    border-radius: 7px;
+    background: var(--sai-lettering-recess);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+.sai-lettering-dialog button:hover:not(:disabled) { background: var(--sai-lettering-hover); }
+.sai-lettering-dialog button:disabled { opacity: .52; cursor: default; }
+.sai-lettering-dialog :is(button, select, textarea, input, summary):focus-visible {
+    outline: 2px solid var(--sai-lettering-accent);
+    outline-offset: 2px;
+}
+.sai-lettering-dialog button[aria-pressed="true"] {
+    border-color: color-mix(in srgb, var(--sai-lettering-accent) 60%, var(--sai-lettering-border));
+    background: color-mix(in srgb, var(--sai-lettering-accent) 11%, var(--sai-lettering-surface));
+}
+.sai-lettering-header, .sai-lettering-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 18px;
+}
+.sai-lettering-header {
+    min-height: 46px;
+    padding-block: 6px;
+    box-sizing: border-box;
+    border-bottom: 1px solid var(--sai-lettering-border);
+}
+.sai-lettering-dialog.simpleai-resizable-popup > .sai-lettering-header {
+    cursor: grab;
+    touch-action: none;
+}
+.sai-lettering-dialog[data-simpleai-drag-active="1"] > .sai-lettering-header { cursor: grabbing; }
+.sai-lettering-footer { border-top: 1px solid var(--sai-lettering-border); }
+.sai-lettering-dialog.simpleai-resizable-popup > .sai-lettering-footer { padding-inline-end: 36px; }
+.sai-lettering-heading {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.sai-lettering-dialog h2, .sai-lettering-dialog h3 { margin: 0; color: inherit; font-weight: 650; }
+.sai-lettering-dialog h2 { font-size: 18px; }
+.sai-lettering-dialog h3 { font-size: 14px; }
+.sai-lettering-model, .sai-lettering-count {
+    border: 1px solid var(--sai-lettering-border);
+    border-radius: 20px;
+    padding: 1px 8px;
+    background: var(--sai-lettering-recess);
+    color: var(--sai-lettering-muted);
+    font-size: 11px;
+    white-space: nowrap;
+}
+.sai-lettering-dialog .sai-lettering-close {
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    background: transparent;
+    font-size: 22px;
+    line-height: 1;
+}
+.sai-lettering-dialog > .simpleai-popup-resize-handle::before { filter: drop-shadow(0 0 1px #30343acc); }
+.sai-lettering-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, 33%); min-height: 0; }
+.sai-lettering-preview { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+.sai-lettering-preview-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--sai-lettering-border);
+}
+.sai-lettering-modes, .sai-lettering-view-tools { display: flex; align-items: center; gap: 3px; }
+.sai-lettering-view-tools { gap: 8px; }
+.sai-lettering-modes {
+    padding: 2px;
+    border: 1px solid var(--sai-lettering-border);
+    border-radius: 9px;
+    background: var(--sai-lettering-recess);
+}
+.sai-lettering-dialog :is(.sai-lettering-modes button, .sai-lettering-zoom) {
+    min-height: 28px;
+    border-color: transparent;
+    background: transparent;
+    padding: 4px 8px;
+    white-space: nowrap;
+}
+.sai-lettering-dialog .sai-lettering-modes button[aria-pressed="true"] {
+    border-color: var(--sai-lettering-border);
+    background: var(--sai-lettering-surface);
+}
+.sai-lettering-dimensions { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--sai-lettering-muted); }
+.sai-lettering-viewport {
+    overflow: auto;
+    min-width: 0;
+    min-height: 0;
+    background: var(--sai-lettering-recess);
+}
+.sai-lettering-frame {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    width: max-content;
+    min-width: 100%;
+    min-height: 100%;
+    padding: 14px;
+}
+.sai-lettering-stage { position: relative; width: 1px; background: #fff; box-shadow: 0 1px 12px #0003; }
+.sai-lettering-stage img { display: block; width: 100%; max-width: none; height: auto; user-select: none; }
+.sai-lettering-side { overflow: auto; min-width: 0; border-inline-start: 1px solid var(--sai-lettering-border); }
+.sai-lettering-tools, .sai-lettering-workspace { display: grid; gap: 10px; padding: 14px; }
+.sai-lettering-tools { border-bottom: 1px solid var(--sai-lettering-border); }
+.sai-lettering-actions, .sai-lettering-region-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sai-lettering-dialog :is(.sai-lettering-actions > button, .sai-lettering-add, .sai-lettering-translation > button, .sai-lettering-apply) {
+    flex: none;
+    white-space: nowrap;
+}
+.sai-lettering-dialog .sai-lettering-add .sai-lettering-icon { color: var(--sai-lettering-accent); }
+.sai-lettering-translation { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.sai-lettering-region-bar { justify-content: space-between; }
+.sai-lettering-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sai-lettering-field > span { font-size: 12px; color: var(--sai-lettering-muted); }
+.sai-lettering-dialog :is(select, textarea, input) {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 32px;
+    border: 1px solid var(--sai-lettering-border) !important;
+    background: var(--sai-lettering-recess) !important;
+    color: var(--body-text-color, #222) !important;
+    border-radius: 7px;
+    padding: 5px 8px;
+    font: inherit;
+}
+.sai-lettering-dialog :is(select, textarea, input)::placeholder {
+    color: var(--sai-lettering-muted);
+}
+.sai-lettering-dialog select { appearance: auto; }
+.sai-lettering-dialog select option { background: var(--sai-lettering-surface); color: inherit; }
+.sai-lettering-empty {
+    margin: 0;
+    padding: 12px;
+    color: var(--sai-lettering-muted);
+    background: var(--sai-lettering-recess);
+    border: 1px dashed var(--sai-lettering-border);
+    border-radius: 7px;
+}
+.sai-lettering-regions { display: grid; gap: 4px; max-height: 140px; overflow: auto; }
+.sai-lettering-regions:empty { display: none; }
+.sai-lettering-dialog .sai-lettering-region { justify-content: flex-start; min-width: 0; text-align: start; }
+.sai-lettering-region-number {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: var(--sai-lettering-recess);
+    font-size: 11px;
+    font-weight: 650;
+}
+.sai-lettering-region-text {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.sai-lettering-edit { display: grid; gap: 9px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.sai-lettering-edit textarea { resize: vertical; }
+.sai-lettering-geometry summary { color: var(--sai-lettering-muted); cursor: pointer; }
+.sai-lettering-coords { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-top: 5px; }
+.sai-lettering-dialog .sai-lettering-remove { justify-self: start; color: var(--sai-lettering-muted); background: transparent; }
+.sai-lettering-muted { color: var(--sai-lettering-muted); font-size: 11px; }
+.sai-lettering-status { line-height: 1.4; }
+.sai-lettering-status:empty { display: none; }
+.sai-lettering-status.is-error { color: var(--error-text-color, #e46a5d); }
+.sai-lettering-dialog .sai-lettering-apply {
+    flex: none;
+    min-height: 36px;
+    padding-inline: 14px;
+    border-color: var(--button-primary-border-color, transparent);
+    background: var(--button-primary-background-fill, #c66013);
+    color: var(--button-primary-text-color, #fff);
+    font-weight: 600;
+}
+.sai-lettering-dialog .sai-lettering-apply:hover:not(:disabled) {
+    background: var(--button-primary-background-fill-hover, #aa4d09);
+}
+
+.sai-lettering-overlay { position: absolute; inset: 0; pointer-events: none; }
+.sai-lettering-dialog .sai-lettering-box {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    border: 1px solid #77eab5;
+    background: #64e7ae19;
+    pointer-events: auto;
+    padding: 0;
+    min-height: 0;
+    border-radius: 0;
+    container-type: size;
+    cursor: grab;
+}
+.sai-lettering-dialog .sai-lettering-box:hover:not(:disabled) { background: #64e7ae33; }
+.sai-lettering-dialog .sai-lettering-box.is-selected {
+    z-index: 1;
+    border: 2px solid #ffd36d;
+}
+.sai-lettering-dialog .sai-lettering-box.has-outline,
+.sai-lettering-dialog .sai-lettering-box.has-outline:hover { border: 0; background: transparent; }
+.sai-lettering-outline {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    fill: #64e7ae19;
+    stroke: #77eab5;
+    stroke-width: 1px;
+    pointer-events: none;
+}
+.sai-lettering-box.is-selected .sai-lettering-outline { stroke: #ffd36d; stroke-width: 2px; }
+.sai-lettering-box-number {
+    position: absolute;
+    z-index: 2;
+    inset: 0 auto auto 0;
+    background: #084e3a;
+    color: #fff;
+    padding: 0 4px;
+    font-size: 11px;
+}
+.sai-lettering-box.is-selected .sai-lettering-box-number { background: #ffd36d; color: #302416; }
+.sai-lettering-resize-handle {
+    position: absolute;
+    z-index: 4;
+    width: 10px;
+    height: 10px;
+    box-sizing: border-box;
+    border: 1px solid #302416;
+    border-radius: 3px;
+    background: #ffd36d;
+    opacity: 0;
+    pointer-events: auto;
+}
+.sai-lettering-box:hover .sai-lettering-resize-handle,
+.sai-lettering-box.is-selected .sai-lettering-resize-handle,
+.sai-lettering-box.is-dragging .sai-lettering-resize-handle {
+    opacity: 1;
+}
+.sai-lettering-resize-nw { left: -5px; top: -5px; cursor: nwse-resize; }
+.sai-lettering-resize-ne { right: -5px; top: -5px; cursor: nesw-resize; }
+.sai-lettering-resize-sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+.sai-lettering-resize-se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.sai-lettering-box.is-dragging { cursor: grabbing; }
+.sai-lettering-preview-text {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    box-sizing: border-box;
+    padding: 3%;
+    background: #fffef6ee;
+    color: #101925;
+    clip-path: var(--sai-lettering-clip, none);
+    text-align: center;
+    white-space: pre-wrap;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font-weight: 650;
+    font-size: clamp(9px, min(14cqw, 28cqh), 36px);
+}
+.sai-lettering-preview-text[data-direction="vertical-rl"] { writing-mode: vertical-rl; }
+.sai-lettering-preview-text[data-direction="vertical-lr"] { writing-mode: vertical-lr; }
+.sai-lettering-preview-text[data-direction="horizontal-rtl"] { direction: rtl; }
+.sai-lettering-stage.is-drawing { cursor: crosshair; touch-action: none; }
+.sai-lettering-stage.is-dragging { cursor: grabbing; touch-action: none; }
+.sai-lettering-stage.is-drawing .sai-lettering-box { pointer-events: none; }
+.sai-lettering-draw {
+    position: absolute;
+    pointer-events: none;
+    border: 2px dashed #ffd36d;
+    background: #ffd36d33;
+}
+
+@media (max-width: 720px) {
+    .sai-lettering-dialog { width: 100vw; height: 100dvh; border-radius: 0; }
+    .sai-lettering-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 52%) minmax(0, 1fr); }
+    .sai-lettering-side { border-inline-start: 0; border-top: 1px solid var(--sai-lettering-border); }
+    .sai-lettering-header, .sai-lettering-footer { padding-inline: 12px; }
+    .sai-lettering-dialog.simpleai-resizable-popup > .sai-lettering-header { cursor: default; touch-action: auto; }
+    .sai-lettering-dialog.simpleai-resizable-popup > .simpleai-popup-resize-handle { display: none !important; }
+    .sai-lettering-dialog.simpleai-resizable-popup > .sai-lettering-footer { padding-inline-end: 12px; }
+    .sai-lettering-dimensions { display: none; }
+}

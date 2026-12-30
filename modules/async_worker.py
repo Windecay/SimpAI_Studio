@@ -1401,6 +1401,14 @@ def worker():
                 logger.warning("H3 reference frontend preprocess skipped: %s", err)
             if preparation is not None:
                 preparation.update(params_backend=params_backend, input_images=input_images)
+        from modules import comic_lettering
+
+        if async_task.task_method in comic_lettering.METHODS and input_images is not None:
+            slot = comic_lettering.SOURCE_PARAM
+            if input_images.exists(slot) and not input_images.get_image_filename(slot):
+                comfypipeline.wait_for_server_ready(process_alive_callback=comfyd.is_running)
+                filename = comic_lettering.upload_source_webp(input_images.get(slot), comfypipeline.upload_file)
+                input_images.set_image_filename(slot, filename)
         params = dict(
             prompt=join_prompts(*task.get("positive", [])),
             negative_prompt=join_prompts(*task.get("negative", [])),
@@ -3106,9 +3114,10 @@ def worker():
             
             input_images = None
             if "scene_" in async_task.task_method:
-                from modules import ideogram46
+                from modules import comic_lettering, ideogram46
                 from modules.localization import localized_text
 
+                lettering_family = comic_lettering.METHODS.get(async_task.task_method)
                 ideogram_method = ideogram46.method_key(async_task.task_method)
                 if ideogram_method in {ideogram46.EDIT, ideogram46.RESTORE} and async_task.scene_canvas_image is None:
                     message = (
@@ -3120,22 +3129,27 @@ def worker():
                 async_task.enhance_checkbox = False
                 async_task.should_enhance = False
                 input_images = comfypipeline.ComfyInputImage([])
-                for scene_index in range(1, 9):
-                    scene_img = getattr(async_task, f"scene_input_image{scene_index}", None)
-                    if scene_img is None:
-                        continue
-                    if isinstance(scene_img, np.ndarray):
-                        scene_img = HWC3(scene_img)
-                    input_images.set_image(f"i2i_ip_image{scene_index}", scene_img)
-                    if scene_index == 1 and "happy_cn" in async_task.task_method and preprocessors.openpose_have(scene_img, ['face']):
-                        async_task.params_backend['i2i_ip_fn1'] = 4
-                if async_task.scene_canvas_image is not None:
-                    canvas_image = async_task.scene_canvas_image['image']
-                    canvas_mask = async_task.scene_canvas_image['mask']
-                    if isinstance(canvas_image, np.ndarray):
-                        canvas_image = HWC3(canvas_image)
-                    input_images.set_image('i2i_inpaint_image', canvas_image)
-                    input_images.set_image('i2i_inpaint_mask', HWC3(canvas_mask))
+                if lettering_family:
+                    source = comic_lettering.canvas_source(async_task.scene_canvas_image)
+                    comic_lettering.validate_committed(async_task.scene_additional_prompt, source, lettering_family)
+                    input_images.set_image(comic_lettering.SOURCE_PARAM, source)
+                else:
+                    for scene_index in range(1, 9):
+                        scene_img = getattr(async_task, f"scene_input_image{scene_index}", None)
+                        if scene_img is None:
+                            continue
+                        if isinstance(scene_img, np.ndarray):
+                            scene_img = HWC3(scene_img)
+                        input_images.set_image(f"i2i_ip_image{scene_index}", scene_img)
+                        if scene_index == 1 and "happy_cn" in async_task.task_method and preprocessors.openpose_have(scene_img, ['face']):
+                            async_task.params_backend['i2i_ip_fn1'] = 4
+                    if async_task.scene_canvas_image is not None:
+                        canvas_image = async_task.scene_canvas_image['image']
+                        canvas_mask = async_task.scene_canvas_image['mask']
+                        if isinstance(canvas_image, np.ndarray):
+                            canvas_image = HWC3(canvas_image)
+                        input_images.set_image('i2i_inpaint_image', canvas_image)
+                        input_images.set_image('i2i_inpaint_mask', HWC3(canvas_mask))
                 if async_task.scene_steps is not None:
                     async_task.steps = async_task.scene_steps
                     #all_steps = async_task.steps * async_task.image_number

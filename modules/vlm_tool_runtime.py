@@ -288,7 +288,9 @@ def register_studio_tools(registry, execute, *, names=None, read_only_only=False
             name, description, schema.model_json_schema(),
             lambda arguments, context, tool_name=name: execute(tool_name, arguments, context),
             read_only=read_only, side_effect="none" if read_only else "studio_task_or_asset",
-            timeout_ms=600_000 if name in {"simpai.vlm.chat", "simpai.vlm.analyze"} else 30_000,
+            timeout_ms=600_000 if name in {
+                "simpai.vlm.chat", "simpai.vlm.analyze", "simpai.comic_lettering.recognize",
+            } else 30_000,
             concurrent_safe=read_only,
         )
 

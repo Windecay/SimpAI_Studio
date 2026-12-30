@@ -70,6 +70,8 @@ def resolve_engine_class_display(template_engine, task_method):
             'anima_pose': 'Anima',
             'anima_dual_character_mix_reference': 'Anima',
             'moss_image_sft_aio_cn': 'MOSS-Image',
+            'moss_lettering_cn': 'MOSS-Image',
+            'scene_moss_lettering_cn': 'MOSS-Image',
             'moss_reference': 'MOSS-Reference',
             'scene_moss_reference': 'MOSS-Reference',
             'krea2_aio_cn': 'Krea2',
@@ -627,6 +629,14 @@ def switch_scene_theme_select_with_standard_generation_defaults(state, theme=Non
 
 def switch_scene_theme_ready_to_gen(state, image_number, canvas_image, input_image1, additional_prompt, additional_prompt_2, theme=None, video=None, audio=None):
     scenes = state.get("scene_frontend",{})
+    if scenes.get("comic_lettering"):
+        from modules import comic_lettering
+
+        try:
+            comic_lettering.validate_committed(additional_prompt, comic_lettering.canvas_source(canvas_image), scenes["comic_lettering"])
+        except ValueError:
+            return gr_update(), gr_update(interactive=False)
+        return gr_update(), gr_update(interactive=True)
     requested_theme = _resolve_scene_theme_name(scenes, theme)
     # A theme event carries the newly selected component value. State remains
     # the fallback for upload/clear callbacks that do not carry a valid theme.

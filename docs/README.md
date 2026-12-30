@@ -12,6 +12,8 @@ Keep these tracked:
 
 - `agent-api-v1.md`: shared Agent API discovery, preset and model queries,
   parameter schemas, assets, generation tasks, and MCP integration.
+- `agent-comic-lettering.md`: Agent API workflow for recognizing, translating,
+  reviewing, and submitting comic lettering plans.
 - `agent-mcp.md`: standalone stdio MCP setup, private pairing and renewal,
   dynamic tools, protected media resources, and validation boundaries.
 - `windows-launcher-zh.md`: Windows launcher package entry, screenshot,

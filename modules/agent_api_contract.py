@@ -1,5 +1,6 @@
 """Versioned requests shared by HTTP and the Studio VLM tool registry."""
 
+import json
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
@@ -83,6 +84,19 @@ class WD14Request(RequestModel):
     character_threshold: float | None = Field(default=None, ge=0, le=1, description="Omit to use the selected tagger's default.")
     exclude_tags: str = Field(default="", max_length=4000)
     limit: int = Field(default=64, ge=1, le=256)
+
+
+class ComicLetteringRecognizeRequest(RequestModel):
+    model: str = Field(min_length=1, max_length=180, description="Installed local VLM ID returned by vlm.models.")
+    asset_id: str = Field(pattern=r"^(?:asset|file):[0-9a-f]{24,64}$", description="Owned comic image asset.")
+    operation: Literal["recognize", "translate"] = "recognize"
+    plan: dict[str, Any] = Field(default_factory=dict, description="Optional reviewed version-1 lettering plan. Existing boxes and edits are retained.")
+
+    @model_validator(mode="after")
+    def bounded_plan(self):
+        if len(json.dumps(self.plan, ensure_ascii=False, allow_nan=False)) > 64000:
+            raise ValueError("Lettering plan exceeds 64000 characters")
+        return self
 
 
 class HelpReadRequest(PresetOptions):
@@ -195,9 +209,21 @@ class PlanRequest(RequestModel):
     parameter_profile_selection_required: bool = Field(default=False, description="Keep the task waiting for a user choice. Preview returns options; submission requires a selected profile.")
     inputs: list[MediaInput] = Field(default_factory=list, max_length=18)
     parameters: dict[str, Any] = Field(default_factory=dict, description="Use parameter IDs returned by presets.get for this preset and theme.")
+    lettering_plan: dict[str, Any] | None = Field(
+        default=None,
+        description="Reviewed version-1 comic lettering plan for a preset whose preset details declare comic_lettering. Use one source image bound to scene_canvas_image. Geometry uses the 0-1000 whole-image grid. routes.preview validates it against the owned image and compiles the exact model layout; runs.submit must repeat the same plan.",
+    )
     output: OutputOptions = Field(default_factory=OutputOptions)
     negative_prompt: str | None = Field(default=None, max_length=16000)
     lang: Literal["", "cn", "en"] = ""
+
+    @model_validator(mode="after")
+    def bounded_lettering_plan(self):
+        if self.lettering_plan is not None and len(
+            json.dumps(self.lettering_plan, ensure_ascii=False, allow_nan=False)
+        ) > 64000:
+            raise ValueError("Lettering plan exceeds 64000 characters")
+        return self
 
 
 class RunRequest(PlanRequest):
@@ -303,6 +329,7 @@ OPERATIONS = {
     "simpai.prompts.tags": (PromptTagQuery, "Query Studio's existing local canonical Danbooru/Anima tag and character lookup. Use it to write English tags; do not infer appearance from identity aliases.", True, "prompt_tags"),
     "simpai.prompts.wd14_status": (EmptyRequest, "Check the current user's selected WD14 or PixAI image tagger, enabled output categories and installed label tables without downloading or loading a model. For settings locations and downloads, use help.search/read.", True, "wd14_status"),
     "simpai.prompts.wd14": (WD14Request, "Infer candidate tags from an owned image using the current user's selected WD14 or PixAI tagger and enabled output categories. Returns canonical tags, scores and prompt text; does not generate or download. Tags do not confirm identity or age.", True, "wd14"),
+    "simpai.comic_lettering.recognize": (ComicLetteringRecognizeRequest, "Recognize comic text boxes and transcribe or translate their contents with the installed local VLM and the comic-lettering skill. Preserves reviewed geometry and text edits. Requires vlm.infer and an owned image asset; never generates an image.", True, "comic_lettering_recognize"),
     "simpai.vlm.models": (VLMModels, "Discover installed local llama.cpp text/vision models. Does not load, download or use cloud providers.", True, "vlm_models"),
     "simpai.vlm.status": (VLMStatus, "Check a local model's installed files and vision capabilities without loading it.", True, "vlm_status"),
     "simpai.vlm.analyze": (VLMAnalyze, "Analyze owned images using an explicitly selected local VLM. Requires vlm.infer permission; returns text only, never deletes media, generates images, or executes tools.", True, "vlm_analyze"),

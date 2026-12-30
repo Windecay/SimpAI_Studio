@@ -124,6 +124,10 @@
         const isScene = !!entry.scene || !!schema.scene_frontend;
         const defaultEngine = entry.default_engine && typeof entry.default_engine === 'object' ? entry.default_engine : {};
         const backendParams = defaultEngine.backend_params && typeof defaultEngine.backend_params === 'object' ? defaultEngine.backend_params : {};
+        const letteringFamily = String(
+            schema.comic_lettering || defaultEngine.scene_frontend?.comic_lettering || ''
+        ).trim().toLowerCase();
+        if (['moss', 'ideogram'].includes(letteringFamily)) schema.comic_lettering = letteringFamily;
         const themes = Array.isArray(schema.themes) ? schema.themes : [];
         const requestedTheme = String(opts.sceneTheme || '').trim();
         const sceneTheme = requestedTheme && (!themes.length || themes.includes(requestedTheme))

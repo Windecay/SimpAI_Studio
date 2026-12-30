@@ -4369,6 +4369,11 @@ document.addEventListener("DOMContentLoaded", function() {
         setVisible('scene_panel', isScene);
         setVisible('scene_primary_row', isScene);
         setVisible('scene_cloud_image_api', isScene && preset === 'GeneralAPIImage');
+        const disvisible = sceneDisvisibleSet(sceneFrontend || {}, params);
+        const letteringFamily = params.__scene_comic_lettering ?? sceneFrontend?.comic_lettering;
+        const showComicLettering = isScene && !!letteringFamily
+            && !disvisible.has('comic_lettering_control') && !disvisible.has('scene_canvas_image');
+        window.SimpAIComicLettering?.syncSceneControl(showComicLettering, params);
         if (!isScene) {
             setVisible('scene_additional_prompt', false);
             setVisible('scene_batch_accordion', false);
@@ -4400,7 +4405,6 @@ document.addEventListener("DOMContentLoaded", function() {
         const themeLower = theme.toLowerCase();
         const taskMethodLower = sceneTaskMethodValue(sceneFrontend || {}, theme, params || {}).toLowerCase();
         const engineLower = String((params && (params.backend_engine || params.engine)) || '').toLowerCase();
-        const disvisible = sceneDisvisibleSet(sceneFrontend || {}, params || {});
         const batchInputs = ['scene_canvas_image', 'scene_input_image1', 'scene_input_image2'];
         const enabledInputs = Array.isArray(sceneFrontend?.divisible) ? sceneFrontend.divisible : [];
         for (let index = 3; index <= 8; index += 1) {

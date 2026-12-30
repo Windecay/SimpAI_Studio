@@ -57,6 +57,7 @@ import modules.canvas_workbench_media_gallery as canvas_workbench_media_gallery
 import modules.canvas_workbench_danbooru_gallery as canvas_workbench_danbooru_gallery
 import modules.canvas_workbench_request_identity as canvas_workbench_request_identity
 import modules.scene_prompt_recommendations as scene_prompt_recommendations
+from modules import comic_lettering
 import copy
 import args_manager
 import ldm_patched.modules.model_management as model_management
@@ -5186,6 +5187,11 @@ with shared.gradio_root:
                         with gr.Accordion("🎨 Style Selector", open=False, visible=True, elem_id="style_transfer_accordion", elem_classes=['simpai-mounted-hidden']) as style_transfer_accordion:
                             gr.HTML(value=transfer_style_gallery.get_viewer_html(), elem_id="transfer_style_gallery_container_scene")
 
+                        lettering_request = gr.Textbox(value="", visible="hidden", elem_id="comic_lettering_request", elem_classes=["sai-gradio-hidden-bridge"])
+                        lettering_canvas_reference = gr.Textbox(value="", visible="hidden", elem_id="comic_lettering_canvas_reference", elem_classes=["sai-gradio-hidden-bridge"])
+                        lettering_response = gr.Textbox(value="", visible="hidden", elem_id="comic_lettering_response", elem_classes=["sai-gradio-hidden-bridge"])
+                        lettering_action = gr.Button("Lettering action", visible="hidden", elem_id="comic_lettering_action", elem_classes=["sai-gradio-hidden-bridge"])
+
                         with gr.Group(visible=True, elem_id="pose_studio", elem_classes=['simpai-mounted-hidden', 'sai-pose-studio-scene-entry']) as pose_studio:
                             gr.HTML(
                                 value="""
@@ -5316,6 +5322,10 @@ with shared.gradio_root:
                             trellis_bind = gr.Button("载入白模", elem_id="trellis_bind")
                             trellis_media_id = gr.Textbox(show_label=False)
                         scene_canvas_image = create_sketch_image(label='Upload and canvas(1)', show_label=True, type='numpy', height=420, width=630, brush_color="#70FF81", image_mode='RGBA', preserve_mask_color=True, elem_id='scene_canvas')
+                        gr.HTML(
+                            value='<div class="sai-lettering-entry-slot" data-lettering-entry-slot></div>',
+                            elem_id="comic_lettering_entry_host",
+                        )
                         gr.HTML(
                             value='''<div id="scene_h3_outpaint_parameters" class="simpai-sketch__outpaint" hidden>
                                 <div class="simpai-sketch__outpaint-header"><strong data-role="outpaint-title">扩图比例</strong><span class="simpai-sketch__outpaint-status" data-role="outpaint-dimensions"></span></div>
@@ -13341,6 +13351,8 @@ with shared.gradio_root:
         def update_scene_input_readiness(state, canvas_image, img, scene_theme, state_is_generating):
             if not isinstance(state, dict) or not isinstance(state.get("scene_frontend"), dict):
                 return skip_component_update()
+            if state["scene_frontend"].get("comic_lettering"):
+                return skip_component_update()
 
             is_worker_processing = worker.worker_processing is not None
             has_pending_tasks = worker.pending_tasks > 0
@@ -13368,6 +13380,126 @@ with shared.gradio_root:
             # Scene model selectors were removed after merging Scene LoRA/model
             # controls into the shared Models tab.
             return []
+
+        def comic_lettering_source(canvas, canvas_reference, owner):
+            try:
+                normalized = util.normalize_gradio_sketch_value(
+                    canvas, image_mode="RGBA", preserve_mask_color=True,
+                )
+                if isinstance(normalized, dict) and normalized.get("image") is not None:
+                    return comic_lettering.canvas_source(normalized)
+            except ValueError:
+                pass
+            if canvas_reference:
+                try:
+                    reference = comic_lettering.decode_object(canvas_reference)
+                    if reference.get("image_ref"):
+                        cached = sketch_payload_cache.resolve_payload({
+                            "image_ref": reference["image_ref"],
+                            "image_sha256": reference.get("image_sha256", ""),
+                        }, owner=owner)
+                        resolved = util.normalize_gradio_sketch_value(
+                            cached, image_mode="RGBA", preserve_mask_color=True,
+                        )
+                        return comic_lettering.canvas_source(resolved)
+                except (PermissionError, ValueError):
+                    pass
+            raise ValueError("Upload a comic to the Scene canvas first.")
+
+        def comic_lettering_action(payload, canvas_reference, canvas, committed, state, generating, request: gr.Request):
+            result = {"ok": False}
+            unchanged = skip_component_update()
+            try:
+                data = comic_lettering.decode_object(payload)
+                operation = str(data.get("operation") or "")
+                result["request_id"] = str(data.get("request_id") or "")[:64]
+                if not canvas_reference and isinstance(data.get("canvas_reference"), dict):
+                    canvas_reference = json.dumps(data["canvas_reference"], ensure_ascii=False)
+                scene = (state or {}).get("scene_frontend") or {}
+                family = scene.get("comic_lettering")
+                if family not in comic_lettering.METHODS.values() or family != data.get("family"):
+                    raise ValueError("Switch to a lettering preset first.")
+                owner = topbar._state_user_did(state) if is_local_mode() else _get_request_identity_did(request)
+                if not user_can_generate(owner or ""):
+                    raise ValueError("This identity is not allowed to use the lettering workbench.")
+                img = comic_lettering_source(canvas, canvas_reference, owner)
+                size, fingerprint = comic_lettering.source_details(img)
+                result["source_digest"] = fingerprint
+                if operation != "open" and data.get("source_digest") != fingerprint:
+                    raise ValueError("The source image changed. Reopen the lettering editor.")
+                if operation == "open":
+                    try:
+                        plan = comic_lettering.validate_committed(committed, img, family)
+                        result["applied"] = True
+                    except ValueError:
+                        plan = comic_lettering.normalize_plan({}, size)
+                elif operation == "apply":
+                    plan = comic_lettering.normalize_plan(data.get("plan"), size)
+                    unchanged = gr_update(value=comic_lettering.commit_plan(plan, img, family))
+                    result["applied"] = True
+                elif operation in ("recognize", "translate"):
+                    if check_generating_state(generating) or worker.worker_processing is not None:
+                        raise ValueError("Wait for the current generation before recognizing or translating.")
+                    plan = comic_lettering.normalize_plan(data.get("plan"), size)
+                    from enhanced.vlm import _guide_webp_request
+                    from modules import video_prompt_context
+
+                    def infer(image, system, text):
+                        token = _guide_webp_request.set(True)
+                        try:
+                            with video_prompt_context.inference_slot(vlm):
+                                return vlm._prompt_inference(
+                                    Image.fromarray(image).convert("RGB") if image is not None else None,
+                                    text, system_prompt=system, max_tokens=6144, temperature=0.15,
+                                    enable_thinking=False, reject_truncated=True,
+                                )
+                        finally:
+                            _guide_webp_request.reset(token)
+
+                    if not VLM.get_enable() or not vlm.model_exists():
+                        raise ValueError("Select an available VLM in Studio before recognizing or translating.")
+                    if operation == "recognize" and "image" not in VLM.capabilities:
+                        raise ValueError("The selected VLM does not accept images.")
+                    plan = comic_lettering.recognize(plan, img, infer, translate=operation == "translate")
+                else:
+                    raise ValueError("Unknown lettering operation.")
+                result.update(ok=True, plan=plan)
+            except json.JSONDecodeError:
+                result["error"] = "The lettering data was not valid JSON."
+            except ValueError as error:
+                result["error"] = str(error)
+            except Exception as error:
+                logger.warning("Comic lettering operation failed: %s", type(error).__name__)
+                result["error"] = "The lettering operation failed. Your edits were preserved."
+            return json.dumps(result, ensure_ascii=False), unchanged
+
+        def comic_lettering_readiness(state, canvas_reference, canvas_image, applied, generating, request: gr.Request):
+            if not (state or {}).get("scene_frontend", {}).get("comic_lettering"):
+                return skip_component_update()
+            if check_generating_state(generating):
+                return skip_component_update()
+            owner = topbar._state_user_did(state) if is_local_mode() else _get_request_identity_did(request)
+            try:
+                canvas_image = comic_lettering_source(canvas_image, canvas_reference, owner)
+            except ValueError:
+                canvas_image = None
+            return update_scene_media_readiness(state, 1, canvas_image, None, applied, "")
+
+        lettering_ready_inputs = [state_topbar, lettering_canvas_reference, scene_canvas_image, scene_additional_prompt, state_is_generating]
+        lettering_action.click(
+            comic_lettering_action,
+            inputs=[lettering_request, lettering_canvas_reference, scene_canvas_image, scene_additional_prompt, state_topbar, state_is_generating],
+            outputs=[lettering_response, scene_additional_prompt], api_name=False, queue=False, show_progress=False,
+        ).then(None, inputs=[lettering_response], js="(value)=>{window.SimpAIComicLettering?.receive(value);return [];}",
+               queue=False, show_progress=False).then(
+            comic_lettering_readiness, inputs=lettering_ready_inputs, outputs=generate_button, queue=False, show_progress=False,
+        )
+        scene_canvas_image.change(
+            comic_lettering_readiness, inputs=lettering_ready_inputs, outputs=generate_button, queue=False, show_progress=False,
+        )
+        scene_additional_prompt.change(
+            comic_lettering_readiness, inputs=lettering_ready_inputs, outputs=generate_button, queue=False, show_progress=False,
+        )
 
         scene_canvas_image.input(update_scene_input_readiness, inputs=[state_topbar, scene_canvas_image, scene_input_image1, scene_theme, state_is_generating], outputs=generate_button, show_progress=False, queue=False, js="(...args)=>{window.showSimpleAIPromptAgentHint?.(); return args;}")
         scene_canvas_image.change(fn=None, show_progress=False, queue=False, js='()=>{refresh_scene_localization(); if (typeof refreshResolutionControlSource === "function") refreshResolutionControlSource("scene_canvas", "change"); else if (typeof syncResolutionControlWidgets === "function") syncResolutionControlWidgets();}')

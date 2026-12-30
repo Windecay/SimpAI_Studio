@@ -1,0 +1,173 @@
+{
+  "default_model": "ideogram_4.6_int8_convrot.safetensors",
+  "default_clip_model": "qwen3vl_8b_int8_convrot.safetensors",
+  "default_vae": "flux2-vae.safetensors",
+  "default_refiner": "None",
+  "default_loras": [
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ],
+    [
+      "None",
+      1
+    ]
+  ],
+  "default_cfg_scale": 1,
+  "default_sample_sharpness": 0,
+  "default_sampler": "euler",
+  "default_scheduler": "simple",
+  "default_performance": "Speed",
+  "default_styles": [],
+  "default_prompt": "Comic lettering",
+  "default_prompt_negative": "",
+  "default_aspect_ratio": "1440*1440",
+  "default_resolution_quantize_step": 16,
+  "default_image_number": 1,
+  "default_overwrite_step": 20,
+  "supported_tasks": [
+    "image_edit"
+  ],
+  "prompt_agent_required": false,
+  "preset_category": "Ideogram",
+  "model_list": [
+    "diffusion_models,ideogram_4.6_int8_convrot.safetensors,9588217306,065b12b2ccd96cf7a79a89d8bb8bd932e7fd756b24ed249c980d1a712042d5af,https://modelscope.cn/models/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/master/diffusion_models/ideogram_4.6_int8_convrot.safetensors,https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/main/diffusion_models/ideogram_4.6_int8_convrot.safetensors",
+    "text_encoders,qwen3vl_8b_int8_convrot.safetensors,9350798360,8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f,https://modelscope.cn/models/Comfy-Org/Qwen-Image-2.1/resolve/master/text_encoders/qwen3vl_8b_int8_convrot.safetensors,https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3vl_8b_int8_convrot.safetensors",
+    "vae,flux2-vae.safetensors,336211292,868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3,https://modelscope.cn/models/Comfy-Org/flux2-klein-4B/resolve/master/split_files/vae/flux2-vae.safetensors,https://huggingface.co/Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors"
+  ],
+  "default_engine": {
+    "backend_engine": "Comfy",
+    "engine_type": "image",
+    "backend_params": {
+      "pe_model": "None"
+    },
+    "disvisible": [
+      "input_image_checkbox",
+      "prompt_panel_checkbox",
+      "performance_selection",
+      "enhance_checkbox",
+      "negative_prompt",
+      "guidance_scale",
+      "sharpness",
+      "sampler_name",
+      "scheduler_name"
+    ],
+    "disinteractive": [
+      "input_image_checkbox",
+      "prompt_panel_checkbox",
+      "performance_selection"
+    ],
+    "available_aspect_ratios_selection": "Custom",
+    "scene_frontend": {
+      "version": "m1.2",
+      "theme_title": "Comic Lettering",
+      "theme": [
+        "Ideogram4.6 Lettering"
+      ],
+      "comic_lettering": "ideogram",
+      "task_method": {
+        "Ideogram4.6 Lettering": "ideogram46_lettering_cn"
+      },
+      "prompt": {
+        "Ideogram4.6 Lettering": "Comic lettering"
+      },
+      "prompt_skill_docs": {
+        "default": {
+          "en": [
+            "comic_lettering_recognition_en.md"
+          ],
+          "cn": [
+            "comic_lettering_recognition_en.md"
+          ]
+        }
+      },
+      "director_capability": {
+        "automatic_routing": false,
+        "prompt_mode": "none",
+        "image_policy": "required",
+        "min_images": 1,
+        "max_images": 1,
+        "video_policy": "forbidden",
+        "audio_policy": "forbidden"
+      },
+      "disable_canvas_mask": true,
+      "image_slot_labels": {
+        "scene_canvas_image": "Comic source image"
+      },
+      "disvisible": [
+        "scene_theme",
+        "scene_input_image1",
+        "scene_input_image2",
+        "scene_input_image3",
+        "scene_input_image4",
+        "scene_input_image5",
+        "scene_input_image6",
+        "scene_input_image7",
+        "scene_input_image8",
+        "scene_additional_prompt",
+        "scene_additional_prompt_2",
+        "scene_video",
+        "scene_audio",
+        "scene_audio2",
+        "scene_audio3",
+        "scene_reference_video",
+        "scene_reference_video2",
+        "scene_batch",
+        "scene_video_duration",
+        "scene_aspect_ratio",
+        "scene_image_number",
+        "scene_refiner_model",
+        "scene_var_number",
+        "scene_var_number2",
+        "scene_var_number3",
+        "scene_var_number4",
+        "scene_var_number5",
+        "scene_var_number6",
+        "scene_var_number7",
+        "scene_var_number8",
+        "scene_var_number9",
+        "scene_var_number10",
+        "scene_switch_option1",
+        "scene_switch_option2",
+        "scene_switch_option3",
+        "scene_switch_option4"
+      ],
+      "overwrite_step": 20,
+      "overwrite_step_min": 8,
+      "overwrite_step_max": 80,
+      "sampler": "euler",
+      "aspect_ratio": [
+        "origin|Original"
+      ],
+      "resolution_control": {
+        "mode": "input_passthrough",
+        "source": "scene_canvas",
+        "base_width": 1024,
+        "base_height": 1024,
+        "quantize": 16,
+        "interactive": false,
+        "frontend_preprocess": false,
+        "preprocess_target": "none"
+      },
+      "image_preprocessor_method": {
+        "Ideogram4.6 Lettering": [
+          [
+            "-normalization"
+          ]
+        ]
+      }
+    }
+  }
+}

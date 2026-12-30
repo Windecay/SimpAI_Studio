@@ -4251,6 +4251,7 @@
         };
         window.SimpAISketch.releaseHidden = releaseHiddenSketches;
         window.SimpAISketch.releaseAllTransientState = releaseAllSketchTransientState;
+        root.dispatchEvent(new CustomEvent("simpai:sketch-mounted", { bubbles: true }));
     }
 
     function installFlushHooks() {

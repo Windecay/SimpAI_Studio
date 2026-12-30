@@ -138,6 +138,7 @@ CREATIVE_ASSISTANT_SYSTEM = (
     "A promise that a task card is ready does not create a card. Include the generate_image action in the same final response whenever you prepare an image or video task. If you only discuss an idea or cannot prepare a task, do not tell the user to confirm a nonexistent card. "
     "For text_to_image, expand the request into a self-contained visual prompt with concrete subject design, composition, action, setting, camera, lighting, atmosphere, and texture while preserving every user constraint. "
     "For image editing tasks, write a complete and precise editing instruction that preserves the requested unchanged content; do not add unrelated visual changes. "
+    "For a user request to translate or reletter an attached comic image, use a listed Preset whose preset capabilities declare comic_lettering. Use simpai.skills.list with that Preset and read the comic-lettering recognition skill before interpreting text. Return the source image as the only media ref and include `lettering_plan` shaped as {\"version\":1,\"target_language\":\"zh-CN\",\"regions\":[{\"bbox\":[left,top,right,bottom],\"source\":\"literal source text\",\"replacement\":\"concise translation\",\"direction\":\"auto\"}]}. Coordinates use the whole-image 0-1000 grid. Include polygon only when the lettering area is not rectangular. Leave model-generated region order stable. Keep replacement wording and geometry inside lettering_plan because the selected Preset compiles its own coordinate JSON. The card displays each replacement for review and lets the user edit it before generation. Match the original lettering appearance unless the user asks for a different style. "
     "For follow-up requests such as `another one` or `continue with the next image`, carry the necessary visual details from conversation history into a self-contained prompt. "
     "Any language, minimum length, or format requested by the user applies to actions[0].prompt, not to reply. Keep reply short and never place the real prompt only in reply. "
     "If the user explicitly names a preferred style or Preset for this conversation, also return a set_creative_preference action before generate_image: "
@@ -1035,6 +1036,9 @@ def _media_manifest_from_payload(payload, limit=CREATIVE_MAX_ATTACHMENTS):
                 "type_index": type_index,
                 "tag": f"<{tag_prefix} {type_index}>",
                 "name": _clean_text(item.get("name"))[:160] or f"{media_type} {len(manifest) + 1}",
+                **({"width": int(item["width"]), "height": int(item["height"])}
+                   if type(item.get("width")) is int and item["width"] > 0
+                   and type(item.get("height")) is int and item["height"] > 0 else {}),
             }
         )
     return manifest
@@ -4619,11 +4623,90 @@ def normalize_limited_actions(
                 available_media_refs,
                 user_message,
             )
+            lettering_plan = None
+            lettering_preset = ""
+            if item.get("lettering_plan") is not None:
+                from modules import comic_lettering
+
+                capability_rows = preset_capabilities if isinstance(preset_capabilities, list) else []
+                lettering_capabilities = [
+                    capability for capability in capability_rows
+                    if isinstance(capability, dict)
+                    and capability.get("comic_lettering") in comic_lettering.METHODS.values()
+                ]
+                explicit_preset = _explicit_preset_hint(
+                    item.get("preset_hint") or item.get("preset"),
+                    user_message,
+                    capability_rows,
+                    task="image_edit",
+                    media_counts=_generation_media_counts(request["media_refs"], available_media_refs),
+                )
+                message = str(user_message or "").casefold()
+                explicit_lettering = next(
+                    (row for row in lettering_capabilities
+                     if str(row.get("name") or "").casefold() in message),
+                    None,
+                )
+                if explicit_lettering:
+                    explicit_preset = str(explicit_lettering.get("name") or "")
+                if explicit_preset and not any(
+                    str(row.get("name") or "").casefold() == explicit_preset.casefold()
+                    for row in lettering_capabilities
+                ):
+                    continue
+                selected = _preset_capability_map(lettering_capabilities).get(
+                    str(explicit_preset or "").casefold(),
+                )
+                if not selected:
+                    selected = _preset_capability_map(lettering_capabilities).get(
+                        str(preferred_generation_preset or "").casefold(),
+                    )
+                if not selected and lettering_capabilities:
+                    selected = lettering_capabilities[0]
+                if not selected or len(request["media_refs"]) != 1:
+                    continue
+                source_ref = str(request["media_refs"][0] or "")
+                source_media = next(
+                    (row for row in available_media_refs or []
+                     if isinstance(row, dict) and str(row.get("ref") or "") == source_ref),
+                    None,
+                )
+                if (
+                    not source_media
+                    or source_media.get("type") != "image"
+                    or type(source_media.get("width")) is not int
+                    or type(source_media.get("height")) is not int
+                    or source_media["width"] <= 0
+                    or source_media["height"] <= 0
+                ):
+                    continue
+                raw_plan = item.get("lettering_plan")
+                if not isinstance(raw_plan, dict):
+                    continue
+                if "image_size" not in raw_plan:
+                    raw_plan = {
+                        **raw_plan,
+                        "image_size": [source_media["width"], source_media["height"]],
+                    }
+                family = selected.get("comic_lettering")
+                try:
+                    lettering_plan = comic_lettering.normalize_plan(
+                        raw_plan, [source_media["width"], source_media["height"]], detected=True,
+                    )
+                    comic_lettering.compile_prompt(lettering_plan, family)
+                except (TypeError, ValueError):
+                    continue
+                lettering_preset = str(selected.get("name") or "").strip()
+                request.update({
+                    "task": "image_edit",
+                    "media_refs": [source_ref],
+                    "preset_hint": lettering_preset,
+                })
             plan = compile_creative_execution_plan(
                 request,
                 preset_capabilities,
                 available_media_refs,
-                preferred_generation_preset,
+                lettering_preset or preferred_generation_preset,
                 user_message,
                 parameter_profiles,
                 preferred_parameter_profile,
@@ -4638,21 +4721,25 @@ def normalize_limited_actions(
                     preset_capabilities,
                     request["instruction"],
                 )
-            normalized.append(
-                {
-                    "type": "generate_image",
-                    "target": "canvas_run",
-                    "task": request["task"],
-                    "media_refs": request["media_refs"],
-                    "task_request": request,
-                    "execution_plan": plan,
-                    "prompt": prompt_text,
-                    "preset": preset if preset_capabilities else (preset or default_generation_preset or "Z-imageT"),
-                    "aspect_ratio": request["aspect_ratio"],
-                    "image_number": request["image_number"],
-                    "label": str(item.get("label") or "").strip()[:120],
-                }
-            )
+            normalized_action = {
+                "type": "generate_image",
+                "target": "canvas_run",
+                "task": request["task"],
+                "media_refs": request["media_refs"],
+                "task_request": request,
+                "execution_plan": plan,
+                "prompt": prompt_text,
+                "preset": preset if preset_capabilities else (preset or default_generation_preset or "Z-imageT"),
+                "aspect_ratio": request["aspect_ratio"],
+                "image_number": request["image_number"],
+                "label": str(item.get("label") or "").strip()[:120],
+            }
+            if lettering_plan:
+                normalized_action.update({
+                    "lettering_plan": lettering_plan,
+                    "lettering_preset": lettering_preset,
+                })
+            normalized.append(normalized_action)
             continue
         if action_type in {"refine_prompt", "describe_image_to_prompt", "text_to_prompt"}:
             action_type = "set_prompt"

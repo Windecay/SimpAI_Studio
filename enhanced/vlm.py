@@ -65,6 +65,7 @@ from modules.util import HWC3, resize_image, is_chinese
 from enhanced.simpleai import comfyd, p2p_task
 from modules.custom_llm_api import (
     OPENAI_CHAT_COMPLETIONS,
+    CustomLLMRequestError,
     apply_sampling_settings,
     apply_thinking_settings,
     api_format_supported,
@@ -79,6 +80,7 @@ from modules.custom_llm_api import (
 from modules import generation_capture, qwen4_unbound
 
 DEFAULT_VLM_VERSION = "Qwen3.5-9B-abliterated-Q4_K_M"
+PROMPT_ACTION_API_TIMEOUT_SECONDS = 60
 
 
 class PromptActionOutputLimitError(RuntimeError):
@@ -1673,7 +1675,8 @@ class VLM:
     def inference_custom(self, image, prompt, max_tokens=2048, temperature=0.7, top_p=0.8, seed=-1,
                          system_prompt=None, enable_thinking=None, reject_truncated=False, *,
                          top_k=None, repetition_penalty=None, penalty_last_n=None,
-                         presence_penalty=None, frequency_penalty=None, cancel_check=None):
+                         presence_penalty=None, frequency_penalty=None, cancel_check=None,
+                         request_timeout=None):
         missing = VLM.get_custom_missing_settings()
         if missing:
             raise RuntimeError(f"Custom VLM settings incomplete: {', '.join(missing)}")
@@ -1738,12 +1741,17 @@ class VLM:
             from modules.custom_llm_api import request_json_cancelable
             request_json_fn = request_json_cancelable
             request_control["cancel_check"] = cancel_check
+        try:
+            api_timeout = float(request_timeout) if request_timeout is not None else 180.0
+        except (TypeError, ValueError):
+            api_timeout = 180.0
+        api_timeout = max(1.0, min(api_timeout, 600.0))
         response = request_json_fn(
             request_url,
             request_payload,
             api_key=settings["api_key"],
             method="POST",
-            timeout=180,
+            timeout=api_timeout,
             **request_control,
         )
         metadata = extract_response_metadata(response)
@@ -1766,7 +1774,7 @@ class VLM:
     def inference(self, image, prompt, max_tokens=2048, temperature=0.7, top_p=0.8, top_k=100,
                   repetition_penalty=1.05, seed=-1, system_prompt=None, enable_thinking=None,
                   reject_truncated=False, cancel_check=None, *, response_format=None,
-                  load_mtp=None, load_dflash=None):
+                  load_mtp=None, load_dflash=None, request_timeout=None):
         # 设置为处理中状态
         VLM.set_processing_status(True)
         logger.debug("Starting VLM local inference...")
@@ -1785,6 +1793,7 @@ class VLM:
                     enable_thinking=enable_thinking,
                     reject_truncated=reject_truncated,
                     cancel_check=cancel_check,
+                    request_timeout=request_timeout,
                 )
             if system_prompt is None and ads.get_admin_default('p2p_active_checkbox') and ads.get_admin_default('p2p_remote_process').lower()=='out':
                 if isinstance(image, (list, tuple)):
@@ -2206,6 +2215,7 @@ class VLM:
 
     def _prompt_inference(self, image, *args, expansion_effort="", **kwargs):
         """Keep prompt-only sampling choices local to this inference, including second drafts."""
+        kwargs.setdefault("request_timeout", PROMPT_ACTION_API_TIMEOUT_SECONDS)
         if VLM.is_llamacpp:
             config_data = VLM.get_version_config(VLM.current_version, scan_catalog=False) or {}
             if config_data.get("prompt_mtp_default"):
@@ -2463,7 +2473,12 @@ class VLM:
                         "Return the complete revised paragraph only, without reporting your checks."
                     )
             raise PromptActionQualityError("Detailed expansion failed the frame-description checks.")
-        except (PromptActionOutputLimitError, PromptActionQualityError, PromptActionMissingAnswerError):
+        except (
+            PromptActionOutputLimitError,
+            PromptActionQualityError,
+            PromptActionMissingAnswerError,
+            CustomLLMRequestError,
+        ):
             raise
         except Exception as exc:
             logger.warning("VLM prompt action failed; falling back to legacy prompt expansion: %s", exc)
@@ -2593,6 +2608,29 @@ class VLM:
                     if language.startswith("en") else
                     "详细扩写结果仍然过短或格式不完整，已保留原提示词。"
                 ),
+            }
+        except CustomLLMRequestError as error:
+            language = str((state or {}).get("__lang") or "cn").lower() if isinstance(state, dict) else "cn"
+            if error.timed_out:
+                error_code = "prompt_action_timeout"
+                error_text = (
+                    "The API request timed out. The original prompt was preserved."
+                    if language.startswith("en") else
+                    "API 请求超时，已保留原提示词。"
+                )
+            else:
+                error_code = "prompt_action_api_error"
+                error_text = (
+                    "The API request failed. The original prompt was preserved."
+                    if language.startswith("en") else
+                    "API 请求失败，已保留原提示词。"
+                )
+            result = {
+                "ok": False,
+                "text": str(input_text or ""),
+                "action_id": action_id,
+                "error": error_text,
+                "error_code": error_code,
             }
         except (video_prompt_context.VideoPromptContextError, video_prompt_sampling.VideoSamplingError) as error:
             logger.warning("Prompt-action video analysis failed: %s", error)

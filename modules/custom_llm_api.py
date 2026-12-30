@@ -73,11 +73,12 @@ _SAMPLING_HOST_PROVIDERS = {
 class CustomLLMRequestError(RuntimeError):
     """A request failure with enough metadata to decide whether it is transient."""
 
-    def __init__(self, message, *, status=None, retryable=False, retry_after=None):
+    def __init__(self, message, *, status=None, retryable=False, retry_after=None, timed_out=False):
         super().__init__(message)
         self.status = status
         self.retryable = bool(retryable)
         self.retry_after = retry_after
+        self.timed_out = bool(timed_out)
 
 
 class CustomLLMRequestCancelled(RuntimeError):
@@ -171,7 +172,10 @@ def request_json_cancelable(url, payload=None, api_key="", method="POST", timeou
                         status=response.status_code,
                     ) from error
             except httpx.RequestError as error:
-                raise CustomLLMRequestError(f"API request failed: {error}") from error
+                raise CustomLLMRequestError(
+                    f"API request failed: {error}",
+                    timed_out=isinstance(error, httpx.TimeoutException),
+                ) from error
             finally:
                 if not task.done():
                     task.cancel()
@@ -476,6 +480,7 @@ def _request_json_once(url, payload=None, api_key="", method="POST", timeout=120
                 request.get_method().upper() in {"GET", "HEAD"}
                 or not response_started and isinstance(reason, (ConnectionRefusedError, socket.gaierror))
             ),
+            timed_out=isinstance(reason, (TimeoutError, socket.timeout)),
         ) from exc
 
 
