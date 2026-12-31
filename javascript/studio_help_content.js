@@ -3357,6 +3357,90 @@
         "cn": "修复 LoRA 默认放在 LoRA 1，权重为 1.0。若平滑表面出现毛发状细线或纹理过度锐化，可把 LoRA 1 降到 0.7–0.8。输出可在 100 万至 400 万像素间选择；400 万像素属于高显存档，在 24GB 显卡上可能非常慢。原图高于所选目标时，会重绘到该较低尺寸。请复核人脸、文字和重复纹理；不要把模型补出的细节当作真实恢复的证据。本预置遵循 Ideogram 4.6 非商业许可。"
       }
     },
+    "MAGI-2(T2V)": {
+      "intro": {
+        "en": "Create video and synchronized sound from text.",
+        "cn": "根据文字同时生成画面和声音。"
+      },
+      "inputs": {
+        "en": "Use one prompt without input media.",
+        "cn": "只需一条提示词，无需上传素材。"
+      },
+      "steps": [
+        {
+          "en": "Describe the opening shot, action, camera and sound in order.",
+          "cn": "依次写出开场画面、主体动作、镜头运动和同步声音。"
+        },
+        {
+          "en": "Example: A red fox crosses a snowy clearing at dawn. Track sideways at paw height. Soft snow crunches underfoot; wind in the pines.",
+          "cn": "示例：晨光下，红狐走过林间雪地。镜头贴近脚掌高度侧向跟拍，脚下积雪轻响，松林里传来风声。"
+        },
+        {
+          "en": "Start with 640×352, 5 seconds, 12.5 fps. Fast uses DMD v3 at 6 steps; Standard defaults to 16 without DMD.",
+          "cn": "建议先用 640×352、5 秒、12.5 帧/秒。快速档默认 6 步，使用 DMD v3；标准档默认 16 步，不使用 DMD。"
+        }
+      ],
+      "keyPoint": {
+        "en": "Video and audio shifts default to 7 and 3. Frame rounding can change duration (5 s → 65 frames, 5.2 s at 12.5 fps). The 25 fps option increases sampling cost.",
+        "cn": "视频、音频偏移默认 7 和 3。帧数取整会影响成片时长，例如 5 秒在 12.5 帧/秒时实际为 65 帧，约 5.2 秒。开启 25 帧/秒会增加采样开销。"
+      }
+    },
+    "MAGI-2(I2V)": {
+      "intro": {
+        "en": "Animate the main image from its first frame, with synchronized sound.",
+        "cn": "以主图为首帧，让静态画面动起来并生成同步声音。"
+      },
+      "inputs": {
+        "en": "Upload one first frame. Match the output aspect ratio to the image. No mask or last frame.",
+        "cn": "上传一张首帧，选择接近原图比例的输出尺寸。无需蒙版，不接收尾帧。"
+      },
+      "steps": [
+        {
+          "en": "Describe how the shot moves from the uploaded frame and what stays the same.",
+          "cn": "描述画面从首帧开始如何运动，明确哪些细节保持不变。"
+        },
+        {
+          "en": "Example: The fox lifts its ears and turns toward the lake. Slowly push in. A distant bird calls.",
+          "cn": "示例：狐狸竖起耳朵，慢慢转向湖面。镜头缓缓推进，远处响起一声鸟鸣。"
+        },
+        {
+          "en": "Start with 640×352, 5 seconds, 12.5 fps. Fast uses DMD v3 at 6 steps; Standard defaults to 16 without DMD.",
+          "cn": "建议先用 640×352、5 秒、12.5 帧/秒。快速档默认 6 步，使用 DMD v3；标准档默认 16 步，不使用 DMD。"
+        }
+      ],
+      "keyPoint": {
+        "en": "Video and audio shifts default to 7 and 3. Frame rounding can change duration (5 s → 65 frames, 5.2 s at 12.5 fps). The 25 fps option increases sampling cost.",
+        "cn": "视频、音频偏移默认 7 和 3。帧数取整会影响成片时长，例如 5 秒在 12.5 帧/秒时实际为 65 帧，约 5.2 秒。开启 25 帧/秒会增加采样开销。"
+      }
+    },
+    "MAGI-2(R2V)": {
+      "intro": {
+        "en": "Use one image to guide the subject in a new shot. The opening frame is free.",
+        "cn": "用一张图片参考主体，在新的场景中拍摄，不固定首帧。"
+      },
+      "inputs": {
+        "en": "Upload one main image and refer to it as @Image1. Qwen reads it alongside the prompt, and Wan provides visual guidance during sampling. Describe the features you want to preserve.",
+        "cn": "上传一张主图，可用 @Image1 指代。Qwen 结合图片理解提示词，Wan 同时提供画面参考。请写明希望保留的外观特征。"
+      },
+      "steps": [
+        {
+          "en": "Repeat distinctive features in the prompt and describe the new composition.",
+          "cn": "写明主体的关键外观特征，再描述新场景和构图。"
+        },
+        {
+          "en": "Example: @Image1 is a red fox with a white chest and black legs. It stops beside an icy lake and looks down. A breeze ripples the water.",
+          "cn": "示例：@Image1 是白胸黑腿的红狐。它在冰湖边停下，低头看向水面。微风拂过，水声轻响。"
+        },
+        {
+          "en": "Start with 640×352, 5 seconds, 12.5 fps. Fast uses DMD v3 at 6 steps; Standard defaults to 16 without DMD.",
+          "cn": "建议先用 640×352、5 秒、12.5 帧/秒。快速档默认 6 步，使用 DMD v3；标准档默认 16 步，不使用 DMD。"
+        }
+      ],
+      "keyPoint": {
+        "en": "Video and audio shifts default to 7 and 3. Frame rounding can change duration (5 s → 65 frames, 5.2 s at 12.5 fps). The 25 fps option increases sampling cost.",
+        "cn": "视频、音频偏移默认 7 和 3。帧数取整会影响成片时长，例如 5 秒在 12.5 帧/秒时实际为 65 帧，约 5.2 秒。开启 25 帧/秒会增加采样开销。"
+      }
+    },
     "Anima-RGBA": {
       "intro": {
         "en": "Generate anime illustrations with a real alpha channel, suitable for transparent character art, stickers and standalone objects. This preset uses the Anima RGBA LoRA and four-channel VAE.",

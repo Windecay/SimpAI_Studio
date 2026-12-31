@@ -854,6 +854,7 @@
                 ideogram46: t('Ideogram 4.6 Prompt', undefined, { __lang: languageCall('runtimeUiLang', 'en') }),
                 moss_image: t('MOSS-Image prompt', 'MOSS-Image 提示词'),
                 moss_reference: t('MOSS Reference prompt', undefined, { __lang: languageCall('runtimeUiLang', 'en') }),
+                magi2: t('MAGI-2 video and sound', 'MAGI-2 视频与声音'),
                 wan_video_cn: t('Wan / Chinese video prompt', 'Wan / 中文视频动态提示词'),
                 flux_t5_en: t('FLUX/T5XXL / English prompt', 'FLUX/T5XXL / 英文提示词'),
                 sdxl_danbooru: t('SDXL / Danbooru tags', 'SDXL / Danbooru 标签'),
@@ -882,6 +883,7 @@
 
         function canvasAgentPromptTargetInstruction(target) {
             const key = String(target?.key || 'unknown_default');
+            if (key === 'magi2') return 'Final prompt target: MAGI-2. Describe a continuous shot with timed motion, camera and synchronized sounds. I2V starts at the supplied frame. Only R2V may refer to the single main image as @Image1.';
             if (key === 'minimax_h3') return 'Final prompt target: MiniMax H3 structured audiovisual prompt. Follow the selected H3 compiler mode exactly, including required section labels, shot markers, timing, and available <Picture N>, <Video N>, and <Audio N> references.';
             if (key === 'minimax_h3_image_edit') return 'Final prompt target: MiniMax H3 image-editing prompt. Preserve the source image identity, composition, pose, subject count, lighting, and unchanged content unless the user explicitly asks for a change. Refer to uploaded images only as existing <Picture N> labels in upload order. This route outputs a still image and does not use video or audio references.';
             if (key === 'anima') return 'Final prompt target: Anima hybrid prompt. Write English Anima/Danbooru anchors first, then short English nltags control sentences when useful. Do not write a generic Qwen paragraph or Chinese prompt.';
@@ -1016,7 +1018,9 @@
             if (key === 'unknown_default' && isH3ImageEdit) key = 'minimax_h3_image_edit';
             if (key === 'unknown_default' && hasH3Compiler) key = 'minimax_h3';
             if (key === 'unknown_default') {
-                if (/\bideogram[._ -]?4[._-]?6/i.test(haystack)) {
+                if (/(?:^|[^a-z0-9])magi[._ -]?2(?![a-z0-9])/i.test(haystack)) {
+                    key = 'magi2';
+                } else if (/\bideogram[._ -]?4[._-]?6/i.test(haystack)) {
                     key = 'ideogram46';
                 } else if (/moss[._ -]?(?:(?:image[._ -]?)?edit[._ -]?charref|(?:character[._ -]?)?reference)/i.test(haystack)) {
                     key = 'moss_reference';

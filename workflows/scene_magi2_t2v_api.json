@@ -1,0 +1,217 @@
+{
+  "1": {
+    "inputs": {
+      "prompt": "",
+      "additional_prompt": "",
+      "ip_image": "None",
+      "ip_image1": "None",
+      "ip_image2": "None",
+      "ip_image3": "None",
+      "inpaint_image": "None",
+      "inpaint_mask": "None",
+      "width": 640,
+      "height": 352,
+      "cfg": 1,
+      "steps": 16,
+      "var_number": 0,
+      "var_number2": 0,
+      "var_number3": 7.0,
+      "var_number4": 3.0,
+      "var_number5": 0,
+      "var_number6": 0,
+      "var_number7": 0,
+      "var_number8": 0,
+      "var_number9": 0,
+      "var_number10": 0,
+      "switch_option1": false,
+      "switch_option2": false,
+      "switch_option3": false,
+      "switch_option4": false,
+      "model_type": 1,
+      "model_type2": 1,
+      "clip_type": 1,
+      "negative_prompt": "",
+      "sampler": "euler",
+      "scheduler": "simple",
+      "video_duration": 5
+    },
+    "class_type": "SceneInput",
+    "_meta": {
+      "title": "SceneInput"
+    }
+  },
+  "2": {
+    "inputs": {
+      "seed": 42
+    },
+    "class_type": "SeedInput",
+    "_meta": {
+      "title": "SeedInput"
+    }
+  },
+  "3": {
+    "inputs": {
+      "keep_in_ram": false,
+      "vram_preset": "Auto (Detect GPU)",
+      "fast_grouped_mm": true,
+      "direct_io": true,
+      "model": "magi2_qtip_2bit.safetensors",
+      "prefetch": true,
+      "ram_gb": 0
+    },
+    "class_type": "MAGI2LoadModel",
+    "_meta": {
+      "title": "base_model"
+    }
+  },
+  "4": {
+    "inputs": {
+      "clip_name": "qwen3.5_27b_w4a8_int.safetensors",
+      "type": "stable_diffusion"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "clip_model"
+    }
+  },
+  "7": {
+    "inputs": {
+      "prompt": [
+        "1",
+        0
+      ],
+      "convert_at_tags": false,
+      "render_json_to_markdown": true
+    },
+    "class_type": "MAGI2W4A8PromptFormat",
+    "_meta": {
+      "title": "MAGI2W4A8PromptFormat"
+    }
+  },
+  "8": {
+    "inputs": {
+      "clip": [
+        "4",
+        0
+      ],
+      "text_encoder": "auto",
+      "prompt": [
+        "7",
+        0
+      ]
+    },
+    "class_type": "MAGI2W4A8TextEncode",
+    "_meta": {
+      "title": "MAGI2W4A8TextEncode"
+    }
+  },
+  "9": {
+    "inputs": {
+      "width": [
+        "1",
+        6
+      ],
+      "height": [
+        "1",
+        7
+      ],
+      "seconds": [
+        "1",
+        32
+      ],
+      "fps": 12.5,
+      "batch_size": 1,
+      "vae_name": "auto"
+    },
+    "class_type": "MAGI2EmptyLatent",
+    "_meta": {
+      "title": "MAGI2EmptyLatent"
+    }
+  },
+  "12": {
+    "inputs": {
+      "steps": [
+        "1",
+        9
+      ],
+      "latent_image": [
+        "9",
+        0
+      ],
+      "audio_shift": [
+        "1",
+        13
+      ],
+      "show_simulations": false,
+      "model": [
+        "3",
+        0
+      ],
+      "seed": [
+        "2",
+        0
+      ],
+      "attention_backend": "Default",
+      "live_metrics": false,
+      "scheduler": "magi2_shifted",
+      "spark_warmup": "Flash H8",
+      "video_shift": [
+        "1",
+        12
+      ],
+      "spark_keep_percent": 30.0,
+      "preview_step": 0,
+      "speed_mode": "Exact",
+      "grow": "Off",
+      "save_resume_checkpoint": false,
+      "sampler_name": "euler",
+      "top_k": 8,
+      "positive": [
+        "8",
+        0
+      ]
+    },
+    "class_type": "MAGI2Sampler",
+    "_meta": {
+      "title": "MAGI2Sampler"
+    }
+  },
+  "13": {
+    "inputs": {
+      "samples": [
+        "12",
+        0
+      ],
+      "video_decoder": "turbo_vae",
+      "audio_decoder": "ear_vae",
+      "tile_size": -1
+    },
+    "class_type": "MAGI2Decode",
+    "_meta": {
+      "title": "MAGI2Decode"
+    }
+  },
+  "14": {
+    "inputs": {
+      "images": [
+        "13",
+        0
+      ],
+      "audio": [
+        "13",
+        1
+      ],
+      "fps": [
+        "13",
+        2
+      ],
+      "format": "MP4",
+      "codec": "h264",
+      "crf": 18
+    },
+    "class_type": "SaveVideoWebsocket",
+    "_meta": {
+      "title": "SaveVideoWebsocket"
+    }
+  }
+}

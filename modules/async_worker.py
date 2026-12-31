@@ -3114,9 +3114,11 @@ def worker():
             
             input_images = None
             if "scene_" in async_task.task_method:
-                from modules import comic_lettering, ideogram46
+                from modules import comic_lettering, ideogram46, magi2
                 from modules.localization import localized_text
 
+                if magi2.missing_image(async_task.task_method, async_task.scene_canvas_image):
+                    raise ValueError(localized_text({"__lang": async_task.simpleai_lang}, magi2.IMAGE_REQUIRED))
                 lettering_family = comic_lettering.METHODS.get(async_task.task_method)
                 ideogram_method = ideogram46.method_key(async_task.task_method)
                 if ideogram_method in {ideogram46.EDIT, ideogram46.RESTORE} and async_task.scene_canvas_image is None:

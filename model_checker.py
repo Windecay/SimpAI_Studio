@@ -4537,6 +4537,27 @@ packages["qwen3_asr_06b_package"] = {
     ],
     "preset_sample": [],
 }
+packages["magi2_package"] = {
+    "id": 67,
+    "name": "[67]MAGI-2 文生、首帧图生和参考图视频模型包",
+    "note": "单文件 QTIP 2bit，含音视频解码、首帧与参考图编码、DMD v3 快速档。建议使用高速 NVMe。|显存需求：★★★ 速度：★",
+    "files": [
+        "diffusion_models,magi2_qtip_2bit.safetensors,137270249600,b04a9b47def13389c554f50eee032012e999ada9c9e2eada3140543764373eb2,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/magi2_qtip_2bit.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/magi2_qtip_2bit.safetensors",
+        "diffusion_models,audio_latent_stats.safetensors,672,5a8b278f115f7dc8e4ef2a3a6b3e49037e380383d6c8f2d9e715eaa44098ff2d,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/audio_latent_stats.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/audio_latent_stats.safetensors",
+        "text_encoders,qwen3.5_27b_w4a8_int.safetensors,18253926187,418b9f9d3cf36605cb4c2b25449d2e8dc68c3f8ea404d7acbf0622a75dd9c9cb,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/qwen3.5_27b_w4a8_int.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/qwen3.5_27b_w4a8_int.safetensors",
+        "vae,turbo_vae/model.safetensors,428501176,7cb0c2478cbfa51d34634a290cbb17b4f8225708370d0f21d3f468d20c542b94,https://modelscope.cn/models/sand-ai/MAGI-2-TurboVAED/resolve/master/model.safetensors,https://huggingface.co/sand-ai/MAGI-2-TurboVAED/resolve/main/model.safetensors",
+        "vae,turbo_vae/config.json,700,5d0a43babc4e07a02409e407d58dac17b53fbab8f963fa9da981eaa2e5925c90,https://modelscope.cn/models/sand-ai/MAGI-2-TurboVAED/resolve/master/config.json,https://huggingface.co/sand-ai/MAGI-2-TurboVAED/resolve/main/config.json",
+        "vae,ear_vae/pretrained_weight/ear_vae_44k.pyt,591453838,0362dc7e96566869747dbe079b0a6d71c090b0a3a5d5077779e7be17c096d9d5,https://modelscope.cn/models/earlab/EAR_VAE/resolve/master/pretrained_weight/ear_vae_44k.pyt,https://huggingface.co/earlab/EAR_VAE/resolve/main/pretrained_weight/ear_vae_44k.pyt",
+        "vae,ear_vae/config/model_config.json,665,ef19bcb81717fe1c924316419fc5a7040651e8e3ca47b6e17e29241b6bb36303,https://modelscope.cn/models/earlab/EAR_VAE/resolve/master/config/model_config.json,https://huggingface.co/earlab/EAR_VAE/resolve/main/config/model_config.json",
+        "vae,Wan2.2_VAE.pth,2818839170,20eb789667fa5e60e7516bf509512f6cb61f01b0aa0695eadaea930c13892b36,https://modelscope.cn/models/Wan-AI/Wan2.2-TI2V-5B/resolve/master/Wan2.2_VAE.pth,https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B/resolve/main/Wan2.2_VAE.pth",
+        "loras,magi2_dmd2_v3_4-6step_WIP_g0042.safetensors,113280072,585b6825aece1ddd41f399cbbce8c6ce0b1e72c09ab2717adb2a31f92e521091,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors"
+    ],
+    "info_links": [
+        "https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI",
+        "https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI"
+    ],
+    "preset_sample": []
+}
 MANUAL_DOWNLOAD_MAP = {
 }
 

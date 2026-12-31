@@ -135,7 +135,10 @@ GENERATION_TASK_ALIASES = {
     "t2a": "text_to_audio",
     "text2audio": "text_to_audio",
 }
+MAGI2_FAMILY = ("magi2", "magi-2", "magi 2")
+MAGI2_REFERENCE_INTENT = re.compile(r"(?<![a-z0-9])r2v(?![a-z0-9])|参考图|reference[-_ ](?:image|to[-_ ]video)", re.I)
 PRESET_FAMILY_ALIASES = {
+    **dict.fromkeys(MAGI2_FAMILY, ("MAGI-2(T2V)", "MAGI-2(I2V)", "MAGI-2(R2V)")),
     "moss": ("MOSS-Image", "MOSS-Turbo", "MOSS-Edit", "MOSS-Reference"),
     "krea": ("Krea2-Turbo", "Krea2-ImageEdit", "Krea2-A2R"),
     "zimage": ("Z-imageT",),
@@ -904,6 +907,9 @@ def _infer_video_generation_task(text, media_refs=None, available_media_refs=Non
         return "image_audio_to_video"
     if counts["audio"]:
         return "audio_to_video"
+    if (counts["image"] <= 1 and re.search(r"(?<![a-z0-9])magi[ -]?2(?![a-z0-9])", source, re.I)
+            and MAGI2_REFERENCE_INTENT.search(source) and not re.search(r"多参考|多图", source)):
+        return "image_to_video"
     if counts["image"] > 1 or re.search(r"多参考|多图|reference[-_ ]?to[-_ ]?video|\br2v\b", source, re.I):
         return "multi_image_to_video"
     if counts["image"] or re.search(r"图生视频|image[-_ ]?to[-_ ]?video|\bi2v\b|参考图", source, re.I):
@@ -1258,6 +1264,8 @@ def _explicit_preset_hint(value, user_message, preset_capabilities, task="", med
         return str(capability.get("name") or hint).strip()
 
     family = _explicit_preset_family(user_message) if not explicit else ""
+    if family in MAGI2_FAMILY and MAGI2_REFERENCE_INTENT.search(message):
+        explicit = ["MAGI-2(R2V)"]
     if h3_mentions and family in {"h3", "minimax-h3", "minimax h3"}:
         return ""
     if not family and not explicit:

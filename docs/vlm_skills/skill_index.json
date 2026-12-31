@@ -8,6 +8,28 @@
   },
   "areas": [
     {
+      "key": "magi2_prompting_en",
+      "title": "MAGI-2 Video and Sound",
+      "doc": "magi2_prompting_en.md",
+      "language": "en",
+      "ownership": "hybrid",
+      "manual_required": true,
+      "auto_generated": true,
+      "edit_target": "docs/vlm_skills/magi2_prompting_en.md",
+      "reason": "Single-shot text, first-frame motion, one image reference and synchronized audio."
+    },
+    {
+      "key": "magi2_prompting_cn",
+      "title": "MAGI-2 视频与声音提示词",
+      "doc": "magi2_prompting_cn.md",
+      "language": "cn",
+      "ownership": "hybrid",
+      "manual_required": true,
+      "auto_generated": true,
+      "edit_target": "docs/vlm_skills/magi2_prompting_cn.md",
+      "reason": "文生、首帧图生、单图参考的动作编排和同步声音。"
+    },
+    {
       "key": "comic_lettering_recognition_en",
       "title": "Comic Lettering Recognition and Translation",
       "doc": "comic_lettering_recognition_en.md",

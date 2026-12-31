@@ -143,6 +143,13 @@ def prompt_preflight_check(payload):
         if h3_validation.get("ok") and not h3_validation.get("warnings"):
             add("pass", "minimax_h3_structure", f"MiniMax H3 {h3_validation.get('mode') or ''} prompt structure is valid.")
 
+    elif target_key_lower == "magi2" and prompt:
+        from modules.magi2 import prompt_error
+        error = prompt_error(str(target.get("task_method") or ""), prompt)
+        if error:
+            add("block", "magi2_reference", error)
+        else:
+            add("pass", "magi2_prompt", "MAGI-2 single-clip prompt is present.")
     elif target_key_lower == "qwen_image21_outpaint":
         if prompt:
             add("pass", "qwen_image21_outpaint", "Qwen 2.1 outpaint prompt is present.")

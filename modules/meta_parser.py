@@ -52,6 +52,8 @@ def resolve_engine_class_display(template_engine, task_method):
         return template_engine
     if template_engine == 'Comfy':
         normalized_method = str(task_method or '').strip().lower()
+        if normalized_method.removeprefix('scene_').startswith('magi2_'):
+            return 'MAGI-2'
         if normalized_method.startswith(('minimax_h3', 'p_h3_image')):
             return 'H3'
         if normalized_method.removeprefix('scene_').startswith('music3'):

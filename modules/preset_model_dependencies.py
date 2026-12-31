@@ -4,6 +4,7 @@ import hashlib
 
 
 MODEL_PREFIX = "https://www.modelscope.cn/models/metercai/SimpleSDXL2/resolve/master/SimpleModels"
+MAGI2_DMD = "loras,magi2_dmd2_v3_4-6step_WIP_g0042.safetensors,113280072,585b6825aece1ddd41f399cbbce8c6ce0b1e72c09ab2717adb2a31f92e521091,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors"
 ONEKEY_MODELS = {
     "kontext_gen": ("Kontext_general_V1.safetensors", 306593008),
     "kontext_all": ("Kontext_all.safetensors", 306593008),
@@ -56,6 +57,8 @@ def required_model_entries(preset_node):
     theme = runtime.get("scene_theme") or params.get("scene_theme") or schema.get("default_theme") or ""
     theme_info = (schema.get("per_theme") or {}).get(theme) or {}
     method = str(runtime.get("task_method") or params.get("task_method") or theme_info.get("task_method") or "").removeprefix("scene_")
+    if method in {"magi2_t2v_dmd", "magi2_i2v_dmd", "magi2_r2v_dmd"}:
+        return [MAGI2_DMD]
     if method in ONEKEY_MODELS:
         return [_entry("loras", ONEKEY_MODELS[method])]
     if method not in {"sd15_aio", "sd15_aio_cn"}:
@@ -94,6 +97,8 @@ def required_model_entries_for_state(state_params, backend_params=None, enhance_
     theme = params.get("scene_theme") or state.get("scene_theme") or state.get("__scene_theme") or ""
     method = scene.get("task_method")
     if isinstance(method, dict):
+        if not theme and str(state.get("__preset") or "").startswith("MAGI-2("):
+            theme = next(iter(scene.get("theme") or []), "")
         method = method.get(theme) or ""
     elif isinstance(method, list):
         method = method[0] if method else ""

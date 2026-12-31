@@ -804,6 +804,7 @@ def check_base_environment():
         ('tokenizers', '0.22.2', None),
         ('Pillow', None, '>=10.1.0'),
         ('pillow-lunasvg', '0.1.1', None),
+        ('imageio', None, '>=2.37.0'),
         ('av', '17.1.0', None),
         ('PyOpenGL', None, '>=3.1.8'),
         ('comfy-angle', None, None),

@@ -11325,6 +11325,7 @@ function schedulePresetStoreViewportRefresh() {
 
 function inferPresetStoreEngine(name) {
     const text = String(name || "").toLowerCase();
+    if (/(?:^|[^a-z0-9])magi[ ._-]?2(?:[^a-z0-9]|$)/.test(text)) return "MAGI-2";
     if (/(?:^|[^a-z0-9])(?:moss[ ._-]?(?:image|turbo|edit|reference)|kromoss)(?:[^a-z0-9]|$)/.test(text)) return "MOSS";
     if (/(?:^|[^a-z0-9])anima(?:[^a-z0-9]|$)/.test(text)) return "Anima";
     if (text.includes("wan")) return "Wan";
@@ -11350,6 +11351,7 @@ function inferPresetStoreMediaType(engineTypeOrItem, taskMethod) {
     if (engine.includes("audio") || engine.includes("music")) return "audio";
     if (/(?:^|[_-])(t2m|t2a|music\d*|audio)(?:$|[_-])/.test(task)) return "audio";
     if (engine.includes("video")) return "video";
+    if (/^(?:scene_)?magi2_r2v(?:_|$)/.test(task)) return "video";
     if (/(?:^|[_-])(t2v|i2v|v2v|ta2v|ia2v|av2v)(?:$|[_-])/.test(task)) return "video";
     return "image";
 }

@@ -474,6 +474,8 @@ def _canvas_vlm_prompt_rewrite_target_family(target_key, target=None):
         return "natural_en"
     if key == "natural_zh":
         return "natural_zh"
+    if key == "magi2" or "magi2_" in task_method:
+        return "magi2"
     if key == "moss_image":
         return "moss_image"
     if key == "moss_reference":
@@ -662,6 +664,12 @@ def _canvas_vlm_prompt_rewrite_system_prompt(base, payload, prompt=""):
         format_rule = "Final prompt: coherent natural-language video prompt; preserve Chinese for Chinese user requests. Emphasize visible motion, camera movement, temporal continuity, and stable subject details."
     elif target_family == "audio":
         format_rule = "Final prompt: coherent natural-language audio-effects prompt; preserve Chinese for Chinese user requests. Describe audible events synchronized to visible video, without camera or visual-style instructions."
+    elif target_family == "magi2":
+        format_rule = (
+            "Final prompt: one MAGI-2 shot. Describe visible action in time order, camera movement and "
+            "synchronized sounds. Keep dialogue verbatim. I2V starts at the main image. Only R2V may "
+            "use @Image1 to identify the single reference; restate distinctive features in prose."
+        )
     elif target_family == "moss_reference":
         format_rule = (
             "Final prompt: short comma-separated English scene tags for the selected MOSS Reference mode. "
@@ -6277,6 +6285,7 @@ CANVAS_ANIMA_RATING_TAGS = {"safe", "sensitive", "nsfw", "explicit"}
 CANVAS_ANIMA_PERIOD_TAGS = {"newest", "recent", "mid", "early", "old"}
 CANVAS_ANIMA_ARTIST_BLOCKLIST = {"@anima", "@anima_(togashi)", "@anima_\\(togashi\\)"}
 CANVAS_NATURAL_PROMPT_TARGET_KEYS = {
+    "magi2",
     "flux3_natural",
     "krea2",
     "krea2_turbo",

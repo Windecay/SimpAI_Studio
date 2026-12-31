@@ -322,6 +322,9 @@ PRESET_STORE_ORDER = [
     "Wan(T2V)",
     "Wan-Uni3C(T2V)",
     "Wan(T2I)",
+    "MAGI-2(T2V)",
+    "MAGI-2(I2V)",
+    "MAGI-2(R2V)",
     "MiniMax-H3(T2V)",
     "MiniMax-H3(I2V)",
     "MiniMax-H3(R2V)",
@@ -3105,6 +3108,10 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
             scene_reference_video2_trim_payload,
         )
         scene_task_method_value = meta_parser.get_scene_task_method(scene_frontend, scene_theme)
+        if str(scene_task_method_value).startswith("magi2_"):
+            from modules import magi2
+            if magi2.missing_image(scene_task_method_value, scene_canvas_image):
+                raise gr.Error(meta_parser.localized_ui_text(state_params, magi2.IMAGE_REQUIRED))
         if region_selector:
             video_effective = scene_video_effective
         if any(method in str(scene_task_method_value) for method in ("minimax_h3_transition", "minimax_h3_loop")):

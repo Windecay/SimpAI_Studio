@@ -780,11 +780,14 @@ class AgentService:
             parameters.append(item)
             properties[key] = field
         generation_defaults = entry.get("generation_config") or {}
+        method = info.get("task_method") or entry.get("task_method") or ""
         generation_params = (
             ("overwrite_step", "Steps", "number"), ("guidance_scale", "Guidance Scale", "number"),
             ("sharpness", "Sharpness", "number"), ("sampler_name", "Sampler", "string"), ("scheduler_name", "Scheduler", "string"),
         )
         for key, label, kind in (() if promptless else generation_params):
+            if method.removeprefix("scene_").startswith("magi2_") and key != "overwrite_step":
+                continue  # Fixed Euler / magi2_shifted sampler, without CFG or sharpening.
             if key == "sharpness" and key in hidden:
                 continue
             value = defaults.get(key, generation_defaults.get(key))
@@ -811,7 +814,6 @@ class AgentService:
             properties[key] = field
             parameters.append({"id": key, "label": field["title"], "type": kind, "default": value,
                                "group": "generation", "interactive": not field.get("readOnly", False)})
-        method = info.get("task_method") or entry.get("task_method") or ""
         from modules import yue2_music
         from modules import minimax_h3_guides
         if minimax_h3_guides.supported(method):
@@ -829,7 +831,7 @@ class AgentService:
                            if key not in {"supported_tasks", "output_type", "prompt_mode", "prompt_policy"}},
                 **({"comic_lettering": family} if family in {"moss", "ideogram"} else {}),
                 "mask": "required" if "mask" in capability.get("interaction_requirements", []) else "unavailable" if schema.get("disable_canvas_mask", True) else "optional",
-                "prompt_reference_format": "none" if promptless else "<imageN>" if qwen21 else "<Picture N>" if "minimax_h3" in method or "p_h3_image" in method else "natural_language",
+                "prompt_reference_format": "none" if promptless else "@Image1" if "magi2_r2v" in method else "<imageN>" if qwen21 else "<Picture N>" if "minimax_h3" in method or "p_h3_image" in method else "natural_language",
                 "parameters": parameters,
                 "parameter_schema": parameter_schema,
                 "generation_defaults": {
@@ -839,6 +841,8 @@ class AgentService:
                     ) if key in defaults},
                 },
                 "resolution_defaults": copy.deepcopy(entry.get("resolution_config") or {})}
+        if method.removeprefix("scene_").startswith("magi2_"):
+            spec["generation_defaults"].update(sampler_name="euler", scheduler_name="magi2_shifted")
         if spec["prompt_mode"] == "preset_fixed":
             policy = capability.get("prompt_policy") if isinstance(capability.get("prompt_policy"), dict) else {}
             spec["prompt_policy"] = {"mode": "preset_fixed", "editable": False,

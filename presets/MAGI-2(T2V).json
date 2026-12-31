@@ -1,0 +1,214 @@
+{
+  "supported_tasks": [
+    "text_to_video"
+  ],
+  "preset_category": "MAGI-2",
+  "default_engine": {
+    "backend_engine": "Comfy",
+    "engine_type": "video",
+    "disvisible": [
+      "input_image_checkbox",
+      "prompt_panel_checkbox",
+      "performance_selection",
+      "negative_prompt",
+      "guidance_scale",
+      "sharpness",
+      "sampler_name",
+      "scheduler_name"
+    ],
+    "disinteractive": [
+      "input_image_checkbox",
+      "prompt_panel_checkbox",
+      "performance_selection"
+    ],
+    "available_aspect_ratios_selection": "Custom",
+    "scene_frontend": {
+      "version": "v1.1",
+      "theme": [
+        "DMD",
+        "Standard"
+      ],
+      "theme_labels": {
+        "DMD": {
+          "en": "Fast (DMD v3)",
+          "zh": "快速（DMD v3）"
+        },
+        "Standard": {
+          "en": "Standard (no DMD)",
+          "zh": "标准（无 DMD）"
+        }
+      },
+      "theme_title": "MAGI-2 Text-to-Video",
+      "director_capability": {
+        "image_policy": "forbidden",
+        "audio_policy": "forbidden",
+        "video_policy": "forbidden",
+        "max_images": 0,
+        "min_images": 0,
+        "image_modes": [
+          "none"
+        ],
+        "duration_strategy": "shot",
+        "audio_output": "generated",
+        "mixed_segments": false
+      },
+      "disable_canvas_mask": true,
+      "disvisible": [
+        "scene_canvas_image",
+        "scene_input_image1",
+        "scene_input_image2",
+        "scene_input_image3",
+        "scene_input_image4",
+        "scene_additional_prompt",
+        "scene_additional_prompt_2",
+        "scene_video",
+        "scene_reference_video",
+        "scene_audio",
+        "scene_var_number",
+        "scene_var_number2",
+        "scene_var_number7",
+        "scene_var_number8",
+        "scene_var_number9",
+        "scene_var_number10",
+        "scene_switch_option2",
+        "scene_switch_option3",
+        "scene_refiner_model",
+        "sam3_input_video",
+        "sam3_mask_video",
+        "scene_batch",
+        "scene_var_number5",
+        "scene_var_number6",
+        "scene_switch_option4",
+        "scene_use_lora",
+        "scene_base_model"
+      ],
+      "prompt": {
+        "DMD": "",
+        "Standard": ""
+      },
+      "task_method": {
+        "DMD": "magi2_t2v_dmd",
+        "Standard": "magi2_t2v"
+      },
+      "overwrite_step": {
+        "DMD": 6,
+        "Standard": 16
+      },
+      "overwrite_step_min": 1,
+      "overwrite_step_max": 32,
+      "agent_prompt": {
+        "DMD": "Establish the subject, composition, setting and lighting from text. Use natural prose. Describe chronological action, camera movement and an ending within the selected duration. Match environmental sounds and effects to visible events. Preserve requested dialogue verbatim. Do not invent speech or music.",
+        "Standard": "Establish the subject, composition, setting and lighting from text. Use natural prose. Describe chronological action, camera movement and an ending within the selected duration. Match environmental sounds and effects to visible events. Preserve requested dialogue verbatim. Do not invent speech or music."
+      },
+      "video_duration_title": "Video Duration(s)",
+      "video_duration_min": 0.5,
+      "video_duration_max": 30,
+      "video_duration_step": 0.5,
+      "video_duration": {
+        "DMD": 5,
+        "Standard": 5
+      },
+      "var_number3_title": "Video Shift",
+      "var_number3_min": 0.5,
+      "var_number3_max": 15.0,
+      "var_number3_step": 0.5,
+      "var_number3": {
+        "DMD": 7.0,
+        "Standard": 7.0
+      },
+      "var_number4_title": "Audio Shift",
+      "var_number4_min": 0.5,
+      "var_number4_max": 15.0,
+      "var_number4_step": 0.5,
+      "var_number4": {
+        "DMD": 3.0,
+        "Standard": 3.0
+      },
+      "aspect_ratio": [
+        "640*352",
+        "352*640",
+        "512*512",
+        "896*512",
+        "512*896",
+        "1024*576",
+        "576*1024",
+        "1280*720",
+        "720*1280"
+      ],
+      "resolution_control": {
+        "mode": "standard",
+        "source": "none",
+        "base_width": 640,
+        "base_height": 352,
+        "quantize": 16,
+        "interactive": true,
+        "frontend_preprocess": false,
+        "preprocess_target": "none",
+        "preprocess_fit": "scale"
+      },
+      "switch_option1_title": "Generate at 25 fps (off: 12.5 fps)",
+      "switch_option1": false,
+      "prompt_skill_docs": {
+        "default": {
+          "en": [
+            "magi2_prompting_en.md"
+          ],
+          "cn": [
+            "magi2_prompting_cn.md"
+          ]
+        }
+      }
+    }
+  },
+  "default_model": "magi2_qtip_2bit.safetensors",
+  "default_refiner": "None",
+  "default_refiner_switch": 0.5,
+  "default_upscale_model": "default",
+  "default_clip_model": "qwen3.5_27b_w4a8_int.safetensors",
+  "default_loras": [
+    [
+      "None",
+      1.0
+    ],
+    [
+      "None",
+      1.0
+    ],
+    [
+      "None",
+      1.0
+    ],
+    [
+      "None",
+      1.0
+    ],
+    [
+      "None",
+      1.0
+    ]
+  ],
+  "default_cfg_scale": 1,
+  "default_sample_sharpness": 2,
+  "default_sampler": "euler",
+  "default_scheduler": "simple",
+  "default_performance": "Speed",
+  "default_styles": [],
+  "default_aspect_ratio": "640*352",
+  "default_image_number": 1,
+  "default_overwrite_step": 6,
+  "default_prompt_negative": "",
+  "checkpoint_downloads": {},
+  "embeddings_downloads": {},
+  "lora_downloads": {},
+  "vae_downloads": {},
+  "model_list": [
+    "diffusion_models,magi2_qtip_2bit.safetensors,137270249600,b04a9b47def13389c554f50eee032012e999ada9c9e2eada3140543764373eb2,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/magi2_qtip_2bit.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/magi2_qtip_2bit.safetensors",
+    "diffusion_models,audio_latent_stats.safetensors,672,5a8b278f115f7dc8e4ef2a3a6b3e49037e380383d6c8f2d9e715eaa44098ff2d,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/audio_latent_stats.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/audio_latent_stats.safetensors",
+    "text_encoders,qwen3.5_27b_w4a8_int.safetensors,18253926187,418b9f9d3cf36605cb4c2b25449d2e8dc68c3f8ea404d7acbf0622a75dd9c9cb,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/qwen3.5_27b_w4a8_int.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/qwen3.5_27b_w4a8_int.safetensors",
+    "vae,turbo_vae/model.safetensors,428501176,7cb0c2478cbfa51d34634a290cbb17b4f8225708370d0f21d3f468d20c542b94,https://modelscope.cn/models/sand-ai/MAGI-2-TurboVAED/resolve/master/model.safetensors,https://huggingface.co/sand-ai/MAGI-2-TurboVAED/resolve/main/model.safetensors",
+    "vae,turbo_vae/config.json,700,5d0a43babc4e07a02409e407d58dac17b53fbab8f963fa9da981eaa2e5925c90,https://modelscope.cn/models/sand-ai/MAGI-2-TurboVAED/resolve/master/config.json,https://huggingface.co/sand-ai/MAGI-2-TurboVAED/resolve/main/config.json",
+    "vae,ear_vae/pretrained_weight/ear_vae_44k.pyt,591453838,0362dc7e96566869747dbe079b0a6d71c090b0a3a5d5077779e7be17c096d9d5,https://modelscope.cn/models/earlab/EAR_VAE/resolve/master/pretrained_weight/ear_vae_44k.pyt,https://huggingface.co/earlab/EAR_VAE/resolve/main/pretrained_weight/ear_vae_44k.pyt",
+    "vae,ear_vae/config/model_config.json,665,ef19bcb81717fe1c924316419fc5a7040651e8e3ca47b6e17e29241b6bb36303,https://modelscope.cn/models/earlab/EAR_VAE/resolve/master/config/model_config.json,https://huggingface.co/earlab/EAR_VAE/resolve/main/config/model_config.json"
+  ],
+  "default_resolution_quantize_step": 16
+}

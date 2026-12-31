@@ -1,0 +1,29 @@
+# SimpAI Studio: use Comfy's native Qwen3.5 encoder, including single-image R2V.
+[project]
+name = "magi-2-comfyui"
+version = "0.2.9"
+description = "Run MAGI-2, a 482B video and sound model, on one consumer card: 2-bit weights streamed from RAM and SSD."
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = [
+    "comfy-kitchen>=0.2.42",
+    "transformers>=4.57.6,<5",
+    "diffusers>=0.31.0",
+    "einops>=0.8.0",
+    "imageio[ffmpeg]>=2.37.0",
+    "soundfile>=0.12.1",
+    "pydantic>=2.12.0",
+    "safetensors>=0.4.0",
+    "Pillow>=10.0.0",
+    "huggingface-hub>=0.25.0",
+]
+
+[project.urls]
+Repository = "https://github.com/alisson-anjos/MAGI-2-ComfyUI"
+Weights = "https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI"
+LatentFlow = "https://github.com/alisson-anjos/LatentFlow"
+
+[tool.comfy]
+PublisherId = "alisson-anjos"
+DisplayName = "MAGI-2 ComfyUI"
+Icon = ""

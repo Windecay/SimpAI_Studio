@@ -33,6 +33,8 @@ def image_prompting_excerpt(content, family):
 
 def prompt_target_key(backend_engine, task_method, target_text):
     haystack = f"{backend_engine} {task_method} {target_text}".lower()
+    if re.search(r"(?<![a-z0-9])magi[ ._-]?2(?![a-z0-9])", haystack):
+        return "magi2"
     if re.search(r"\bideogram[ ._-]?4[._-]?6", haystack):
         return "ideogram46"
     if re.search(r"p[ ._-]?h3[ ._-]?image", haystack):
@@ -71,6 +73,8 @@ def prompt_target_key(backend_engine, task_method, target_text):
 
 
 def prompt_skill_docs_for_target(key):
+    if key == "magi2":
+        return {"default": {"en": ["magi2_prompting_en.md"], "cn": ["magi2_prompting_cn.md"]}}
     if key == "ideogram46":
         return {"default": {"en": ["ideogram46_prompting_en.md"], "cn": ["ideogram46_prompting_cn.md"]}}
     if key == "moss_reference":

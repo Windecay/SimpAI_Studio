@@ -1,0 +1,11 @@
+# SimpAI Studio: the native Comfy Qwen3.5 path runs on the Studio 4.x environment.
+transformers>=4.57.6,<5
+comfy-kitchen>=0.2.42
+diffusers>=0.31.0
+einops>=0.8.0
+imageio[ffmpeg]>=2.37.0
+soundfile>=0.12.1
+pydantic>=2.12.0
+safetensors>=0.4.0
+Pillow>=10.0.0
+huggingface-hub>=0.25.0

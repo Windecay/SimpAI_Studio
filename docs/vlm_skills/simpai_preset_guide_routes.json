@@ -10,6 +10,13 @@
   "default_routes": ["overview"],
   "routes": [
     {
+      "key": "magi2",
+      "title": {"en": "MAGI-2 Video", "cn": "MAGI-2 视频"},
+      "priority": 980,
+      "keywords": ["magi-2", "magi2", "magi 2", "magi2_qtip", "magi2_dmd2"],
+      "sections": ["MAGI-2 Video"]
+    },
+    {
       "key": "ideogram46",
       "title": {"en": "Ideogram 4.6", "cn": "Ideogram 4.6"},
       "priority": 980,
