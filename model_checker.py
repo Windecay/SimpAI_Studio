@@ -4540,7 +4540,7 @@ packages["qwen3_asr_06b_package"] = {
 packages["magi2_package"] = {
     "id": 67,
     "name": "[67]MAGI-2 文生视频、首帧图生和全能参考模型包",
-    "note": "单文件 QTIP 2bit，含音视频解码、首帧与参考图编码、DMD v3 快速档和动漫 v2 专家风格。其他风格按需下载到 style_models\\magi2-profiles。建议使用高速 NVMe。|显存需求：★★★ 速度：★",
+    "note": "单文件 QTIP 2bit，含音视频解码、首帧与参考图编码、DMD v3 快速档、INT8 Refiner 补帧放大模型及单步 LoRA、动漫 v2 专家风格。其他风格按需下载到 style_models\\magi2-profiles。建议使用高速 NVMe。|显存需求：★★★ 速度：★",
     "files": [
         "diffusion_models,magi2_qtip_2bit.safetensors,137270249600,b04a9b47def13389c554f50eee032012e999ada9c9e2eada3140543764373eb2,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/magi2_qtip_2bit.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/magi2_qtip_2bit.safetensors",
         "diffusion_models,audio_latent_stats.safetensors,672,5a8b278f115f7dc8e4ef2a3a6b3e49037e380383d6c8f2d9e715eaa44098ff2d,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/audio_latent_stats.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/audio_latent_stats.safetensors",
@@ -4552,7 +4552,9 @@ packages["magi2_package"] = {
         "vae,ear_vae/pretrained_weight/ear_vae_44k.pyt,591453838,0362dc7e96566869747dbe079b0a6d71c090b0a3a5d5077779e7be17c096d9d5,https://modelscope.cn/models/earlab/EAR_VAE/resolve/master/pretrained_weight/ear_vae_44k.pyt,https://huggingface.co/earlab/EAR_VAE/resolve/main/pretrained_weight/ear_vae_44k.pyt",
         "vae,ear_vae/config/model_config.json,665,ef19bcb81717fe1c924316419fc5a7040651e8e3ca47b6e17e29241b6bb36303,https://modelscope.cn/models/earlab/EAR_VAE/resolve/master/config/model_config.json,https://huggingface.co/earlab/EAR_VAE/resolve/main/config/model_config.json",
         "vae,Wan2.2_VAE.pth,2818839170,20eb789667fa5e60e7516bf509512f6cb61f01b0aa0695eadaea930c13892b36,https://modelscope.cn/models/Wan-AI/Wan2.2-TI2V-5B/resolve/master/Wan2.2_VAE.pth,https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B/resolve/main/Wan2.2_VAE.pth",
-        "loras,magi2_dmd2_v3_4-6step_WIP_g0042.safetensors,113280072,585b6825aece1ddd41f399cbbce8c6ce0b1e72c09ab2717adb2a31f92e521091,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors"
+        "loras,magi2_dmd2_v3_4-6step_WIP_g0042.safetensors,113280072,585b6825aece1ddd41f399cbbce8c6ce0b1e72c09ab2717adb2a31f92e521091,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors",
+        "diffusion_models,magi2_refiner_int8_convrot.safetensors,7010257912,e215a61656fee506b52c2ab89ced424d2d208f49ffb8c102f04ae177f3c0aa8d,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/magi2_refiner/magi2_refiner_int8_convrot.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/magi2_refiner/magi2_refiner_int8_convrot.safetensors",
+        "loras,magi2_refiner_distill_1step_lora.safetensors,1175492664,4357ab97e3a4414114607572671a3df679619ba685ee05b9c33f06b32f768650,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/loras/magi2_refiner_distill_1step_lora.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_refiner_distill_1step_lora.safetensors"
     ],
     "info_links": [
         "https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI",

@@ -3389,8 +3389,8 @@
         }
       ],
       "keyPoint": {
-        "en": "12.5 → 25 fps is the trained setting. Sampling at 25 fps costs more; with Refiner it gives experimental 50 fps. Duration follows the frame grid. Download Refiner only if needed.",
-        "cn": "推荐 12.5 → 25 帧/秒。开启基础 25 帧/秒会增加采样开销，再开补帧则输出 50 帧/秒（实验）。实际时长受帧数取整影响。补帧模型按需下载。"
+        "en": "12.5 → 25 fps is the trained setting. Sampling at 25 fps costs more; with Refiner it gives experimental 50 fps. Duration follows the frame grid. Model package 67 includes the INT8 Refiner and its one-step LoRA. Individual presets only require them when interpolation is enabled.",
+        "cn": "推荐 12.5 → 25 帧/秒。开启基础 25 帧/秒会增加采样开销，再开补帧则输出 50 帧/秒（实验）。实际时长受帧数取整影响。67 号模型包已含 INT8 Refiner 和配套的单步 LoRA。单独使用预置时，仅开启补帧才需要这两个文件。"
       },
       "notes": [
         {
@@ -3435,8 +3435,8 @@
         }
       ],
       "keyPoint": {
-        "en": "12.5 → 25 fps is the trained setting. Sampling at 25 fps costs more; with Refiner it gives experimental 50 fps. Duration follows the frame grid. Download Refiner only if needed.",
-        "cn": "推荐 12.5 → 25 帧/秒。开启基础 25 帧/秒会增加采样开销，再开补帧则输出 50 帧/秒（实验）。实际时长受帧数取整影响。补帧模型按需下载。"
+        "en": "12.5 → 25 fps is the trained setting. Sampling at 25 fps costs more; with Refiner it gives experimental 50 fps. Duration follows the frame grid. Model package 67 includes the INT8 Refiner and its one-step LoRA. Individual presets only require them when interpolation is enabled.",
+        "cn": "推荐 12.5 → 25 帧/秒。开启基础 25 帧/秒会增加采样开销，再开补帧则输出 50 帧/秒（实验）。实际时长受帧数取整影响。67 号模型包已含 INT8 Refiner 和配套的单步 LoRA。单独使用预置时，仅开启补帧才需要这两个文件。"
       },
       "notes": [
         {
@@ -3481,8 +3481,8 @@
         }
       ],
       "keyPoint": {
-        "en": "12.5 → 25 fps is the trained setting. Sampling at 25 fps costs more; with Refiner it gives experimental 50 fps. Duration follows the frame grid. Download Refiner only if needed.",
-        "cn": "推荐 12.5 → 25 帧/秒。开启基础 25 帧/秒会增加采样开销，再开补帧则输出 50 帧/秒（实验）。实际时长受帧数取整影响。补帧模型按需下载。"
+        "en": "12.5 → 25 fps is the trained setting. Sampling at 25 fps costs more; with Refiner it gives experimental 50 fps. Duration follows the frame grid. Model package 67 includes the INT8 Refiner and its one-step LoRA. Individual presets only require them when interpolation is enabled.",
+        "cn": "推荐 12.5 → 25 帧/秒。开启基础 25 帧/秒会增加采样开销，再开补帧则输出 50 帧/秒（实验）。实际时长受帧数取整影响。67 号模型包已含 INT8 Refiner 和配套的单步 LoRA。单独使用预置时，仅开启补帧才需要这两个文件。"
       },
       "notes": [
         {
