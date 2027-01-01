@@ -24,8 +24,9 @@ uses `high_level_description` and may include `style_description` and
 `style_change_instructions` and `style_that_stay_the_same` in
 `instruction_caption`. Use `type` and `desc` for items in edit instruction lists.
 
-Magic Prompt expands natural language locally by default. A structured caption
-passes through unchanged. Turn expansion off under Models for text-to-image,
-or under Advanced Parameters for editing. Check the output lettering and layout, especially with several
-lines or dense text. For a broad style or color change, use Global Edit or turn
-off Snapback. Use the Original size to apply Snapback.
+Magic Prompt is off by default. For text-to-image, select Magic Prompt under
+Models to enable it. For editing, enable it manually under Advanced Parameters.
+A structured caption passes through unchanged even when expansion is enabled.
+Check the output lettering and layout, especially with several lines or dense
+text. For a broad style or color change, use Global Edit or turn off Snapback.
+Use the Original size to apply Snapback.

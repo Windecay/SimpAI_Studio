@@ -46,7 +46,7 @@
         "scene_switch_option3", "scene_switch_option4", "scene_refiner_model"
       ],
       "switch_option1_title": "Magic Prompt",
-      "switch_option1": true,
+      "switch_option1": false,
       "switch_option2_title": "Snapback",
       "switch_option2": {
         "Ideogram Local Edit": true,

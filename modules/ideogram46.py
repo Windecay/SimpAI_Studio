@@ -49,5 +49,5 @@ def magic_prompt_enabled(params, task_method):
     if params.get("switch_option1") is not None:
         return params["switch_option1"]
     if method_key(task_method) == TEXT_TO_IMAGE:
-        return params.get("pe_model", MAGIC_PROMPT_LORA) == MAGIC_PROMPT_LORA
-    return method_key(task_method) == EDIT
+        return params.get("pe_model") == MAGIC_PROMPT_LORA
+    return False

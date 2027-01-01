@@ -13,7 +13,7 @@
     "available_aspect_ratios_selection": "Ideogram",
     "backend_params": {
       "task_method": "ideogram46_t2i_cn",
-      "pe_model": "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"
+      "pe_model": "None"
     },
     "resolution_control": {
       "mode": "standard",
