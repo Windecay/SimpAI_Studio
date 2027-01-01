@@ -181,6 +181,17 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0, rows=None):
         order, exact = _spark_order(valid, q.device)
         if exact + 4 * BLOCK >= valid:
             mode = exact_mode()
+    if mode == "Mamad Attention":
+        from . import mamad_attention as _ma
+
+        if rows is not None and rows != valid:
+            mode = "Flash H8"
+        elif not _ma.usable(q.device):
+            _tell_once("Mamad Attention requires an NVIDIA RTX 30/40/50 or A100 GPU; falling back to Flash H8.")
+            mode = "Flash H8"
+        else:
+            out = q if over_queries.get() else torch.empty_like(q)
+            return _ma.attention(q, k, v, sinks, valid, out=out)
     if mode == "Kitchen Attention":
         import comfy_kitchen as ck
     if mode == "SageAttention":

@@ -1,6 +1,4 @@
-"""Keeps the locked experts in RAM after a video, so the next one does not read and lock 100 GB again.
-
-Only packs that the card can read by itself are worth keeping. They belong to one model: another one drops them."""
+"""Keep one model's expert weights across successful runs without retaining file mappings."""
 
 from __future__ import annotations
 
@@ -11,6 +9,10 @@ Pack = dict[str, "Tensor | None"]
 _packs: dict[tuple[str, int], Pack] = {}
 # EntroPack exact-pinned slab caches kept across videos: (model_dir_str -> (ram_cache, non_moe_cpu, meta_cache))
 _ep_state: dict[str, tuple[dict, dict, dict]] = {}
+
+
+class OwnedPack(dict):
+    """All tensors own their CPU buffers and remain valid after the model file closes."""
 
 
 def _size(pack: Pack) -> int:
@@ -28,9 +30,14 @@ def held() -> int:
 
 def put(model: str, packs: dict[int, Pack]) -> None:
     """Call it before the file of the model is closed."""
+    if not KEEP:
+        return
     for layer, pack in packs.items():
+        if isinstance(pack, OwnedPack):
+            _packs[(model, layer)] = pack
+            continue
         main = pack.get("gu_q")
-        if KEEP and main is not None and main.is_pinned():
+        if main is not None and main.is_pinned():
             # the small tensors are windows on the file, which closes after the video: reading them then would crash
             _packs[(model, layer)] = {k: t if t is None or t.is_pinned() else t.clone() for k, t in pack.items()}
 

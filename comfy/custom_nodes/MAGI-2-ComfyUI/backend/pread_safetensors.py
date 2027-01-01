@@ -14,6 +14,7 @@ direct path to ``model.safetensors.index.json``), routing every key to its backi
 from __future__ import annotations
 
 import ctypes
+import io
 import json
 import math
 import mmap
@@ -287,7 +288,7 @@ def _touch_pages(libc, ptr: int, size: int) -> None:
         job.result()
 
 
-def _alloc_exact_pinned_u8(nbytes: int, pin_memory: bool = True) -> torch.Tensor:
+def _alloc_exact_pinned_u8(nbytes: int, pin_memory: bool = True, *, populate: bool = False) -> torch.Tensor:
     """Allocate exact-size page-aligned pinned uint8 buffer without PyTorch 2.x power-of-2 bloat."""
     global _EXACT_PIN_WARNED
     need = int(nbytes)
@@ -307,7 +308,7 @@ def _alloc_exact_pinned_u8(nbytes: int, pin_memory: bool = True) -> torch.Tensor
                 )
                 if ptr and ptr != _MMAP_MAP_FAILED:
                     ptr_int = int(ptr)
-                    if FILL_FIRST:
+                    if populate or FILL_FIRST:
                         _touch_pages(libc, ptr_int, alloc_bytes)
                     torch.cuda.current_device()
                     err = int(cudart.cudaHostRegister(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), 0))
@@ -362,7 +363,7 @@ def _empty_pinned(shape, dtype: torch.dtype, pin_memory: bool) -> torch.Tensor:
     return torch.empty(shape, dtype=dtype, device="cpu")
 
 
-def alloc_exact_pinned(shape, dtype: torch.dtype, pin_memory: bool = True) -> torch.Tensor:
+def alloc_exact_pinned(shape, dtype: torch.dtype, pin_memory: bool = True, *, populate: bool = False) -> torch.Tensor:
     """Allocate a pinned CPU tensor avoiding PyTorch's power-of-2 pinned-RAM over-allocation (>= 16 MiB)."""
     numel = math.prod(shape) if shape else 1
     if numel <= 0:
@@ -374,7 +375,7 @@ def alloc_exact_pinned(shape, dtype: torch.dtype, pin_memory: bool = True) -> to
         and (sys.platform == "linux" or os.name == "nt")
         and torch.cuda.is_available()
     ):
-        u8 = _alloc_exact_pinned_u8(nbytes, pin_memory=True)
+        u8 = _alloc_exact_pinned_u8(nbytes, pin_memory=True, populate=populate)
         return u8.view(dtype).reshape(shape)
     return _empty_pinned(shape, dtype, pin_memory)
 
@@ -647,12 +648,11 @@ class _SingleSafetensors:
                 if n > 0:
                     mv[done : done + n] = chunk
             else:
-                with self._io_lock:
-                    os.lseek(self._fd, offset + done, os.SEEK_SET)
-                    chunk = os.read(self._fd, end - done)
-                n = len(chunk)
-                if n > 0:
-                    mv[done : done + n] = chunk
+                # Windows has no preadv. Fill the tensor without a temporary
+                # bytes object. The reader owns the shared file descriptor.
+                with self._io_lock, io.FileIO(self._fd, "rb", closefd=False) as raw:
+                    raw.seek(offset + done)
+                    n = raw.readinto(mv[done:end])
             if n <= 0:
                 raise RuntimeError(f"Unexpected EOF reading {self.path} at {offset + done}")
             done += n
@@ -992,6 +992,15 @@ class PreadSafetensors:
     def read_tensor_direct(self, name: str, aligned_buf: AlignedPinnedBuffer | None = None) -> torch.Tensor:
         """Read full tensor via 8-thread O_DIRECT (bypasses OS page cache) when available."""
         return self._get_shard(name).read_tensor_direct(name, aligned_buf=aligned_buf)
+
+    def read_tensor_owned(self, name: str) -> torch.Tensor:
+        """Pageable CPU storage that survives close(), including for small or mmap-only shards."""
+        shard = self._get_shard(name)
+        begin, end = shard.header[name]["data_offsets"]
+        if shard.has_direct_io and end - begin >= _DIRECT_MIN_BYTES:
+            # No caller-supplied scratch buffer: the direct read allocates its own storage.
+            return shard.read_tensor_direct(name)
+        return shard.read_tensor(name, "cpu").clone()
 
     def read_slice0_range(
         self,

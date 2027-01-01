@@ -34,6 +34,7 @@ from . import card_memory, long_video
 from .lora import for_size
 from .lora import schedule as lora_schedule
 from .paths import find_audio_stats, find_tokenizer_dir
+from .pread_safetensors import DirectRead
 from .prompt_format import maybe_render_enhancer_json, normalize_r2v_tags
 from .qwen_w4a8 import W4A8JointTextEncoder
 from .w4a8_ops import (
@@ -70,6 +71,7 @@ class SwapConfig:
     vram_cache_gb: float = 0.0
     direct_io: bool = True
     keep_in_ram: bool = False
+    entropack_compute: str = "BF16 (Exact)"
 
 
 NATIVE_CONFIG = Path(__file__).resolve().parent / "native" / "magi2.json"
@@ -131,6 +133,15 @@ def _get_comfy_mm():
         return mm
     except ImportError:
         return None
+
+
+def _sampling_oom(error: RuntimeError) -> bool:
+    # cudaMallocAsync can surface a CUDA allocation error as AcceleratorError instead
+    # of OutOfMemoryError. Comfy also clears the pending CUDA error before retrying.
+    if isinstance(error, torch.cuda.OutOfMemoryError):
+        return True
+    is_oom = getattr(_get_comfy_mm(), "is_oom", None)
+    return bool(is_oom and is_oom(error))
 
 
 def get_device() -> torch.device:
@@ -215,6 +226,7 @@ def resolve_swap(swap: SwapConfig, device: torch.device) -> tuple[float, int, in
                 free_gb = 16.0
     if device.type == "cuda":
         free_gb = min(free_gb, card_memory.free_gb(device))
+        print(f"[MAGI2-W4A8] Auto: {free_gb:.2f} GiB available for tier selection", flush=True)
     if free_gb < 14.0:
         return 0.0, 16, 512, 256
     if free_gb < 20.0:
@@ -303,14 +315,12 @@ def merge_conds(base: dict | None, extra: dict) -> dict:
 
 
 def _native_reference_image(path: str) -> torch.Tensor:
-    """Read the same RGB reference as the Wan branch, before its VAE crop."""
-    from comfy.text_encoders.qwen_vl import resize_8bit, smart_resize
-    from .native.references import load_image
+    """Use the same full frame as the Wan VAE, on Qwen's merged 32 px patch grid."""
+    from comfy.text_encoders.qwen_vl import resize_8bit
+    from .native.references import load_image, reference_image_size
 
     image = load_image(path)
-    # 16 px patches merged 2x2. Use Qwen3.5's minimum and Comfy's lower
-    # process_qwen2vl_images ceiling so it won't resize the grid a second time.
-    h, w = smart_resize(image.height, image.width, 32, 65536, 12845056)
+    w, h = reference_image_size(*image.size, multiple=32)
     pixels = torch.from_numpy(np.array(image)).unsqueeze(0).float().div_(255)
     if (h, w) != (image.height, image.width):
         pixels = resize_8bit(pixels, h, w)
@@ -903,6 +913,7 @@ def _make_checkpoint_path(
     ref_latents: dict | None = None,
     loras: list | None = None,
     guide_audio: torch.Tensor | None = None,
+    profile: str = "",
 ) -> Path:
     h = hashlib.sha256()
     h.update(
@@ -940,6 +951,8 @@ def _make_checkpoint_path(
                 h.update(f"|lora={lpath}:{float(lstr):g}".encode())
             else:
                 h.update(f"|lora={item!r}".encode())
+    if profile:  # steps made with another style must not be continued
+        h.update(f"|profile={profile}".encode())
     base = Path(checkpoint_dir) if checkpoint_dir else _default_checkpoint_dir()
     base.mkdir(parents=True, exist_ok=True)
     return base / f"magi2_ckpt_{h.hexdigest()[:16]}.pt"
@@ -951,6 +964,7 @@ def _save_step_checkpoint(
     videos_cpu: list[torch.Tensor],
     audios_cpu: list[torch.Tensor],
     meta: dict,
+    solvers=(),
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -961,6 +975,8 @@ def _save_step_checkpoint(
         "audios": [a.detach().cpu().contiguous() for a in audios_cpu],
         "meta": dict(meta),
     }
+    if solvers:
+        payload["unipc"] = [solver.state for solver in solvers]
     torch.save(payload, str(tmp))
     os.replace(str(tmp), str(path))
 
@@ -971,6 +987,8 @@ def _load_step_checkpoint(
     batch_n: int,
     video_shape: tuple[int, ...],
     audio_shape: tuple[int, ...],
+    solvers=(),
+    device=None,
 ) -> tuple[int, list[torch.Tensor], list[torch.Tensor]] | None:
     if not path.is_file():
         return None
@@ -992,6 +1010,13 @@ def _load_step_checkpoint(
             return None
         if any(tuple(a.shape) != tuple(audio_shape) for a in auds):
             return None
+        if solvers:
+            states = payload.get("unipc", [])
+            if len(states) != len(solvers):
+                return None
+            restored = [{k: v.to(device) if torch.is_tensor(v) else v for k, v in state.items()} for state in states]
+            for solver, state in zip(solvers, restored):
+                solver.state = state
         return step_done, vids, auds
     except Exception:
         return None
@@ -1001,6 +1026,11 @@ def _latent_preview_rgb(frame_chw: torch.Tensor) -> Image.Image:
     """Zero-VRAM deterministic latent-to-RGB fallback preview for [C, H, W] video latent."""
     f = frame_chw.detach().float().cpu()
     c, lh, lw = f.shape
+    if c == 48:
+        from .film import _colours, _size
+        rgb = _colours(f[:, None])[0]
+        height, width = _size(lh, lw)
+        return Image.fromarray((rgb * 255).round().byte().numpy()).resize((width, height), Image.Resampling.BICUBIC)
     # Group channels into 3 balanced bands and normalize per-channel robustly (2nd..98th percentile)
     b1 = max(1, c // 3)
     b2 = max(b1 + 1, (2 * c) // 3)
@@ -1022,38 +1052,22 @@ def _render_step_preview(
     step_num: int,
     out_dir: str | Path | None = None,
 ) -> Image.Image:
-    """Render an early preview frame (TurboVAED when >= 3 GiB VRAM free, else zero-VRAM latent RGB)."""
-    t_mid = max(0, int(x0_video_chw.shape[1]) // 2)
-    frame_c1hw = x0_video_chw[:, t_mid : t_mid + 1].detach()
-    img: Image.Image | None = None
+    """Send a standard Comfy preview without loading the full video VAE during sampling."""
+    from .film import _sharp
 
-    if device.type == "cuda":
+    mid = x0_video_chw.shape[1] // 2
+    img = None
+    # Include a short lead-in for the causal tiny decoder, regardless of clip length.
+    if device.type == "cuda" and torch.cuda.mem_get_info(device)[0] >= 1024**3:
         try:
-            free_b, _ = torch.cuda.mem_get_info(device)
-            if free_b >= 3 * (1024**3):
-                from .paths import resolve_asset
-
-                ensure_magi2_imports(code_dir)
-
-                vid_dec = resolve_asset("video_decoder", "auto")
-                turbo = None
-                try:
-                    turbo = _video_decoder(vid_dec, device)
-                    with torch.inference_mode():
-                        px = turbo.decode(frame_c1hw.unsqueeze(0).to(device=device, dtype=torch.bfloat16))
-                    # px: [1, 3, T_out, H, W] in [-1, 1]
-                    fr = ((px[0, :, 0].float().clamp(-1.0, 1.0) + 1.0) * 127.5).round().to(torch.uint8)
-                    arr = fr.permute(1, 2, 0).cpu().numpy()
-                    img = Image.fromarray(arr, mode="RGB")
-                finally:
-                    if turbo is not None:
-                        del turbo
-                    torch.cuda.empty_cache()
-        except Exception:
-            img = None
-
+            window = x0_video_chw[:, max(0, mid - 2):mid + 1].detach()
+            frames = _sharp(window.to(device))
+            if frames is not None:
+                img = Image.fromarray((frames[-1] * 255).round().byte().numpy())
+        except Exception as exc:
+            print(f"[MAGI-2] Tiny preview unavailable, using latent RGB: {exc}", flush=True)
     if img is None:
-        img = _latent_preview_rgb(frame_c1hw[:, 0])
+        img = _latent_preview_rgb(x0_video_chw[:, mid])
 
     if out_dir is not None:
         try:
@@ -1078,45 +1092,13 @@ def _render_batch_preview(
         return _render_step_preview(x0_videos[0], code_dir, device, step_num, out_dir=out_dir)
 
     tiles: list[Image.Image] = []
-    turbo = None
-    try:
-        if device.type == "cuda":
-            try:
-                free_b, _ = torch.cuda.mem_get_info(device)
-                if free_b >= 3 * (1024**3):
-                    from .paths import resolve_asset
-
-                    ensure_magi2_imports(code_dir)
-
-                    vid_dec = resolve_asset("video_decoder", "auto")
-                    turbo = _video_decoder(vid_dec, device)
-            except Exception:
-                turbo = None
-
-        for idx, x0_v in enumerate(x0_videos):
-            t_mid = max(0, int(x0_v.shape[1]) // 2)
-            frame_c1hw = x0_v[:, t_mid : t_mid + 1].detach()
-            img: Image.Image | None = None
-            if turbo is not None:
-                try:
-                    with torch.inference_mode():
-                        px = turbo.decode(frame_c1hw.unsqueeze(0).to(device=device, dtype=torch.bfloat16))
-                    fr = ((px[0, :, 0].float().clamp(-1.0, 1.0) + 1.0) * 127.5).round().to(torch.uint8)
-                    img = Image.fromarray(fr.permute(1, 2, 0).cpu().numpy(), mode="RGB")
-                except Exception:
-                    img = None
-            if img is None:
-                img = _latent_preview_rgb(frame_c1hw[:, 0])
-            draw = ImageDraw.Draw(img)
-            lbl = f"#{idx} s={seeds[idx]}"
-            draw.rectangle((4, 4, 8 + len(lbl) * 7, 22), fill=(0, 0, 0))
-            draw.text((8, 7), lbl, fill=(255, 255, 0))
-            tiles.append(img)
-    finally:
-        if turbo is not None:
-            del turbo
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
+    for idx, x0_v in enumerate(x0_videos):
+        img = _render_step_preview(x0_v, code_dir, device, step_num)
+        draw = ImageDraw.Draw(img)
+        lbl = f"#{idx} s={seeds[idx]}"
+        draw.rectangle((4, 4, 8 + len(lbl) * 7, 22), fill=(0, 0, 0))
+        draw.text((8, 7), lbl, fill=(255, 255, 0))
+        tiles.append(img)
 
     n_b = len(tiles)
     cols = math.ceil(math.sqrt(n_b))
@@ -1197,9 +1179,13 @@ def sample_latents(
     local_seconds: tuple[float, float, int] | None = None,
     small_steps: list[tuple[int, float]] | None = None,
     vae_path: str | Path | None = None,
+    *,
+    direct_read: DirectRead | None = None,
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2.
 
+    ``direct_read``: optional PreadSafetensors callback for direct reads of the main
+    streaming model only. EntroPack, buffered reads and auxiliary models bypass it.
     ``guide_audio``: result of ``encode_guide_audio``; its latents stay clean, so the video follows that sound.
     ``film_cb(step, video_x0)``: called after every step with the clip as it looks so far, [C, T, H, W].
     ``plan_cb(dict)``: called once before the first step with the memory settings of this run.
@@ -1260,6 +1246,15 @@ def sample_latents(
 
     sigmas_sched = build_video_sigmas(int(steps), scheduler=scheduler, video_shift=float(video_shift), sigmas_override=sigmas)
     eff_steps = max(1, int(sigmas_sched.numel()) - 1)
+    from . import unipc_rf
+    use_unipc = sampler is None and sampler_name in (unipc_rf.NAME, unipc_rf.SHIFTED)
+    if use_unipc:
+        if sigmas is not None or scheduler != "magi2_shifted":
+            raise ValueError(f"{sampler_name} requires magi2_shifted. Disconnect SIGMAS.")
+        if sampler_name == unipc_rf.SHIFTED:
+            sigmas_sched, shifted_audio = unipc_rf.shifted_pair(eff_steps, video_shift, audio_shift, loras)
+        else:
+            sigmas_sched = unipc_rf.schedule(eff_steps, float(video_shift))
     use_official_euler = (
         sampler is None
         and sigmas is None
@@ -1269,10 +1264,24 @@ def sample_latents(
         and abs(float(audio_shift) - float(ec.audio_shift)) < 1e-6
     )
 
+    use_native = use_official_euler or use_unipc
     prompt_texts = list(cond.get("texts") or [cond["text"]])
     per_prompt_batch = max(1, int(batch_size))
     clip_prompt_idx = [u for u in range(len(prompt_texts)) for _ in range(per_prompt_batch)]
     batch_n = len(clip_prompt_idx)
+    solvers = [unipc_rf.UniPC2() for _ in range(2 * batch_n)] if use_unipc else []
+
+    def native_times():
+        if use_unipc and sampler_name == unipc_rf.SHIFTED:
+            return sigmas_sched, shifted_audio
+        if use_unipc:
+            from .samplers import coupled_audio_sigma
+            audio = [coupled_audio_sigma(float(v), video_shift, audio_shift)[0] for v in sigmas_sched]
+            return sigmas_sched, torch.tensor(audio, dtype=torch.float64)
+        from .native.sampling import _shift
+        times = lora_schedule(loras, eff_steps)
+        return _shift(times, float(video_shift)), _shift(times, float(audio_shift))
+
     if batch_n > 16:
         raise ValueError(
             f"Total batch size (num_prompts={len(prompt_texts)} x batch_size={per_prompt_batch} = {batch_n}) exceeds 16."
@@ -1288,7 +1297,7 @@ def sample_latents(
         f"steps={eff_steps}, sampler={'custom' if sampler is not None else sampler_name}, "
         f"scheduler={'custom' if sigmas is not None else scheduler} (v_shift={video_shift:g}, a_shift={audio_shift:g}), "
         f"top_k={top_k}, seed={seed}, batch={batch_n}, prompts={len(prompt_texts)}, cache={cache_mode} | preset={swap.vram_preset} "
-        f"(vram_cache={vram_cache_gb:.0f}G, ram_cache={swap.ram_cache_gb:.0f}G, epb={epb}, chunk={tchunk})",
+        f"(initial_cache={vram_cache_gb:.0f}G, ram_cache={swap.ram_cache_gb:.0f}G, epb={epb}, chunk={tchunk})",
         flush=True,
     )
 
@@ -1304,26 +1313,36 @@ def sample_latents(
 
     from .entropack_ops import EntroPackMagi2Wrapper, is_entropack_dir
 
+    from . import mhc_cache
+
     _is_ep = is_entropack_dir(model_path)
+    profile = model_bundle.get("experts_profile")
+    if profile is not None:
+        from .entropack_dynamic import is_dynamic_entropack_dir
+        from .experts_profile import expert_order
+
+        if is_dynamic_entropack_dir(model_path):
+            raise ValueError("Experts profiles do not work with a folder that mixes several EntroPack sizes. Choose one EntroPack model.")
+        profile.order = expert_order(model_path)
+    if _is_ep and cache_mode not in ("Off (Exact)", "mHC Cache"):
+        print("[MAGI2-W4A8] Balanced, Fast and Turbo do not work with EntroPack models: this video is made in Exact mode", flush=True)
+        cache_mode = "Off (Exact)"
+    if cache_mode == "mHC Cache":
+        mhc_cache.check_settings(_is_ep, use_native, eff_steps, batch_n, bool(small_steps), bool(loras), f"{sampler_name}, {scheduler}")
     if show_simulations and sim_cb is not None and not _is_ep:
-        import os
         import time as _time
         from .entropack_telemetry import EntroPackTelemetry
 
-        _ram_avail = 0
-        try:
-            with open("/proc/meminfo", "r", encoding="utf-8") as _mf:
-                for _ln in _mf:
-                    if _ln.startswith("MemAvailable:"):
-                        _ram_avail = int(_ln.split()[1]) * 1024
-                        break
-        except OSError:
-            pass
+        from . import advisor as _advisor
+        _ram_tot_gb, _ram_avail_gb = _advisor._detect_ram()
+        _ram_tot = int(round(_ram_tot_gb * (1024**3)))
+        _ram_avail = int(round(_ram_avail_gb * (1024**3)))
         _v_free = 0
+        _v_tot = 0
         _cc_i8 = False
         _dev_name = "GPU"
         if device.type == "cuda" and torch.cuda.is_available():
-            _v_free = int(torch.cuda.mem_get_info(device)[0])
+            _v_free, _v_tot = (int(x) for x in torch.cuda.mem_get_info(device))
             _p = torch.cuda.get_device_properties(device)
             _dev_name = _p.name
             _cc_i8 = (int(_p.major), int(_p.minor)) >= (8, 0)
@@ -1343,7 +1362,11 @@ def sample_latents(
             total_steps=eff_steps,
             total_layers=total_layers,
             moe_total_bytes=_est_b,
+            model_name=Path(model_path).name,
+            model_size_bytes=_est_b,
+            ram_total_bytes=_ram_tot,
             ram_available_bytes=_ram_avail,
+            vram_total_bytes=_v_tot,
             vram_free_bytes=_v_free,
             supports_int8_tc=_cc_i8,
             ping_pong_enabled=True,
@@ -1375,9 +1398,12 @@ def sample_latents(
 
     from . import kept_ram, pread_safetensors, w4a8_ops
 
-    kept_ram.KEEP = w4a8_ops.LOCK_RAM = pread_safetensors.FILL_FIRST = bool(swap.keep_in_ram)
+    kept_ram.KEEP = bool(swap.keep_in_ram)
+    w4a8_ops.LOCK_RAM = pread_safetensors.FILL_FIRST = kept_ram.KEEP and os.name != "nt"
     if not swap.keep_in_ram:
         kept_ram.drop()
+    elif os.name == "nt" and not _is_ep:
+        print("[MAGI2-W4A8] QTIP expert cache: pageable RAM, pinned transfer buffers only", flush=True)
     joined = batch_n > 1 and cache_mode == "Off (Exact)"  # all clips in one pass, see clips.py
     if _is_ep:
         wrapper = EntroPackMagi2Wrapper(
@@ -1396,7 +1422,10 @@ def sample_latents(
             show_simulations=bool(show_simulations),
             sim_cb=sim_cb,
             direct_io=swap.direct_io,
+            entropack_compute=swap.entropack_compute,
         )
+        if cache_mode == "mHC Cache":
+            wrapper.stream_cache = mhc_cache.StreamCache(eff_steps)
     else:
         wrapper = StreamingMagi2Wrapper(
             model,
@@ -1412,6 +1441,7 @@ def sample_latents(
             interrupt_cb=check_interrupted,
             layer_progress_cb=_on_layer,
             direct_io=swap.direct_io,
+            direct_read=direct_read,
             cache_mode=cache_mode,
             total_steps=eff_steps,
             batch_size=1 if joined else batch_n,
@@ -1419,6 +1449,7 @@ def sample_latents(
             progressive_experts_dir=model_bundle.get("progressive_experts_dir"),
             progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
         )
+    wrapper.profile = profile
 
     from .attention import layout, local_parts, sparse_now
     refs_rows = [0]
@@ -1434,16 +1465,31 @@ def sample_latents(
 
     def _use_less_memory(error: Exception | None = None) -> bool:
         """The card is full: keep the finished steps and prepare to repeat only this one."""
+        nonlocal cache_mode
+        if device.type == "cuda":
+            print(f"[MAGI2-W4A8] OOM before recovery: step={step_counter[0] + 1}, "
+                  f"torch allocated/peak={torch.cuda.memory_allocated(device) / 2**30:.2f}/"
+                  f"{torch.cuda.max_memory_allocated(device) / 2**30:.2f} GiB, "
+                  f"reserved/peak={torch.cuda.memory_reserved(device) / 2**30:.2f}/"
+                  f"{torch.cuda.max_memory_reserved(device) / 2**30:.2f} GiB", flush=True)
         if swap.vram_preset == "Manual" or (batch_n != 1 and not joined) or rescues[0] == 2:
             return False
         if error is not None:
             print(f"[MAGI2-W4A8] {str(error).splitlines()[0]}", flush=True)
-        had_cache = _is_ep and wrapper.vram_cache_bytes > 0
+        had_copy = _is_ep and wrapper.stream_cache is not None
+        if had_copy:
+            wrapper.stream_cache, cache_mode = None, "Off (Exact)"
+            print("[MAGI2-W4A8] mHC Cache is off for the rest of this video: its copy does not fit on the card", flush=True)
+        had_cache = (_is_ep or dynamic_cache) and wrapper.vram_cache_bytes > 0
         wrapper.free_card()
         if had_cache:  # often enough, and working memory in RAM costs 10 s and more in every step
             gc.collect()
             torch.cuda.empty_cache()
             print(f"[MAGI2-W4A8] The card is full. Step {step_counter[0] + 1} starts again without model parts on the card; the finished steps are kept", flush=True)
+            return True
+        if had_copy:
+            gc.collect()
+            torch.cuda.empty_cache()
             return True
         rescues[0] += 1
         if rescues[0] == 1 and joined:
@@ -1469,12 +1515,14 @@ def sample_latents(
         if local is not None:  # the first steps decide what is in the picture: there the whole video has to agree
             local_parts.set(None if sparse or step_counter[0] < small_count + local_seconds[2] else local)
         out = None
+        step_ticks = ticks[0]
         while out is None:
             try:
                 out = run_model[0](*args, **kwargs)
-            except torch.cuda.OutOfMemoryError as exc:
-                if not _use_less_memory(exc):
+            except RuntimeError as exc:
+                if not _sampling_oom(exc) or not _use_less_memory(exc):
                     raise
+                ticks[0] = step_ticks
         step_counter[0] += 1
         print(f"[MAGI2-W4A8] Step {step_counter[0]:02d}/{steps:02d} in {time.time() - t_s:.1f}s | {mem_str(device)}", flush=True)
         return out
@@ -1487,8 +1535,8 @@ def sample_latents(
         while out is None:
             try:
                 out = run_clips[0](hiddens, ropes, ctxs)
-            except torch.cuda.OutOfMemoryError:
-                if not _use_less_memory():
+            except RuntimeError as exc:
+                if not _sampling_oom(exc) or not _use_less_memory(exc):
                     raise
         return out
 
@@ -1525,8 +1573,8 @@ def sample_latents(
         step_grids = small_start.grids(grid, small_steps, eff_steps)
         small_count = sum(g != grid for g in step_grids)
     if small_count:
-        if not use_official_euler or batch_n > 1:
-            raise ValueError("Grow works with sampler_name euler, scheduler magi2_shifted, the default shifts, one prompt and batch_size 1.")
+        if not use_native or batch_n > 1:
+            raise ValueError("Grow works with euler or UniPC2 BH2, scheduler magi2_shifted, the default shifts, one prompt and batch_size 1.")
         save_resume_checkpoint = False
         for g in dict.fromkeys(step_grids):
             step_seqs[g] = clip_seqs[0] if g == grid else Sequence(
@@ -1558,6 +1606,28 @@ def sample_latents(
     seq_lens = [s.valid for s in seqs_unique]
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
     print(f"[MAGI2-W4A8] Denoising {tok_desc} tokens (batch={batch_n}, prompts={len(seqs_unique)}) ...", flush=True)
+    _tel_obj = wrapper.telemetry if _is_ep else _sim_tel
+    if _is_ep:
+        wrapper.reader.long_video = max(seq_lens) > 60000
+    if _tel_obj is not None:
+        _attn_str = str(attention_backend)
+        if _attn_str == "Spark":
+            _attn_str = f"Spark {float(spark_keep_percent):g}% ({spark_warmup})"
+        elif _attn_str == "Similar":
+            _attn_str = f"Similar {float(spark_keep_percent):g}%"
+        _lora_str = ", ".join(
+            f"{Path(item['path']).stem} ({float(item.get('strength', 1.0)):g})"
+            for item in (loras or [])
+            if isinstance(item, dict) and item.get("path") and float(item.get("strength", 1.0)) != 0.0
+        )
+        _grow_str = f"{len(small_steps) + 1} sizes" if small_steps else ""
+        _tel_obj.attention = _attn_str
+        _tel_obj.tokens = int(max(seq_lens))
+        _tel_obj.sampler_name = str(sampler_name)
+        _tel_obj.speed_mode = "Exact" if cache_mode == "Off (Exact)" else str(cache_mode)
+        _tel_obj.lora_summary = _lora_str
+        _tel_obj.profile_summary = "" if profile is None else profile.summary()
+        _tel_obj.grow_summary = _grow_str
     auto = swap.vram_preset != "Manual"
     if local_seconds is not None:
         if batch_n > 1 or cache_mode != "Off (Exact)" or device.type != "cuda":
@@ -1572,6 +1642,15 @@ def sample_latents(
     if device.type == "cuda":
         free_gb = card_memory.free_gb(device)
         card_memory.set_limit(device, free_gb - 0.7)
+    if cache_mode == "mHC Cache" and device.type == "cuda":
+        tokens = max(seq_lens)
+        if not mhc_cache.fits(tokens, memory_needed(tokens), free_gb):
+            # A full card does not always stop with an error: under Windows it goes on in RAM until the computer hangs.
+            cache_mode, wrapper.stream_cache = "Off (Exact)", None
+            print(f"[MAGI2-W4A8] mHC Cache is off for this video: its copy needs {mhc_cache.copy_gb(tokens):.0f} GB more on the card, and together "
+                  f"that is {memory_needed(tokens) + mhc_cache.copy_gb(tokens):.0f} of {free_gb:.0f} GB free. The video is made without it (Exact). "
+                  "For the cache choose a smaller or shorter video, or fewer fps.", flush=True)
+    dynamic_cache = False
     if joined:
         from .clips import JoinedClips
 
@@ -1582,35 +1661,66 @@ def sample_latents(
         run_clips[0] = JoinedClips(model, device, device if on_card else None)
         if not on_card:
             wrapper.keep_ram_free(tokens * 24576 * 2)
-        fitting = min(vram_cache_gb, max(0.0, free_gb - needed - 3.0)) if on_card else 0.0
+        # EntroPack unpacks 64 whole experts at a time, two parts under way. A full card is several times slower.
+        spare = 3.0 + (2.5 if _is_ep else 0.0) + (1.0 if profile is not None else 0.0)
+        fitting = min(vram_cache_gb, max(0.0, free_gb - needed - spare)) if on_card else 0.0
         if auto and device.type == "cuda" and fitting < vram_cache_gb:
             wrapper.set_vram_cache_gb(fitting)
             vram_cache_gb = fitting
         print(f"[MAGI2-W4A8] {batch_n} clips in one pass, {tokens} tokens" + ("" if on_card else f", {state_gb:.0f} GB of working memory in RAM"), flush=True)
     elif auto and device.type == "cuda":
         tokens = max(seq_lens)
+        if cache_mode == "mHC Cache":
+            free_gb -= mhc_cache.copy_gb(tokens)
         fitting = cache_that_fits(vram_cache_gb, free_gb, tokens, batch_n)
         in_ram = batch_n == 1 and cache_mode == "Off (Exact)" and (memory_needed(tokens) > free_gb or local is not None)
+        on_card = False
+        state_gb = 0.0
+        ep_extra = (3.5 if _is_ep else 0.0) + (1.0 if profile is not None else 0.0)
         if in_ram:
             state_gb = tokens * 24576 * 2 / 2**30
-            on_card = long_video.needed_gb(tokens) + state_gb + 2.0 <= free_gb
+            on_card = long_video.needed_gb(tokens) + state_gb + 2.0 + ep_extra <= free_gb
             run_model[0] = long_video.enable(model, device if on_card else None)
             # the common weights of all layers are waited for in every step, so they get the room that is left
-            fitting = min(vram_cache_gb, max(0.0, free_gb - long_video.needed_gb(tokens) - state_gb - 4.0)) if on_card else 0.0
+            fitting = min(vram_cache_gb, max(0.0, free_gb - long_video.needed_gb(tokens) - state_gb - 4.0 - ep_extra)) if on_card else 0.0
             if not on_card:
                 wrapper.keep_ram_free(tokens * 24576 * 2)
             epb, tchunk = min(epb, 64), 4096  # there is room now, and small parts would be slow
             wrapper.set_part_sizes(epb, tchunk)
             print("[MAGI2-W4A8] Long video: computed in parts" + ("" if on_card else f", and {state_gb:.0f} GB of working memory go to RAM. It fits, but every step takes longer"), flush=True)
+        elif (swap.vram_preset == "Auto (Detect GPU)" and not _is_ep and batch_n == 1
+              and cache_mode == "Off (Exact)" and free_gb >= 14.0 and wrapper.supports_dynamic_cache()):
+            # At this point the complete sequence (including references) is known. The GPU tier
+            # still selects kernel and tile sizes, but its fixed cache cap wastes room between tiers.
+            dynamic_cache = True
+            mm = _get_comfy_mm()
+            reserve = max(2.5 if os.name == "nt" else 1.5, getattr(mm, "extra_reserved_memory", lambda: 0)() / 2**30)
+            if profile is not None:
+                reserve += 1.0
+            # card_memory includes this process's allocator pool. Only recycle the unused part.
+            available = max(0.0, free_gb - torch.cuda.memory_allocated(device) / 2**30)
+            work = memory_needed(tokens)
+            fitting = min(78.0, max(0.0, available - work - reserve))
+            print(f"[MAGI2-W4A8] Auto cache: available={available:.2f} GiB, compute={work:.2f} GiB, "
+                  f"reserve={reserve:.2f} GiB, weights={fitting:.2f} GiB", flush=True)
         if _is_ep:  # EntroPack unpacks 64 whole experts at a time, two parts under way
-            fitting = max(0.0, min(fitting, float(int(free_gb - (long_video.needed_gb(tokens) if in_ram else memory_needed(tokens)) - 5.5))))
+            base_vram = (long_video.needed_gb(tokens) + (state_gb if on_card else 0.0)) if in_ram else memory_needed(tokens)
+            prof_extra = 1.0 if profile is not None else 0.0
+            # Leave extra headroom for cudaMallocAsync pool fragmentation and variable-size per-expert slabs.
+            ep_margin = 7.5 + prof_extra + (3.0 if on_card else 0.0)
+            fitting = max(0.0, min(fitting, float(int(free_gb - base_vram - ep_margin))))
+            if in_ram and fitting < 4.0:
+                fitting = 0.0  # <4 GiB cache on a ~200 GB model saves <2% I/O while risking Step-2 OOM/trimming
         needed = long_video.needed_gb(tokens) if in_ram else memory_needed(tokens, batch_n)
         if needed > free_gb:
             print(
                 f"[MAGI2-W4A8] WARNING: this video needs about {needed:.0f} GB on the card and "
                 f"{free_gb:.0f} GB are free. At {width}x{height}, about {longest_seconds(free_gb, width, height, fps, batch_n):g} "
                 "seconds fit. If it stops with an out of memory error, choose a shorter or smaller video.", flush=True)
-        if fitting < vram_cache_gb:
+        if dynamic_cache:
+            wrapper.set_vram_cache_gb(fitting, prefer_resident_experts=True)
+            vram_cache_gb = fitting
+        elif fitting < vram_cache_gb:
             print(f"[MAGI2-W4A8] This size needs more memory: vram_cache {vram_cache_gb:.0f}G -> {fitting:.0f}G", flush=True)
             wrapper.set_vram_cache_gb(fitting)
             vram_cache_gb = fitting
@@ -1620,6 +1730,10 @@ def sample_latents(
             print(f"[MAGI2-W4A8] Tight fit: {epb} experts at a time", flush=True)
     if local is not None and run_model[0] is normal_forward:
         run_model[0] = long_video.enable(model, device)
+    if device.type == "cuda":
+        print(f"[MAGI2-W4A8] Sampling plan: longest clip={max(seq_lens)} tokens, "
+              f"weight cache budget={vram_cache_gb:.2f} GiB VRAM / {wrapper.ram_cache_bytes / 2**30:.2f} GiB RAM, "
+              f"experts per batch={epb}, chunk={tchunk}", flush=True)
     if plan_cb is not None:
         plan_cb({"auto": auto, "vram_cache_gb": round(float(vram_cache_gb), 1), "ram_cache_gb": round(wrapper.ram_cache_bytes / 2**30, 1),
                  "experts_per_batch": int(epb), "token_chunk": int(tchunk)})
@@ -1637,23 +1751,20 @@ def sample_latents(
     refs_rows[0] = seq0.valid - seq0.V - seq0.A - prompt_texts[clip_prompt_idx[0]].shape[0]
     layout_token = layout.set((seq0.V, refs_rows[0]))
     ckpt_path: Path | None = None
-    if save_resume_checkpoint and (use_official_euler or (sampler is None and sigmas is None and sampler_name == "euler")):
+    if save_resume_checkpoint and use_native:
         ckpt_path = _make_checkpoint_path(
             model_path, width, height, seconds, fps, eff_steps, seed, batch_n,
             prompt_texts, first_frame, cache_mode, checkpoint_dir=checkpoint_dir,
             video_shift=float(video_shift), audio_shift=float(audio_shift),
             sampler_name=sampler_name, scheduler=scheduler, top_k=int(top_k),
             attention_backend=attention_label, ref_latents=ref_latents,
-            loras=loras, guide_audio=guide,
+            loras=loras, guide_audio=guide, profile=getattr(profile, "label", ""),
         )
     preview_out_dir: Path | None = Path(checkpoint_dir) if checkpoint_dir else (ckpt_path.parent if ckpt_path is not None else None)
     try:
         print(f"[MAGI2-W4A8] Attention: {attention_label}", flush=True)
-        if use_official_euler and batch_n == 1:
-            from .native.sampling import _shift
-
-            schedule = lora_schedule(loras, eff_steps)
-            video_ts, audio_ts = _shift(schedule, float(video_shift)), _shift(schedule, float(audio_shift))
+        if use_native and batch_n == 1:
+            video_ts, audio_ts = native_times()
             ff_dev = None if first_frame is None else first_frame.to(device)
 
             def _hold_single(x: torch.Tensor) -> torch.Tensor:
@@ -1668,7 +1779,7 @@ def sample_latents(
                 video_lat = sample_noise((1, ec.z_dim, *step_grids[0]), seed=int(seed), stream="base_video", device=device)[0]
             start_step = 0
             if ckpt_path is not None:
-                loaded = _load_step_checkpoint(ckpt_path, eff_steps, 1, tuple(video_lat.shape), tuple(audio_lat.shape))
+                loaded = _load_step_checkpoint(ckpt_path, eff_steps, 1, tuple(video_lat.shape), tuple(audio_lat.shape), solvers, device)
                 if loaded is not None:
                     start_step, l_vids, l_auds = loaded
                     video_lat = l_vids[0].to(device)
@@ -1706,10 +1817,18 @@ def sample_latents(
                     noise = sample_noise((1, ec.z_dim, *size), seed=int(seed), stream="base_video", device=device)[0]
                     video_lat = small_start.add_noise(clean, noise, float(video_ts[i + 1]))
                     del clean, noise
+                    if use_unipc:
+                        for solver in solvers:
+                            solver.reset()
+                elif use_unipc:
+                    video_lat = solvers[0].advance(video_lat, v_video, video_ts[i], video_ts[i + 1])
                 else:
                     video_lat = video_lat - v_video * (video_ts[i] - video_ts[i + 1]).to(video_lat.device)
                 video_lat = _hold_single(video_lat)
-                audio_lat = _hold_audio(audio_lat - v_audio * (audio_ts[i] - audio_ts[i + 1]).to(audio_lat.device))
+                if use_unipc:
+                    audio_lat = _hold_audio(solvers[1].advance(audio_lat, v_audio, audio_ts[i], audio_ts[i + 1]))
+                else:
+                    audio_lat = _hold_audio(audio_lat - v_audio * (audio_ts[i] - audio_ts[i + 1]).to(audio_lat.device))
                 print(f"[magi2] step {i + 1}/{eff_steps}", flush=True)
                 if ckpt_path is not None:
                     _save_step_checkpoint(
@@ -1718,12 +1837,13 @@ def sample_latents(
                         [video_lat],
                         [audio_lat],
                         {"steps": eff_steps, "batch_n": 1, "seed": int(seed), "width": int(width), "height": int(height)},
+                        solvers,
                     )
             if ckpt_path is not None:
                 ckpt_path.unlink(missing_ok=True)
             video_cpus = [video_lat.detach().cpu()]
             audio_cpus = [audio_lat.detach().cpu()]
-        elif not use_official_euler:
+        elif not use_native:
             # Native ComfyUI SAMPLER & SIGMAS path (supports batch_size=1..16 + multi-prompt + all samplers!)
             from .native.transformer import ForwardContext, TEXT
             from .native.sequence import sinusoidal_embedding_1d, tokens
@@ -1832,10 +1952,7 @@ def sample_latents(
         else:
             from .native.transformer import ForwardContext, TEXT
             from .native.sequence import sinusoidal_embedding_1d, tokens
-            from .native.sampling import _shift
-
-            schedule = lora_schedule(loras, int(steps))
-            video_ts, audio_ts = _shift(schedule, ec.shift), _shift(schedule, ec.audio_shift)
+            video_ts, audio_ts = native_times()
             ff_dev = None if first_frame is None else first_frame.to(device)
 
             def _hold(x: torch.Tensor) -> torch.Tensor:
@@ -1859,7 +1976,7 @@ def sample_latents(
             t_grid, h_grid, w_grid = clip_seqs[0].grid
             start_step = 0
             if ckpt_path is not None:
-                loaded = _load_step_checkpoint(ckpt_path, int(steps), batch_n, tuple(videos[0].shape), tuple(audios[0].shape))
+                loaded = _load_step_checkpoint(ckpt_path, int(steps), batch_n, tuple(videos[0].shape), tuple(audios[0].shape), solvers, device)
                 if loaded is not None:
                     start_step, l_vids, l_auds = loaded
                     videos = [v.to(device) for v in l_vids]
@@ -1868,10 +1985,22 @@ def sample_latents(
                     ticks[0] = start_step * total_layers
                     print(f"[MAGI2-W4A8] Resuming batched run from checkpoint at step {start_step + 1}/{steps} ({ckpt_path.name})", flush=True)
 
+            clean = getattr(profile, "clean", None)  # videos an experts profile learns from
+            if clean is not None:
+                if len(clean) != batch_n or any(c.shape != v.shape for c, v in zip(clean, videos)):
+                    raise ValueError(f"The videos do not fit this run: {[tuple(c.shape) for c in clean]} for {batch_n} x {tuple(videos[0].shape)}.")
+                from .small_start import add_noise
+
+                clean, half = [c.to(videos[0]) for c in clean], batch_n // 2
+                # Both looks of a scene get the same noise: what is left to measure is the look.
+                noises = [videos[k % half] if batch_n == 2 * half else videos[k] for k in range(batch_n)]
+
             for i in range(start_step, int(steps)):
                 check_interrupted()
                 backend.set(step_backend(attention_backend, spark_warmup, sigmas_sched, step=i))
                 t_s = time.time()
+                if clean is not None:  # the model only looks at them: every step starts from the video itself, with its noise
+                    videos = [add_noise(c, n, float(video_ts[i])) for c, n in zip(clean, noises)]
                 video_t = video_ts[i].repeat(T)
                 if ff_dev is not None:
                     video_t[0] = 0
@@ -1911,7 +2040,7 @@ def sample_latents(
                 # Run ALL B clips through every layer loading each layer/head from SSD ONCE!
                 hiddens_cpu = _forward_clips(hiddens_cpu, ropes, ctxs)
 
-                # Post-adapter & Euler update per clip
+                # Post-adapter and native sampler update per clip
                 dv = (video_ts[i] - video_ts[i + 1]).to(device)
                 da = (audio_ts[i] - audio_ts[i + 1]).to(device)
                 want_preview = int(preview_step) > 0 and (
@@ -1929,8 +2058,12 @@ def sample_latents(
                         _film(i + 1, _hold(videos[b] - v_vel * video_ts[i].to(device)))
                     if want_preview:
                         x0_hats.append(_hold(videos[b] - v_vel * video_ts[i].to(device)).detach().cpu())
-                    videos[b] = _hold(videos[b] - v_vel * dv)
-                    audios[b] = _hold_audio(audios[b] - a_vel * da)
+                    if use_unipc:
+                        videos[b] = _hold(solvers[2 * b].advance(videos[b], v_vel, video_ts[i], video_ts[i + 1]))
+                        audios[b] = _hold_audio(solvers[2 * b + 1].advance(audios[b], a_vel, audio_ts[i], audio_ts[i + 1]))
+                    else:
+                        videos[b] = _hold(videos[b] - v_vel * dv)
+                        audios[b] = _hold_audio(audios[b] - a_vel * da)
                     del hid_b, out_b, v_vel, a_vel
                 del hiddens_cpu
                 if want_preview and x0_hats:
@@ -1962,6 +2095,7 @@ def sample_latents(
                         videos,
                         audios,
                         {"steps": int(steps), "batch_n": batch_n, "seed": int(seed), "width": int(width), "height": int(height)},
+                        solvers,
                     )
                 dt = time.time() - t_s
                 print(
@@ -1971,9 +2105,15 @@ def sample_latents(
                 )
             if ckpt_path is not None:
                 ckpt_path.unlink(missing_ok=True)
-            video_cpus = [v.detach().cpu() for v in videos]
+            video_cpus = [v.detach().cpu() for v in (videos if clean is None else clean)]
             audio_cpus = [a.detach().cpu() for a in audios]
             del videos, audios, ropes_u, ctxs_u, trows_u, ropes, ctxs, text_rows_list
+    except BaseException:
+        # close() normally hands expert banks to the next run. On failure or cancellation
+        # discard both the partial banks and any unused banks left from an earlier run.
+        kept_ram.KEEP = False
+        kept_ram.drop()
+        raise
     finally:
         backend.reset(attention_token)
         local_parts.reset(local_token)

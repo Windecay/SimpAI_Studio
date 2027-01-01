@@ -16,7 +16,7 @@ from . import times
 
 # Seconds per step on an RTX 5090: experts and norms grow with the tokens (in thousands), attention with their square.
 LINEAR = 0.46
-SQUARE = {"Default": 0.006, "Flash H8": 0.006, "SageAttention": 0.00225, "Spark": 0.00078}
+SQUARE = {"Default": 0.006, "Flash H8": 0.006, "Mamad Attention": 0.0021, "SageAttention": 0.00225, "Spark": 0.00078}
 ENTROPACK = 1.15  # its weights are unpacked on the card in every step
 RAM_TRIPS = 0.28  # per 1,000 tokens, when the state of a long video goes to RAM
 REFERENCE_TFLOPS = 239.0  # what card_tflops gives on an RTX 5090
@@ -119,6 +119,15 @@ def measure(model: Path | None) -> dict:
 def attentions() -> list[str]:
     """The attention backends that this PC can run, the exact ones first."""
     found = ["Default"]
+    try:
+        import torch
+
+        from . import mamad_attention
+
+        if torch.cuda.is_available() and mamad_attention.usable(torch.device("cuda")):
+            found.append("Mamad Attention")
+    except Exception:
+        pass
     try:
         from importlib.metadata import version
 

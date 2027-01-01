@@ -1424,6 +1424,8 @@ def worker():
         )
         params.update(params_backend)
         params["__lang"] = async_task.simpleai_lang
+        if str(async_task.task_method).startswith("scene_magi2_"):
+            params['magi2_disable_preview'] = bool(async_task.disable_preview)
         if str(async_task.task_method).startswith("scene_magi2_r2v"):
             from modules import magi2
             # The embedded client uploads video, reference_video and audio itself.
@@ -1455,7 +1457,16 @@ def worker():
                 comfy_task, params_backend = comfy_prepared or prepare_comfy_task(
                     async_task, task, denoising_strength, final_scheduler_name, steps, width, height,
                 )
-                if async_task.disable_preview:
+                if str(comfy_task.name).startswith('scene_magi2_'):
+                    from modules import magi2
+                    callback = magi2.progress_callback(
+                        comfy_task.params.get_params(), async_task.simpleai_lang, current_task_id + 1,
+                        total_count, preparation_steps, lambda n, text, img: progressbar(
+                            async_task, n, text, None if async_task.disable_preview else img),
+                        preview_cache_dir=(getattr(async_task, 'simpleai_magi_preview_cache', None)
+                                           if async_task.remote_task is None and not async_task.disable_preview else None),
+                    )
+                elif async_task.disable_preview:
                     callback = None
                 elif callback is not None and comfy_task.progress_profile is not None:
                     raw_callback = callback

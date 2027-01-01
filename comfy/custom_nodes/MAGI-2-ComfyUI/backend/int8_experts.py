@@ -100,6 +100,57 @@ if triton is not None:
         tl.store(Out + row[:, None] * D + col[None, :], out.to(tl.bfloat16), mask=ok[:, None])
 
 
+    @triton.jit
+    def _rotate_quant_weights_kernel(W, H, Out, Scale, rows, K: tl.constexpr, R: tl.constexpr):
+        """Rotate every 256-col block of BF16 W[rows, K] by H16 (x) H16 and quantize per-row to INT8."""
+        blocks: tl.constexpr = K // 256
+        row = (tl.program_id(0) * R + tl.arange(0, R)).to(tl.int64)
+        ok, col, small = row < rows, tl.arange(0, 256), tl.arange(0, 16)
+        h = tl.load(H + small[:, None] * 16 + small[None, :])
+        if blocks == 2:
+            x0 = tl.load(W + row[:, None] * K + col[None, :], mask=ok[:, None], other=0.0).to(tl.float16)
+            x0 = tl.dot(tl.reshape(x0, (R * 16, 16)), h, out_dtype=tl.float16)
+            x0 = tl.reshape(tl.permute(tl.reshape(x0, (R, 16, 16)), (0, 2, 1)), (R * 16, 16))
+            x0 = tl.dot(x0, h, out_dtype=tl.float16)
+            x0 = tl.reshape(tl.permute(tl.reshape(x0, (R, 16, 16)), (0, 2, 1)), (R, 256)).to(tl.float32)
+
+            x1 = tl.load(W + row[:, None] * K + 256 + col[None, :], mask=ok[:, None], other=0.0).to(tl.float16)
+            x1 = tl.dot(tl.reshape(x1, (R * 16, 16)), h, out_dtype=tl.float16)
+            x1 = tl.reshape(tl.permute(tl.reshape(x1, (R, 16, 16)), (0, 2, 1)), (R * 16, 16))
+            x1 = tl.dot(x1, h, out_dtype=tl.float16)
+            x1 = tl.reshape(tl.permute(tl.reshape(x1, (R, 16, 16)), (0, 2, 1)), (R, 256)).to(tl.float32)
+
+            amax = tl.maximum(tl.max(tl.abs(x0), axis=1), tl.max(tl.abs(x1), axis=1))
+            step = tl.maximum(amax, 1e-20) / 127.0
+            inv = 1.0 / step
+            tl.store(Out + row[:, None] * K + col[None, :], libdevice.rint(x0 * inv[:, None]).to(tl.int8), mask=ok[:, None])
+            tl.store(Out + row[:, None] * K + 256 + col[None, :], libdevice.rint(x1 * inv[:, None]).to(tl.int8), mask=ok[:, None])
+            tl.store(Scale + row, step, mask=ok)
+        else:
+            amax = tl.zeros((R,), dtype=tl.float32)
+            for b in tl.static_range(blocks):
+                xb = tl.load(W + row[:, None] * K + b * 256 + col[None, :], mask=ok[:, None], other=0.0).to(tl.float16)
+                xb = tl.dot(tl.reshape(xb, (R * 16, 16)), h, out_dtype=tl.float16)
+                xb = tl.reshape(tl.permute(tl.reshape(xb, (R, 16, 16)), (0, 2, 1)), (R * 16, 16))
+                xb = tl.dot(xb, h, out_dtype=tl.float16)
+                xb = tl.reshape(tl.permute(tl.reshape(xb, (R, 16, 16)), (0, 2, 1)), (R, 256)).to(tl.float32)
+                amax = tl.maximum(amax, tl.max(tl.abs(xb), axis=1))
+            step = tl.maximum(amax, 1e-20) / 127.0
+            inv = 1.0 / step
+            for b in tl.static_range(blocks):
+                xb = tl.load(W + row[:, None] * K + b * 256 + col[None, :], mask=ok[:, None], other=0.0).to(tl.float16)
+                xb = tl.dot(tl.reshape(xb, (R * 16, 16)), h, out_dtype=tl.float16)
+                xb = tl.reshape(tl.permute(tl.reshape(xb, (R, 16, 16)), (0, 2, 1)), (R * 16, 16))
+                xb = tl.dot(xb, h, out_dtype=tl.float16)
+                xb = tl.reshape(tl.permute(tl.reshape(xb, (R, 16, 16)), (0, 2, 1)), (R, 256)).to(tl.float32)
+                tl.store(
+                    Out + row[:, None] * K + b * 256 + col[None, :],
+                    libdevice.rint(xb * inv[:, None]).to(tl.int8),
+                    mask=ok[:, None],
+                )
+            tl.store(Scale + row, step, mask=ok)
+
+
 def usable(device: torch.device) -> bool:
     # These kernels call NVIDIA libdevice. AMD also reports a GCN version here, not an SM
     # (RDNA2 is (10, 3)), so the SM 8.9 test would enable them on every recent ROCm card.
@@ -114,6 +165,16 @@ def decode(packed: Tensor, rel: Tensor, chan: Tensor, lut: Tensor, group: int = 
     out, scale = packed.new_empty((e, n, k), dtype=torch.int8), packed.new_empty((e, n), dtype=torch.float32)
     _decode_kernel[(e * n,)](packed.view(torch.uint8), rel, chan, lut, out, scale, K=k, GROUP=group, num_warps=4)
     return out, scale
+
+
+def rotate_quant_weights(w: Tensor, h16: Tensor) -> tuple[Tensor, Tensor]:
+    """BF16 [E, N, K] -> H256-rotated INT8 [E, N, K] and per-row FP32 scales [E, N]."""
+    e, n, k = w.shape
+    flat = w.contiguous().view(e * n, k)
+    out = flat.new_empty((e * n, k), dtype=torch.int8)
+    scale = flat.new_empty((e * n,), dtype=torch.float32)
+    _rotate_quant_weights_kernel[((e * n) + 15) // 16,](flat, h16, out, scale, e * n, K=k, R=16, num_warps=4)
+    return out.view(e, n, k), scale.view(e, n)
 
 
 def round_rows(x: Tensor, h16: Tensor) -> tuple[Tensor, Tensor]:

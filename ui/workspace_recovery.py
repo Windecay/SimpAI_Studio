@@ -406,8 +406,18 @@ _WORKSPACE_TRIM_FIELDS = {
     "sam3_trim_payload",
 }
 
+
 _WINDOWS_DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
 _WINDOWS_FILE_URL_PATH = re.compile(r"^/[A-Za-z]:[\\/]")
+
+
+def share_theme_prompts(state):
+    """Sampling modes share the text describing their media unless a theme supplies a prompt."""
+    scene = state.get("scene_frontend") or {}
+    if not scene.get("share_theme_media"):
+        return False
+    prompts = scene.get("prompt") or {}
+    return isinstance(prompts, dict) and not any(prompts.values())
 
 
 def _workspace_owner_key(did: str) -> str:
@@ -970,15 +980,22 @@ def install_workspace_recovery(
             return None, (), None
         return entry, roots, did
 
-    def component_updates(entry, roots, did, state_params, request, selected_specs):
+    def component_updates(entry, roots, did, state_params, request, selected_specs, *, keep_media=False):
         values = entry["values"] if entry is not None else {}
         hidden = preset_hidden_fields(state_params) if preset_hidden_fields is not None else ()
+        keep_prompts = keep_media and share_theme_prompts(state_params)
         session = blocks.state_holder[request.session_hash] if request.session_hash else None
         updates = []
         for spec in selected_specs:
             component = session[spec.component._id] if session is not None else spec.component
             elem_id = _component_text(spec.component.elem_id)
             slot = "scene_canvas_image" if elem_id == "scene_canvas" else elem_id
+            if keep_prompts and elem_id in {"positive_prompt", "negative_prompt"}:
+                updates.append(gr.skip())
+                continue
+            if keep_media and (spec.kind in {"image", "video", "audio", "file", "sketch"} or elem_id in _WORKSPACE_TRIM_FIELDS):
+                updates.append(gr.skip())
+                continue
             if spec.preset_scoped and (slot in hidden or (
                 elem_id.startswith("scene_") and not state_params.get("scene_frontend")
             )):
@@ -1045,9 +1062,10 @@ async (snapshot, owner, ...inputs) => {
                 return (*(gr.skip() for _ in range(len(preset_specs) + len(preset_restore_outputs))),
                         json.dumps({"id": restore_id, "ok": False}))
             try:
-                updates = component_updates(entry, roots, did, state_params, request, preset_specs)
+                keep_media = bool(entry.get("keep_theme_media") and (state_params.get("scene_frontend") or {}).get("share_theme_media"))
+                updates = component_updates(entry, roots, did, state_params, request, preset_specs, keep_media=keep_media)
                 extra = apply_preset_values(dict(zip((spec.component for spec in preset_specs), updates)),
-                                            entry, roots, state_params, *args)
+                                            entry, roots, state_params, *args, keep_media=keep_media)
                 return (*updates, *extra, json.dumps({"id": restore_id, "ok": True}))
             except Exception:
                 logger.exception("Preset workspace restore failed")

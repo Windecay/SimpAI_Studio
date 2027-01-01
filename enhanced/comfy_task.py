@@ -63,6 +63,9 @@ def _register_runtime_preview_nodes():
     comfyclient_pipeline.PREVIEW_NODE_CLASS_TYPES.add("VOSR2Upscale")
     comfyclient_pipeline.PREVIEW_NODE_CLASS_TYPES.add("SimpAIRelayVSRVideo")
     comfyclient_pipeline.PREVIEW_NODE_CLASS_TYPES.update({"KandinskyImageSRUpscale", "KandinskyVideoSRUpscale"})
+    magi_nodes = {"MAGI2Sampler", "MAGI2Refiner"}
+    comfyclient_pipeline.PREVIEW_NODE_CLASS_TYPES.update(magi_nodes)
+    comfyclient_pipeline.MULTI_PASS_PREVIEW_NODE_CLASS_TYPES.update(magi_nodes)
     install_aio_enhance_uov_progress_filter(comfyclient_pipeline)
     install_advanced_sampler_known_total_progress_filter(comfyclient_pipeline)
     install_progress_profile_reset_filter(comfyclient_pipeline)
@@ -203,7 +206,8 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
     if task_method_l.startswith("scene_magi2_"):
         from modules import magi2
         magi2.configure_task(default_params, task_method_l, input_images)
-        total_steps = default_params["steps"]
+        # The WebSocket reports layers, including a variable number of Refiner tiles.
+        total_steps = None
     comfy_params = ComfyTaskParams(default_params, user_did)
     if task_method_l.startswith("scene_magi2_"):
         magi2.bind_inputs(comfy_params, task_method_l)

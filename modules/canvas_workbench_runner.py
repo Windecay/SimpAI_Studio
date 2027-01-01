@@ -330,6 +330,8 @@ def _scene_param(params, defaults, key, fallback=None):
 
 def _combined_scene_additional_prompt(params, defaults, task_method=None):
     first = _scene_param(params, defaults, "scene_additional_prompt", "")
+    if str(task_method).removeprefix('scene_').startswith('magi2_'):
+        return str(first or '').strip() if int(_scene_param(params, defaults, 'scene_var_number2', 0) or 0) == 6 else ''
     if yue2_music.method_key(task_method) in yue2_music.METHODS:
         return str(first or "")
     second = _scene_param(params, defaults, "scene_additional_prompt_2", "")

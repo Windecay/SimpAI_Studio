@@ -32203,3 +32203,80 @@ html.simpai-h3-director #scene_director_editor .h3-timeline-gap:focus-visible {
     scroll-margin-top: 64px;
   }
 }
+.sai-has-options input[type="range"],
+.sai-has-options input[type="number"],
+.sai-has-options .slider_input_container { display: none !important; }
+.sai-has-options select.sai-scene-options {
+    width: 100%; min-width: 0; padding: 5px 8px;
+    color: var(--body-text-color); background: var(--input-background-fill);
+    border: 1px solid var(--border-color-primary); border-radius: var(--radius-md);
+}
+
+/* MAGI-2: the saved profile stem is a value bridge, not a prompt field. */
+html.sai-magi-scene #scene_prompt_row,
+html.sai-magi-scene:not(.sai-magi-style-on) #scene_advanced_values_grid :is(#scene_var_number5, #scene_var_number7, #scene_var_number8),
+html.sai-magi-scene:not(.sai-magi-refiner-on) #scene_advanced_values_grid #scene_var_number9 {
+    display: none !important;
+}
+html.sai-magi-scene #scene_panel {
+    container: magi-panel / inline-size;
+}
+html:not(.sai-magi-scene) #scene_magi_style,
+html.sai-magi-scene #scene_advanced_values_grid #scene_var_number2 {
+    display: none !important;
+}
+html.sai-magi-scene #scene_magi_style label {
+    display: grid;
+    gap: var(--spacing-sm, 6px);
+    color: var(--block-label-text-color);
+    font-size: var(--text-sm, 14px);
+    font-weight: var(--block-label-text-weight, 500);
+}
+html.sai-magi-scene select.sai-scene-options:focus-visible {
+    outline: 2px solid var(--color-accent, #f97316);
+    outline-offset: 1px;
+}
+html.sai-magi-scene #scene_duration_row .form:has(> #scene_video_duration) {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    align-items: stretch !important;
+    background: var(--block-background-fill) !important;
+    gap: 12px !important;
+}
+html.sai-magi-scene #scene_duration_row :is(#scene_video_duration, #scene_var_number) {
+    min-width: 0 !important;
+    padding-block: 6px !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+html.sai-magi-scene .sai-has-options select.sai-scene-options {
+    height: 34px;
+    padding: 4px 8px;
+    font: inherit;
+    font-size: var(--text-sm, 14px);
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+/* Use the shared two-column advanced layout, including rows with full-width sliders. */
+html.sai-magi-scene #scene_advanced_parameters_accordion {
+    container: magi-advanced / inline-size;
+}
+html.sai-magi-scene #scene_advanced_values_grid .form {
+    display: grid !important;
+    align-items: start;
+}
+@container magi-advanced (max-width: 420px) {
+    html.sai-magi-scene :is(#scene_advanced_values_grid, #scene_advanced_switch_grid) .form {
+        grid-template-columns: minmax(0, 1fr) !important;
+    }
+}
+html.sai-magi-scene #scene_advanced_values_grid #scene_var_number5 { order: 1; grid-column: 1 / -1; }
+html.sai-magi-scene #scene_advanced_values_grid :is(#scene_var_number7, #scene_var_number8) { order: 2; }
+html.sai-magi-scene #scene_advanced_values_grid :is(#scene_var_number3, #scene_var_number4) { order: 3; }
+html.sai-magi-scene #scene_advanced_values_grid #scene_var_number9 { order: 4; grid-column: 1 / -1; }
+@container magi-panel (max-width: 400px) {
+    html.sai-magi-scene #scene_duration_row .form:has(> #scene_video_duration) {
+        grid-template-columns: minmax(0, 1fr) !important;
+        gap: 4px !important;
+    }
+}

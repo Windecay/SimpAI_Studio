@@ -863,14 +863,16 @@
         const target = normalizedPresetName(targetPreset || context.preset);
         if (!context.preset || !target) return true;
         if (!reset) captureAllWorkspaceFields({ owner, context, presetOnly: true });
-        if (reset || target !== context.preset || (targetTheme !== null && targetTheme !== context.scene_theme)) {
+        const keepMedia = !reset && params.__share_theme_media === true && target === context.preset
+            && targetTheme !== null && targetTheme !== context.scene_theme;
+        if (!keepMedia && (reset || target !== context.preset || (targetTheme !== null && targetTheme !== context.scene_theme))) {
             for (const sketch of window.SimpAISketch?.instances || []) {
                 if (sketch.root?.classList.contains('simpai-preset-workspace-field')) {
                     sketch.cancelPendingSource?.();
                 }
             }
         }
-        presetTransition = { owner, preset: target, theme: targetTheme, reset };
+        presetTransition = { owner, preset: target, theme: targetTheme, reset, keepMedia, source: context };
         return true;
     }
 
@@ -879,6 +881,36 @@
         const context = normalizedWorkspaceContext(params);
         if (!theme || theme === context.scene_theme || !context.preset) return;
         beginPresetTransition(context.preset, false, theme);
+    }
+
+    // A sampling mode has its own parameter draft, but shares the live prompt and uploads.
+    // Copy completed media references, including clears, and save sketches under
+    // the destination context's own IndexedDB key rather than reusing a descriptor.
+    function captureSharedThemeInputs(owner, source, context, fingerprint) {
+        const workspace = workspaceSnapshot(owner)?.workspaces?.[owner];
+        const previous = workspaceContextRecord(workspace, source, fingerprint)?.values || {};
+        const entries = {};
+        const settings = { owner, context, fingerprint, entries, force: true, presetOnly: true };
+        const params = liveTopbarParams();
+        const shared = (id, kind) => presetFieldEnabled({ id }, params) && (
+            id === 'positive_prompt' || id === 'negative_prompt' || (id?.startsWith('scene_')
+                && (['image', 'video', 'audio', 'file', 'sketch'].includes(kind) || id.endsWith('_trim_payload')))
+        );
+        const carry = (key, signature) => {
+            entries[key] = previous[key]?.signature === signature ? previous[key]
+                : { signature, value: null, updated_at: Date.now() };
+        };
+        for (const field of rootNode().querySelectorAll('.simpai-preset-workspace-field')) {
+            if (!shared(field.id, workspaceKind(field))) continue;
+            const key = workspaceKey(field);
+            const signature = workspaceSignature(field);
+            if (!key || !signature) continue;
+            if (!captureWorkspaceField(field, settings)) carry(key, signature);
+        }
+        forEachConfiguredWorkspaceField((id, key, signature, kind) => {
+            if (kind !== 'sketch' && shared(id, kind) && !entries[key]) carry(key, signature);
+        });
+        updateWorkspaceContext(owner, settings, entries);
     }
 
     async function restoreInitialPresetDraft(params) {
@@ -2089,6 +2121,21 @@
         return undefined;
     }
 
+    // A collapsed Gradio panel may have no DOM yet, but the component config
+    // still contains its stable workspace key and signature.
+    function forEachConfiguredWorkspaceField(visit) {
+        for (const component of window.gradio_config?.components || []) {
+            const props = component?.props || {};
+            const classes = Array.isArray(props.elem_classes) ? props.elem_classes
+                : typeof props.elem_classes === 'string' ? props.elem_classes.split(/\s+/) : [];
+            if (!classes.includes('simpai-workspace-field')) continue;
+            const readClass = (prefix) => classes.find((name) => typeof name === 'string' && name.startsWith(prefix))?.slice(prefix.length) || '';
+            const key = readClass('simpai-workspace-key-');
+            const signature = readClass('simpai-workspace-signature-');
+            if (key && signature) visit(props.elem_id, key, signature, readClass('simpai-workspace-kind-'));
+        }
+    }
+
     function markRestoredSceneParameterEdit(request) {
         const snapshot = request?.restore_snapshot || request?.snapshot;
         const owner = String(request?.owner || ownerKey());
@@ -2113,16 +2160,7 @@
         for (const field of rootNode().querySelectorAll('.simpai-workspace-field[id]')) {
             remember(field.id, workspaceKey(field), workspaceSignature(field));
         }
-        // Collapsed Gradio panels may not have DOM fields yet. Their stable
-        // workspace keys/signatures are still present in the component config.
-        for (const component of window.gradio_config?.components || []) {
-            const props = component?.props || {};
-            const classes = Array.isArray(props.elem_classes) ? props.elem_classes
-                : typeof props.elem_classes === 'string' ? props.elem_classes.split(/\s+/) : [];
-            if (!classes.includes('simpai-workspace-field')) continue;
-            const readClass = (prefix) => classes.find((name) => typeof name === 'string' && name.startsWith(prefix))?.slice(prefix.length) || '';
-            remember(props.elem_id, readClass('simpai-workspace-key-'), readClass('simpai-workspace-signature-'));
-        }
+        forEachConfiguredWorkspaceField(remember);
         markPerformance('workspace.restore_scene_defaults_cancelled', { controls: remembered }, true);
         return remembered > 0;
     }
@@ -2604,13 +2642,14 @@
         if (!request) return [emptyRestoreSnapshot(), '', ''];
         const { owner, context, id } = request;
         const candidate = workspaceSnapshot(owner) || emptyWorkspaceSnapshot();
-        const hydrated = await awaitRestoreTask(
+        const hydrated = request.keepMedia ? candidate : await awaitRestoreTask(
             hydrateSketchSnapshot(candidate, owner, context),
             RESTORE_SKETCH_READ_TIMEOUT_MS, candidate, 'workspace.preset_sketch_read_timeout',
         );
         if (presetTransition?.restore !== request || ownerKey() !== owner
                 || !workspaceContextsMatch(context, liveTopbarParams())) return [emptyRestoreSnapshot(), '', id];
         const materialized = materializeWorkspaceSnapshot(hydrated, owner, context, null);
+        if (request.keepMedia) materialized.snapshot.workspaces[owner].keep_theme_media = true;
         request.restore_snapshot = materialized.snapshot;
         markRestoredSceneParameterEdit(request);
         markPerformance('workspace.preset_switch_restore_ready', {
@@ -2656,7 +2695,7 @@
             if (!button) return false;
             const id = String(++presetRestoreSequence);
             const restored = await new Promise((resolve) => {
-                transition.restore = { owner, context, id, resolve };
+                transition.restore = { owner, context, id, resolve, keepMedia: transition.keepMedia };
                 transition.restore.timer = window.setTimeout(() => finishPresetSwitchRestore(id, false), RESTORE_READY_TIMEOUT_MS);
                 try { button.click(); } catch (error) { finishPresetSwitchRestore(id, false); }
             });
@@ -2671,6 +2710,9 @@
             if (presetTransition === transition) {
                 presetTransition = null;
                 if (belongsToTransition()) {
+                    if (transition.keepMedia && params.__share_theme_media) {
+                        captureSharedThemeInputs(owner, transition.source, context, params.__workspace_preset_fingerprint);
+                    }
                     captureNow({ context });
                     window.syncResolutionControlWidgets?.({ force: true, restoreWorkspaceSize: restoredSceneSize });
                 }

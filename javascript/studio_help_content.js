@@ -3359,8 +3359,8 @@
     },
     "MAGI-2(T2V)": {
       "intro": {
-        "en": "Create video and synchronized sound from text.",
-        "cn": "根据文字同时生成画面和声音。"
+        "en": "Create video and synchronized sound from text. Anime v2 is included in the default download. Select it to enable the style.",
+        "cn": "根据文字同时生成画面和声音。默认下载包含「动漫 v2」，需手动启用。"
       },
       "inputs": {
         "en": "Use one prompt without input media.",
@@ -3376,19 +3376,37 @@
           "cn": "示例：晨光下，红狐走过林间雪地。镜头贴近脚掌高度侧向跟拍，脚下积雪轻响，松林里传来风声。"
         },
         {
-          "en": "Start with 640×352, 5 seconds, 12.5 fps. Fast uses DMD v3 at 6 steps; Standard defaults to 16 without DMD.",
-          "cn": "建议先用 640×352、5 秒、12.5 帧/秒。快速档默认 6 步，使用 DMD v3；标准档默认 16 步，不使用 DMD。"
+          "en": "Start at 640×352 and 12.5 fps. Choose DMD v3 (6 steps), or UniPC without a LoRA (8 steps for drafts, 16 for complex motion). Video/audio shifts default to 7/3.",
+          "cn": "建议从 640×352、12.5 帧/秒开始。快速档用 DMD v3（6 步）；无 DMD 时，试片选 UniPC 8 步，复杂动作选 16 步。视频、音频偏移默认 7 和 3。"
+        },
+        {
+          "en": "Refiner doubles the base frame rate with synchronized sound. Same size refines at the trained size, then scales back down. For motion, try 896×512 → 1920×1088 (Trained size) at noise 220. Exact 2× can leave trails on moving edges.",
+          "cn": "Refiner 将基础帧率翻倍并保留声音。原尺寸输出会先按训练尺寸精修，解码后再缩回。运动镜头建议用 896×512 配合训练尺寸输出 1920×1088，重绘噪声先用 220。严格两倍放大时，运动边缘可能有拖影。"
+        },
+        {
+          "en": "Choose Anime v2 under Expert style below duration and frame interpolation. For an 8-step run, try strength 1 and steps 1–4 in Advanced Parameters.",
+          "cn": "在时长和补帧下方的「专家风格」中选择「动漫 v2」。以 UniPC 8 步为例，在高级参数中将风格强度设为 1，起止步设为 1～4。"
         }
       ],
       "keyPoint": {
-        "en": "Video and audio shifts default to 7 and 3. Frame rounding can change duration (5 s → 65 frames, 5.2 s at 12.5 fps). The 25 fps option increases sampling cost.",
-        "cn": "视频、音频偏移默认 7 和 3。帧数取整会影响成片时长，例如 5 秒在 12.5 帧/秒时实际为 65 帧，约 5.2 秒。开启 25 帧/秒会增加采样开销。"
-      }
+        "en": "12.5 → 25 fps is the trained setting. Sampling at 25 fps costs more; with Refiner it gives experimental 50 fps. Duration follows the frame grid. Download Refiner only if needed.",
+        "cn": "推荐 12.5 → 25 帧/秒。开启基础 25 帧/秒会增加采样开销，再开补帧则输出 50 帧/秒（实验）。实际时长受帧数取整影响。补帧模型按需下载。"
+      },
+      "notes": [
+        {
+          "en": "For consecutive runs with the same QTIP model, enable Keep expert weights in RAM between runs in Advanced Parameters. This can hold over 100 GB of system RAM. To release it, run MAGI-2 with the option off or restart the Comfy backend.",
+          "cn": "大内存电脑连续使用同一 QTIP 模型时，可在高级参数中开启「生成后在内存中保留专家权重」，减少下次读盘。缓存可能占用超过 100 GB 系统内存。关闭后再运行一次 MAGI-2，或重启 Comfy 后端，即可释放。"
+        },
+        {
+          "en": "Download Realism v2, 3D cartoon, Anime v1 or Realism v1 as needed from the magi2-profiles folder in Alissonerdx/MAGI-2-ComfyUI on ModelScope or Hugging Face. Keep the original filenames and place them in style_models\\magi2-profiles under your model root. Refresh the preset catalog and select the style. Custom profiles appear under Local styles.",
+          "cn": "写实 v2、3D 卡通、动漫 v1 和写实 v1 可按需下载。打开魔搭或 Hugging Face 上的 Alissonerdx/MAGI-2-ComfyUI 仓库，进入 magi2-profiles 目录。保留 .safetensors 原文件名，放入模型根目录下的 style_models\\magi2-profiles，刷新预置列表后从「专家风格」选择。自制风格在「本地风格」分组。"
+        }
+      ]
     },
     "MAGI-2(I2V)": {
       "intro": {
-        "en": "Animate the main image from its first frame, with synchronized sound.",
-        "cn": "以主图为首帧，让静态画面动起来并生成同步声音。"
+        "en": "Animate the main image from its first frame, with synchronized sound. Anime v2 is included in the default download. Select it to enable the style.",
+        "cn": "以主图为首帧，让静态画面动起来并生成同步声音。默认下载包含「动漫 v2」，需手动启用。"
       },
       "inputs": {
         "en": "Upload one first frame. Match the output aspect ratio to the image. No mask or last frame.",
@@ -3404,19 +3422,37 @@
           "cn": "示例：狐狸竖起耳朵，慢慢转向湖面。镜头缓缓推进，远处响起一声鸟鸣。"
         },
         {
-          "en": "Start with 640×352, 5 seconds, 12.5 fps. Fast uses DMD v3 at 6 steps; Standard defaults to 16 without DMD.",
-          "cn": "建议先用 640×352、5 秒、12.5 帧/秒。快速档默认 6 步，使用 DMD v3；标准档默认 16 步，不使用 DMD。"
+          "en": "Start at 640×352 and 12.5 fps. Choose DMD v3 (6 steps), or UniPC without a LoRA (8 steps for drafts, 16 for complex motion). Video/audio shifts default to 7/3.",
+          "cn": "建议从 640×352、12.5 帧/秒开始。快速档用 DMD v3（6 步）；无 DMD 时，试片选 UniPC 8 步，复杂动作选 16 步。视频、音频偏移默认 7 和 3。"
+        },
+        {
+          "en": "Refiner doubles the base frame rate with synchronized sound. Same size refines at the trained size, then scales back down. For motion, try 896×512 → 1920×1088 (Trained size) at noise 220. Exact 2× can leave trails on moving edges.",
+          "cn": "Refiner 将基础帧率翻倍并保留声音。原尺寸输出会先按训练尺寸精修，解码后再缩回。运动镜头建议用 896×512 配合训练尺寸输出 1920×1088，重绘噪声先用 220。严格两倍放大时，运动边缘可能有拖影。"
+        },
+        {
+          "en": "Choose Anime v2 under Expert style below duration and frame interpolation. For an 8-step run, try strength 1 and steps 1–4 in Advanced Parameters. If the first frame dominates the style, try Omni Reference.",
+          "cn": "在时长和补帧下方的「专家风格」中选择「动漫 v2」。以 UniPC 8 步为例，在高级参数中将风格强度设为 1，起止步设为 1～4。首帧风格较强时，可改用全能参考。"
         }
       ],
       "keyPoint": {
-        "en": "Video and audio shifts default to 7 and 3. Frame rounding can change duration (5 s → 65 frames, 5.2 s at 12.5 fps). The 25 fps option increases sampling cost.",
-        "cn": "视频、音频偏移默认 7 和 3。帧数取整会影响成片时长，例如 5 秒在 12.5 帧/秒时实际为 65 帧，约 5.2 秒。开启 25 帧/秒会增加采样开销。"
-      }
+        "en": "12.5 → 25 fps is the trained setting. Sampling at 25 fps costs more; with Refiner it gives experimental 50 fps. Duration follows the frame grid. Download Refiner only if needed.",
+        "cn": "推荐 12.5 → 25 帧/秒。开启基础 25 帧/秒会增加采样开销，再开补帧则输出 50 帧/秒（实验）。实际时长受帧数取整影响。补帧模型按需下载。"
+      },
+      "notes": [
+        {
+          "en": "For consecutive runs with the same QTIP model, enable Keep expert weights in RAM between runs in Advanced Parameters. This can hold over 100 GB of system RAM. To release it, run MAGI-2 with the option off or restart the Comfy backend.",
+          "cn": "大内存电脑连续使用同一 QTIP 模型时，可在高级参数中开启「生成后在内存中保留专家权重」，减少下次读盘。缓存可能占用超过 100 GB 系统内存。关闭后再运行一次 MAGI-2，或重启 Comfy 后端，即可释放。"
+        },
+        {
+          "en": "Download Realism v2, 3D cartoon, Anime v1 or Realism v1 as needed from the magi2-profiles folder in Alissonerdx/MAGI-2-ComfyUI on ModelScope or Hugging Face. Keep the original filenames and place them in style_models\\magi2-profiles under your model root. Refresh the preset catalog and select the style. Custom profiles appear under Local styles.",
+          "cn": "写实 v2、3D 卡通、动漫 v1 和写实 v1 可按需下载。打开魔搭或 Hugging Face 上的 Alissonerdx/MAGI-2-ComfyUI 仓库，进入 magi2-profiles 目录。保留 .safetensors 原文件名，放入模型根目录下的 style_models\\magi2-profiles，刷新预置列表后从「专家风格」选择。自制风格在「本地风格」分组。"
+        }
+      ]
     },
     "MAGI-2(R2V)": {
       "intro": {
-        "en": "Omni Reference combines images, video and sound to guide a new shot. The first frame is free.",
-        "cn": "全能参考可以用图片指定主体和场景，用视频参考动作和镜头，用音频参考声音。首帧由模型生成。"
+        "en": "Omni Reference combines images, video and sound to guide a new shot. The first frame is free. Anime v2 is included in the default download. Select it to enable the style.",
+        "cn": "全能参考可以用图片指定主体和场景，用视频参考动作和镜头，用音频参考声音。首帧由模型生成。默认下载包含「动漫 v2」，需手动启用。"
       },
       "inputs": {
         "en": "Supply at least one reference. Combine up to 9 images, 3 videos and 3 standalone audio clips. Each clip must be 2–30 s; videos and standalone audio each have a separate 60 s total limit.",
@@ -3424,22 +3460,40 @@
       },
       "steps": [
         {
-          "en": "Use the numbers on the occupied slots, even across gaps. Reference video soundtracks are enabled by default and do not take up @Audio slots. Turn them off to use motion alone.",
-          "cn": "按已上传素材的槽位编号引用，空位不用补齐。默认使用参考视频原声，不占 @Audio 编号。只参考动作时可关闭原声。"
+          "en": "Use the numbers on the occupied slots, even across gaps. Reference video soundtracks are off by default. Enable them in Advanced Parameters to guide the sound without using an @Audio slot.",
+          "cn": "按已上传素材的槽位编号引用，空位不用补齐。默认只参考视频画面。如需参考原声，在高级参数中勾选「使用参考视频原声」，原声不占 @Audio 编号。"
         },
         {
           "en": "Example: The fox in @Image1 walks into the forest in @Image2. Follow the low tracking shot in @Video1. The wind in @Audio1 fades as the fox stops.",
           "cn": "示例：@Image1 中的红狐走进 @Image2 的树林。镜头模仿 @Video1 的低机位跟拍。红狐停步时，@Audio1 的风声渐弱。"
         },
         {
-          "en": "Start with 640×352, 5 seconds, 12.5 fps. Fast uses DMD v3 at 6 steps; Standard defaults to 16 without DMD.",
-          "cn": "建议先用 640×352、5 秒、12.5 帧/秒。快速档默认 6 步，使用 DMD v3；标准档默认 16 步，不使用 DMD。"
+          "en": "Start at 640×352 and 12.5 fps. Choose DMD v3 (6 steps), or UniPC without a LoRA (8 steps for drafts, 16 for complex motion). Video/audio shifts default to 7/3.",
+          "cn": "建议从 640×352、12.5 帧/秒开始。快速档用 DMD v3（6 步）；无 DMD 时，试片选 UniPC 8 步，复杂动作选 16 步。视频、音频偏移默认 7 和 3。"
+        },
+        {
+          "en": "Refiner doubles the base frame rate with synchronized sound. Same size refines at the trained size, then scales back down. For motion, try 896×512 → 1920×1088 (Trained size) at noise 220. Exact 2× can leave trails on moving edges.",
+          "cn": "Refiner 将基础帧率翻倍并保留声音。原尺寸输出会先按训练尺寸精修，解码后再缩回。运动镜头建议用 896×512 配合训练尺寸输出 1920×1088，重绘噪声先用 220。严格两倍放大时，运动边缘可能有拖影。"
+        },
+        {
+          "en": "Choose Anime v2 under Expert style below duration and frame interpolation. For an 8-step run, try strength 1 and steps 1–4 in Advanced Parameters.",
+          "cn": "在时长和补帧下方的「专家风格」中选择「动漫 v2」。以 UniPC 8 步为例，在高级参数中将风格强度设为 1，起止步设为 1～4。"
         }
       ],
       "keyPoint": {
-        "en": "Video and audio shifts default to 7 and 3. Frame rounding can change duration (5 s → 65 frames, 5.2 s at 12.5 fps). The 25 fps option increases sampling cost.",
-        "cn": "视频、音频偏移默认 7 和 3。帧数取整会影响成片时长，例如 5 秒在 12.5 帧/秒时实际为 65 帧，约 5.2 秒。开启 25 帧/秒会增加采样开销。"
-      }
+        "en": "12.5 → 25 fps is the trained setting. Sampling at 25 fps costs more; with Refiner it gives experimental 50 fps. Duration follows the frame grid. Download Refiner only if needed.",
+        "cn": "推荐 12.5 → 25 帧/秒。开启基础 25 帧/秒会增加采样开销，再开补帧则输出 50 帧/秒（实验）。实际时长受帧数取整影响。补帧模型按需下载。"
+      },
+      "notes": [
+        {
+          "en": "For consecutive runs with the same QTIP model, enable Keep expert weights in RAM between runs in Advanced Parameters. This can hold over 100 GB of system RAM. To release it, run MAGI-2 with the option off or restart the Comfy backend.",
+          "cn": "大内存电脑连续使用同一 QTIP 模型时，可在高级参数中开启「生成后在内存中保留专家权重」，减少下次读盘。缓存可能占用超过 100 GB 系统内存。关闭后再运行一次 MAGI-2，或重启 Comfy 后端，即可释放。"
+        },
+        {
+          "en": "Download Realism v2, 3D cartoon, Anime v1 or Realism v1 as needed from the magi2-profiles folder in Alissonerdx/MAGI-2-ComfyUI on ModelScope or Hugging Face. Keep the original filenames and place them in style_models\\magi2-profiles under your model root. Refresh the preset catalog and select the style. Custom profiles appear under Local styles.",
+          "cn": "写实 v2、3D 卡通、动漫 v1 和写实 v1 可按需下载。打开魔搭或 Hugging Face 上的 Alissonerdx/MAGI-2-ComfyUI 仓库，进入 magi2-profiles 目录。保留 .safetensors 原文件名，放入模型根目录下的 style_models\\magi2-profiles，刷新预置列表后从「专家风格」选择。自制风格在「本地风格」分组。"
+        }
+      ]
     },
     "Anima-RGBA": {
       "intro": {

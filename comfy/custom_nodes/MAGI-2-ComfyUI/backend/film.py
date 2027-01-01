@@ -115,13 +115,13 @@ def _tiny_decoder(device: torch.device):
     return _TINY[1].to(device, torch.float16 if device.type == "cuda" else torch.float32)
 
 
-def _size(h: int, w: int) -> tuple[int, int]:
+def _size(h: int, w: int, edge: int = _WIDTH) -> tuple[int, int]:
     """Height and width of the picture on screen."""
-    return (max(1, round(_WIDTH * h / w)), _WIDTH) if w >= h else (_WIDTH, max(1, round(_WIDTH * w / h)))
+    return (max(1, round(edge * h / w)), edge) if w >= h else (edge, max(1, round(edge * w / h)))
 
 
 @torch.inference_mode()
-def _sharp(x0: torch.Tensor) -> torch.Tensor | None:
+def _sharp(x0: torch.Tensor, edge: int = _WIDTH) -> torch.Tensor | None:
     """Latents -> small frames [T, H, W, 3] through the small decoder, a few latents at a time to save memory."""
     model = _tiny_decoder(x0.device)
     if model is None:
@@ -132,7 +132,7 @@ def _sharp(x0: torch.Tensor) -> torch.Tensor | None:
             mean, std = (torch.tensor(t).view(-1, 1, 1, 1).to(x) for t in (_MEAN, _STD))
             x = x * std + mean
         x = x.to(next(model.parameters()).dtype)
-        total, size, parts = x.shape[1], _size(*x.shape[2:]), []
+        total, size, parts = x.shape[1], _size(*x.shape[2:], edge), []
         for start in range(0, total, _CHUNK):
             first = max(0, start - _WARM_UP)  # the decoder looks back in time
             out = model.decode(x[None, :, first : start + _CHUNK])[0].movedim(1, 0).float()
@@ -141,6 +141,37 @@ def _sharp(x0: torch.Tensor) -> torch.Tensor | None:
         return torch.cat(parts).movedim(1, -1)
     finally:
         model.cpu()
+
+
+@torch.inference_mode()
+def studio_preview_strip(x0: torch.Tensor, fps: float, edge: int) -> tuple[Image.Image, int, str]:
+    """Pack one step into one RGB image. Studio splits the long axis into equal frames."""
+    x = x0.detach()
+    count = min(40, max(2, round((4 * (x.shape[1] - 1) + 1) * 8 / fps)))
+    # Bound decoder work independently of output length and resolution.
+    if x.shape[1] > 25:
+        indices = torch.linspace(0, x.shape[1] - 1, 25, device=x.device).round().long()
+        x = x.index_select(1, indices)
+    frames = None
+    if x.is_cuda and torch.cuda.mem_get_info(x.device)[0] >= 1024**3:
+        try:
+            h, w = x.shape[-2:]
+            if max(h, w) > 40:
+                size = tuple(max(1, round(n * 40 / max(h, w))) for n in (h, w))
+                x = torch.nn.functional.interpolate(x.movedim(1, 0), size=size, mode='bilinear').movedim(0, 1)
+            frames = _sharp(x, edge)
+        except Exception as exc:
+            print(f"[MAGI-2] Tiny decoder unavailable, using latent colours: {exc}", flush=True)
+    decoder = 'tiny' if frames is not None else 'latent-rgb'
+    if frames is None:
+        rough = _colours(x).movedim(-1, 1)
+        frames = torch.nn.functional.interpolate(rough, size=_size(*rough.shape[2:], edge), mode='bilinear').movedim(1, -1)
+    indices = torch.linspace(0, len(frames) - 1, min(count, len(frames))).round().long()
+    pixels = frames.index_select(0, indices).clamp_(0, 1).mul_(255).round_().byte().numpy()
+    # 40 x 384 stays within WebP's 16383-pixel limit. Keep the original frame order.
+    n, h, w, _ = pixels.shape
+    strip = pixels.reshape(n * h, w, 3) if h > w else pixels.transpose(1, 0, 2, 3).reshape(h, n * w, 3)
+    return Image.fromarray(strip), n, decoder
 
 
 def film(x0: torch.Tensor, fps: float) -> tuple[str, bool]:

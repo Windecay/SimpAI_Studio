@@ -51,7 +51,10 @@
   },
   "3": {
     "inputs": {
-      "keep_in_ram": false,
+      "keep_in_ram": [
+        "1",
+        23
+      ],
       "vram_preset": "Auto (Detect GPU)",
       "fast_grouped_mm": true,
       "direct_io": true,
@@ -185,7 +188,7 @@
         "2",
         0
       ],
-      "attention_backend": "Default",
+      "attention_backend": "Mamad Attention",
       "live_metrics": false,
       "scheduler": "magi2_shifted",
       "spark_warmup": "Flash H8",
@@ -194,7 +197,7 @@
         12
       ],
       "spark_keep_percent": 30.0,
-      "preview_step": 0,
+      "preview_step": 1,
       "speed_mode": "Exact",
       "grow": "Off",
       "save_resume_checkpoint": false,

@@ -109,6 +109,29 @@
             const useDanbooruAutocomplete = shouldEnableDanbooruAutocomplete(param.key, 'node-param', { disabled: !!disabled });
             const resetButton = disabled ? '' : `<button type="button" class="sai-param-reset" data-param-reset="${key}" title="${escapeHtml(t('Reset to default', '恢复默认值'))}" aria-label="${escapeHtml(t('Reset to default', '恢复默认值'))}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>`;
             const labelHtml = `<span>${label}${resetButton}</span>`;
+            if (Array.isArray(param.option_labels)) {
+                const styles = param.key === 'scene_var_number2' && /^(?:scene_)?magi2_/.test(
+                    getPresetThemeInfo(node)?.task_method || node.runtime?.task_method || '');
+                const labels = styles ? param.option_labels.slice(0, 6) : param.option_labels;
+                const options = labels.map(([en, cn], index) =>
+                    `<option value="${index}" ${Number(value) === index ? 'selected' : ''}>${escapeHtml(t(en, cn))}</option>`);
+                if (styles) {
+                    const names = param.magi2_profiles || [];
+                    const saved = String(node.params?.scene_additional_prompt || '').replace(/\.safetensors$/, '');
+                    if (names.length) {
+                        options.push(`<optgroup label="${escapeHtml(t('Local styles', '本地风格'))}">`);
+                        for (const name of names) {
+                            const selected = Number(value) === 6 && saved === name;
+                            options.push(`<option value="profile:${escapeHtml(name)}" ${selected ? 'selected' : ''}>${escapeHtml(name)}</option>`);
+                        }
+                        options.push('</optgroup>');
+                    }
+                    if (Number(value) === 6 && !names.includes(saved)) {
+                        options.push(`<option selected disabled>${escapeHtml(t('Unavailable style', '风格不可用'))}: ${escapeHtml(saved)}</option>`);
+                    }
+                }
+                return `<label class="sai-node-field">${labelHtml}<select ${attr} ${disabled}>${options.join('')}</select></label>`;
+            }
             if (param.type === 'textarea') {
                 const textHandle = isPromptTextParam(param.key)
                     ? `<button type="button" class="sai-node-handle sai-node-handle-in" data-text-in="${escapeHtml(param.key)}" title="${escapeHtml(localizeCanvasLabel(param.key === 'negative_prompt' ? 'Negative prompt input' : 'Prompt input'))}"></button>`

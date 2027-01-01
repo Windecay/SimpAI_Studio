@@ -69,7 +69,7 @@ from ui.layout.floating import floating_card, floating_panel, floating_shell
 from ui.bootstrap import apply_webui_assets, create_root_blocks, launch_root_app, wait_for_frontend_port_release
 from ui.workspace_recovery import (
     WorkspaceMediaRegistry, WorkspaceUploadOwnerMiddleware, WorkspaceVideoCache, restore_workspace_videos,
-    collect_workspace_components, install_workspace_media_tracking, install_workspace_recovery,
+    collect_workspace_components, install_workspace_media_tracking, install_workspace_recovery, share_theme_prompts,
 )
 from ui.frontend_http_guard import configure_frontend_http_guard
 from ui.update_helpers import dataset_update, dropdown_update, gr_update, skip_update as skip_component_update
@@ -1502,6 +1502,8 @@ def generate_clicked(task: worker.AsyncTask, state):
     task.simpleai_comfy_prompt_id = None
     task.simpleai_comfy_prompt_accepted_at = None
     task.simpleai_lang = state.get("__lang") if isinstance(state, dict) else None
+    if str(getattr(task, 'task_method', '')).startswith('scene_magi2_'):
+        task.simpleai_magi_preview_cache = progress_window.GRADIO_CACHE
 
     MAX_WAIT_TIME = 1800
     POLL_INTERVAL = 0.1
@@ -1932,8 +1934,16 @@ def generate_clicked(task: worker.AsyncTask, state):
                         and incoming_batch_key != preview_batch_key
                     )
                     image_to_show = image
-                    if image_to_show is None:
-                        if last_preview_image is not None:
+                    # The browser loops the current WebP. Updating src on a layer tick restarts it.
+                    playing_animation = getattr(task, 'simpleai_magi_preview_cache', None) and isinstance(last_preview_image, str)
+                    if image_to_show is None and not playing_animation:
+                        if (len(preview_cache) > 1 and str(getattr(task, 'task_method', '')).startswith('scene_magi2_')):
+                            if current_time >= next_preview_ui_time:
+                                preview_cache_index = (preview_cache_index + 1) % len(preview_cache)
+                                image_to_show = preview_cache[preview_cache_index]
+                            else:
+                                continue
+                        elif last_preview_image is not None:
                             image_to_show = last_preview_image
                         elif len(preview_cache) > 0:
                             preview_cache_index = len(preview_cache) - 1
@@ -5111,6 +5121,9 @@ with shared.gradio_root:
                         with gr.Row(elem_id="scene_duration_row"):
                             scene_video_duration = gr.Slider(label='Video Duration(s)', minimum=0.1, maximum=60, step=0.1, value=5.0, visible=True, elem_id="scene_video_duration", elem_classes=['simpai-mounted-hidden'])
                             scene_var_number = gr.Slider(label='Duration(s)', minimum=0, maximum=60, step=1, value=0, visible=True, elem_id="scene_var_number", elem_classes=['simpai-mounted-hidden'])
+                        gr.HTML('<label class="sai-magi-style-field"><span>Expert style</span></label>',
+                                elem_id='scene_magi_style', elem_classes=['sai-has-options'])
+                        magi_style_apply = gr.Button(visible="hidden", elem_id="scene_magi_style_apply", elem_classes=["sai-gradio-hidden-bridge"])
 
                         # Qwen Multiangle Camera Control
                         with gr.Accordion("📸 3D Camera Control", open=False, visible=True, elem_id="camera_control_accordion", elem_classes=['simpai-mounted-hidden']) as camera_control_accordion:
@@ -6271,6 +6284,19 @@ with shared.gradio_root:
                 with gr.Accordion("🔧 Advanced Parameters", open=False, visible=True, elem_id="scene_advanced_parameters_accordion"):
                     with gr.Column(elem_id="scene_advanced_values_grid", scale=1, min_width=0):
                         scene_var_number2 = gr.Slider(label='Int Value 2', minimum=0, maximum=60, step=1, value=1, visible=True, elem_id="scene_var_number2", elem_classes=['simpai-mounted-hidden'])
+                        # Write the existing profile fields even before Gradio mounts the advanced accordion.
+                        magi_style_apply.click(
+                            fn=None, inputs=[scene_var_number2, scene_additional_prompt],
+                            outputs=[scene_var_number2, scene_additional_prompt],
+                            js="(id, name) => window.readMagiStyleSelection?.() || [id, name]",
+                            queue=False, show_progress=False,
+                        )
+                        gr.on(
+                            triggers=[scene_var_number2.change, scene_additional_prompt.change],
+                            fn=None, inputs=[scene_var_number2, scene_additional_prompt],
+                            js="(id, name) => window.syncMagiStyleSelection?.(id, name)",
+                            queue=False, show_progress=False,
+                        )
                         scene_var_number3 = gr.Slider(label='Float Value 1', minimum=0.0, maximum=1.0, step=0.05, value=0.0, visible=True, elem_id="scene_var_number3", elem_classes=['simpai-mounted-hidden'])
                         scene_var_number4 = gr.Slider(label='Float Value 2', minimum=0.0, maximum=1.0, step=0.05, value=0.0, visible=True, elem_id="scene_var_number4", elem_classes=['simpai-mounted-hidden'])
                         scene_var_number5 = gr.Slider(label='Float Value 3', minimum=0.0, maximum=1.0, step=0.05, value=0.0, visible=True, elem_id="scene_var_number5", elem_classes=['simpai-mounted-hidden'])
@@ -11605,7 +11631,9 @@ with shared.gradio_root:
             inputs=scene_batch_generation_inputs,
             js="""async (...args) => {
                 if (window.applySceneOutpaintSubmitValues) args = await window.applySceneOutpaintSubmitValues(args, %s);
-                return window.SimpAIVideoRegionSelector?.applySubmitValues(args, %s) || args;
+                const indices = %s;
+                window.applyMagiStyleSubmitValues?.(args, indices);
+                return window.SimpAIVideoRegionSelector?.applySubmitValues(args, indices) || args;
             }""" % (json.dumps(scene_batch_outpaint_indices), json.dumps(scene_batch_region_indices)),
             outputs=[progress_html, progress_window, progress_gallery, progress_video, gallery, comparison_state, comparison_box, compare_btn, stop_button, skip_button, generate_button, state_is_generating, scene_batch_status, scene_batch_id],
             show_progress=False
@@ -12725,7 +12753,9 @@ with shared.gradio_root:
             } catch (e) {
                 console.warn("[UI-TRACE] scene_mode_checkbox_submit_sync_failed", e);
             }
-            return window.SimpAIVideoRegionSelector?.applySubmitValues(args, %s) || args;
+            const indices = %s;
+            window.applyMagiStyleSubmitValues?.(args, indices);
+            return window.SimpAIVideoRegionSelector?.applySubmitValues(args, indices) || args;
         }""" % (
             json.dumps(scene_outpaint_submit_indices),
             _models_payload_submit_body(scene_generation_inputs),
@@ -13604,6 +13634,7 @@ with shared.gradio_root:
                         "__scene_theme": state.get("scene_theme"),
                         "__scene_theme_preset": state.get("__scene_theme_preset"),
                         "__scene_theme_revision": int(state.get("__scene_theme_revision", 0) or 0),
+                        "__share_theme_media": bool(state["scene_frontend"].get("share_theme_media")),
                         "__scene_defaults": topbar._build_scene_default_payload(
                             state["scene_frontend"],
                             state.get("scene_theme"),
@@ -13661,7 +13692,8 @@ with shared.gradio_root:
         ]
 
         def _clear_theme_workspace_media(state, params):
-            if not params.get("__scene_theme_event_rejected") and state.get("switch_scene_theme"):
+            if (not params.get("__scene_theme_event_rejected") and state.get("switch_scene_theme")
+                    and not (state.get("scene_frontend") or {}).get("share_theme_media")):
                 state.pop("__camera_motion_request", None)
                 return [value if isinstance(component, gr.State) else gr_update(value=value)
                         for component, value in workspace_media_clear_outputs]
@@ -13671,6 +13703,9 @@ with shared.gradio_root:
             if params.get("__scene_theme_event_rejected"):
                 return gr.skip(), gr.skip(), gr.skip()
             prompt_update, readiness = switch_scene_theme_ready_to_gen(state, *inputs)
+            if share_theme_prompts(state):
+                # Keep edits made while the theme change was in flight, including an intentional clear.
+                return gr.skip(), readiness, gr.skip()
             defaults = state.get("__preset_prepared") or {}
             if isinstance(prompt_update, dict) and "value" not in prompt_update:
                 prompt_update = gr_update(value=defaults.get("prompt", ""))
@@ -15037,10 +15072,26 @@ with shared.gradio_root:
         workspace_media_sources, workspace_restore_video_states,
     )
 
-    def _apply_preset_workspace_values(updates, entry, roots, state, model_state, backend):
+    workspace_media_restore_outputs = [*workspace_restore_video_states, active_video_source,
+                                       resolution_source_meta, sam3_source_meta, scene_video_first_frame_path,
+                                       scene_audio_backup, generate_button]
+
+    def _apply_preset_workspace_values(updates, entry, roots, state, model_state, backend, *, keep_media=False):
         def value(component):
             update = updates.get(component)
             return update.get("value") if isinstance(update, dict) else update
+
+        model_updates = [gr.skip()] * 4
+        models = entry.get("models")
+        if isinstance(models, dict) and models:
+            model_state = _model_params_state_from_models_payload(models, model_state)
+            backend = _apply_model_params_state_to_backend_params(backend, model_state)
+            model_updates = [
+                model_state, backend, gr.update(value=_render_models_js_panel(model_state)),
+                gr.update(value=json.dumps({"seq": str(time.time_ns()), "model_state": model_state})),
+            ]
+        if keep_media:
+            return model_updates + [gr.skip()] * len(workspace_media_restore_outputs)
 
         owner = None if is_local_mode() else topbar._state_user_did(state)
         originals = restore_workspace_videos(
@@ -15060,15 +15111,6 @@ with shared.gradio_root:
             state.get("scene_theme"), scene_source, value(scene_audio),
         ) if state.get("scene_frontend") and any(source in updates for source in workspace_media_sources) else gr.skip()
 
-        model_updates = [gr.skip()] * 4
-        models = entry.get("models")
-        if isinstance(models, dict) and models:
-            model_state = _model_params_state_from_models_payload(models, model_state)
-            backend = _apply_model_params_state_to_backend_params(backend, model_state)
-            model_updates = [
-                model_state, backend, gr.update(value=_render_models_js_panel(model_state)),
-                gr.update(value=json.dumps({"seq": str(time.time_ns()), "model_state": model_state})),
-            ]
         return [
             *model_updates,
             *(originals.get(component) for component in workspace_restore_video_states.values()),
@@ -15081,9 +15123,7 @@ with shared.gradio_root:
         shared.gradio_root, after_event=topbar_load_chain, specs=workspace_specs, state=state_topbar,
         preset_restore_inputs=[model_params_state, params_backend],
         preset_restore_outputs=[model_params_state, params_backend, models_js_panel, models_nav_rehydrate_payload,
-                                *workspace_restore_video_states, active_video_source,
-                                resolution_source_meta, sam3_source_meta, scene_video_first_frame_path,
-                                scene_audio_backup, generate_button],
+                                *workspace_media_restore_outputs],
         apply_preset_values=_apply_preset_workspace_values,
         media_roots_for_request=_workspace_media_roots_for_request,
         preset_hidden_fields=lambda state: set(topbar._scene_disvisible_with_optional_inputs(

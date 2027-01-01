@@ -26,8 +26,10 @@ def _snap(frames: float) -> float:
 
 
 def tail_frames(fps: float) -> int:
-    """Copies of the last decoded frame that end a clip: one at 25 fps, none at 12.5 fps."""
-    return 1 if fps == 25.0 else 0
+    """Preserve the source duration when doubling the 4k+1 decoded frame grid."""
+    # Studio: a 25 fps source has one tail frame. At 50 fps the decoder
+    # returns 8k+1 frames, so 2*(4k+2) requires three tail frames.
+    return {25.0: 1, 50.0: 3}.get(fps, 0)
 
 
 def latent_lengths(seconds: float, fps: float, stride: int) -> tuple[int, int]:

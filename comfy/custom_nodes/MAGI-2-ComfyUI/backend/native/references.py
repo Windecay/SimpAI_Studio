@@ -37,12 +37,7 @@ CLIP_SECONDS, TOTAL_SECONDS, SECONDS_SLACK = (2.0, 30.0), 60.0, 0.1
 # Reference videos are encoded at this frame rate, resized to the grid size nearest their aspect within this area.
 REFERENCE_VIDEO_FPS = 12.5
 REFERENCE_VIDEO_PIXELS = 896 * 512
-# Reference images of the base: fit into the nearest aspect bucket (width, height), black pad in whole 16 px cells.
-IMAGE_BUCKETS = (
-    (1024, 1024), (1200, 896), (896, 1200), (1248, 832), (832, 1248), (1360, 768), (768, 1360), (1440, 720),
-    (720, 1440), (1568, 672), (1776, 592), (592, 1776), (2048, 512), (512, 2048),
-)  # fmt: skip
-PAD_CELL = 16
+REFERENCE_IMAGE_PIXELS = 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -186,38 +181,30 @@ def load_image(path) -> Image.Image:
 # ---------------------------------------------------------------------------
 
 
-def _select_bucket(width: int, height: int) -> tuple[int, int]:
-    return min(IMAGE_BUCKETS, key=lambda size: abs(math.log(width / height) - math.log(size[0] / size[1])))
-
-
-def _contain_size(width: int, height: int, bucket_w: int, bucket_h: int) -> tuple[int, int]:
-    if width / height > bucket_w / bucket_h:
-        return bucket_w, round(height / width * bucket_w)
-    if width / height < bucket_w / bucket_h:
-        return round(width / height * bucket_h), bucket_h
-    return bucket_w, bucket_h
-
-
-def _cell_pad(pad: int) -> int:
-    return (pad + PAD_CELL // 2) // PAD_CELL * PAD_CELL
+def reference_image_size(width: int, height: int, multiple: int = 16) -> tuple[int, int]:
+    """Fit the full picture to the VAE (16) or Qwen (32) grid, without a padded canvas."""
+    ratio = max(width, height) / min(width, height)
+    cells = REFERENCE_IMAGE_PIXELS // (multiple * multiple)
+    # Search near the area limit: e.g. 3:5 fits exactly at 768x1280 on both grids.
+    # Bound the long edge as well for panoramas and very thin crops.
+    edge = 4096 // multiple
+    ideal = min(math.sqrt(cells / ratio), edge / ratio)
+    candidates = []
+    for short in range(max(1, math.floor(ideal * 0.95)), math.ceil(ideal) + 1):
+        long = min(round(short * ratio), cells // short, edge)
+        candidates.append((abs(math.log(long / short / ratio)), -short * long, short, long))
+    _, _, short, long = min(candidates)
+    w, h = (long, short) if width >= height else (short, long)
+    return w * multiple, h * multiple
 
 
 def prepare_reference_image(path) -> np.ndarray:
-    """[1, H, W, 3] uint8 base reference image: lanczos fit into its aspect bucket on black. Each side's pad is rounded
-    to whole 16 px VAE cells (the image stretched over the rest), since a pad ending inside a cell is encoded into it
-    as a dark line the model then draws."""
+    """[1, H, W, 3] uint8 base reference image, preserving the entire field of view."""
     image = load_image(path)
-    width, height = _select_bucket(*image.size)
-    fit_w, fit_h = _contain_size(*image.size, width, height)
-    pad_w, pad_h = width - fit_w, height - fit_h
-    left, right = _cell_pad(pad_w // 2), _cell_pad(pad_w - pad_w // 2)
-    top, bottom = _cell_pad(pad_h // 2), _cell_pad(pad_h - pad_h // 2)
-    size = (width - left - right, height - top - bottom)
-    if min(size) < 1:
-        left, top, size = pad_w // 2, pad_h // 2, (fit_w, fit_h)
-    canvas = Image.new("RGB", (width, height), (0, 0, 0))
-    canvas.paste(image.resize(size, Image.Resampling.LANCZOS), (left, top))
-    return np.asarray(canvas).copy()[None]
+    size = reference_image_size(*image.size)
+    if size != image.size:
+        image = image.resize(size, Image.Resampling.LANCZOS)
+    return np.asarray(image).copy()[None]
 
 
 def area_resize(width: int, height: int, max_pixels: int, multiple: int = 16) -> tuple[int, int]:

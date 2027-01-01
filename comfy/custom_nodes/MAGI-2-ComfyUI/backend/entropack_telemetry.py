@@ -74,14 +74,29 @@ class EntroPackTelemetry:
     total_steps: int = 8
     total_layers: int = 40
     moe_total_bytes: int = 0
+    model_name: str = ""
+    model_size_bytes: int = 0
+    ram_total_bytes: int = 0
     ram_available_bytes: int = 0
+    vram_total_bytes: int = 0
     vram_free_bytes: int = 0
+    vram_cache_bytes: int = 0
+    ram_cache_bytes: int = 0
+    peak_vram_bytes: int = 0
     supports_int8_tc: bool = False
     supports_fp8_tc: bool = False
     ping_pong_enabled: bool = True
     device_name: str = "GPU"
     backend_label: str = "ENTROPACK"
     has_breakdown: bool = True
+    attention: str = ""
+    compute_mode: str = ""
+    sampler_name: str = ""
+    speed_mode: str = ""
+    lora_summary: str = ""
+    profile_summary: str = ""
+    grow_summary: str = ""
+    tokens: int = 0
     min_emit_interval_s: float = 0.1
     sim_cb: Any = None
     steps: list[StepSnapshot] = field(default_factory=list)
@@ -175,7 +190,7 @@ class EntroPackTelemetry:
                 scale = max(1.0, self.total_layers / n)
                 tot_ms = sum(x.total_ms for x in recent) * scale
                 ssd_ms = sum(x.ssd_ms for x in recent) * scale
-                ssd_b = int(sum(x.ssd_bytes for x in recent) * scale)
+                ssd_b = int(recent[-1].ssd_bytes * scale)  # counted from the beginning of the step
                 return StepSnapshot(
                     step_idx=self._cur.step_idx,
                     total_ms=max(0.1, tot_ms),
@@ -200,40 +215,40 @@ class EntroPackTelemetry:
             target_bpp=self.target_bpp,
             total_steps=self.total_steps,
             moe_total_bytes=self.moe_total_bytes,
-            ram_available_bytes=self.ram_available_bytes,
-            vram_free_bytes=self.vram_free_bytes,
-            supports_int8_tc=self.supports_int8_tc,
-            ping_pong_enabled=self.ping_pong_enabled,
             has_breakdown=self.has_breakdown,
             backend_label=self.backend_label,
         )
+
+    def tip(self, snap: StepSnapshot) -> str:
+        """One sentence about what holds this video back, and an option of the node that helps."""
+        if not self.has_breakdown:
+            return "The first step is the slowest." if snap.step_idx <= 1 else ""
+        waited = snap.ssd_ms / max(1.0, snap.total_ms) * 100.0
+        if waited >= 20.0:
+            text = f"The card waited for the disk {waited:.0f}% of this step. A model with fewer bits or more RAM makes it faster."
+        elif self.tokens > 60000 and self.attention in ("Default", "Flash H8"):
+            text = "The card is the limit, and attention takes most of a long video. Try attention_backend Spark with spark_warmup Kitchen Attention."
+        else:
+            text = "The card is the limit, not the disk. Fewer fps, a shorter or a smaller video make it faster."
+        return ("The first step is the slowest, it also fills the RAM. " if snap.step_idx <= 1 else "") + text
 
     def build_live_payload(self, *, phase: str, layer_idx: int, step_idx: int) -> dict[str, Any]:
         snap = self.latest()
         sims = self.simulate()
         ssd_mb_s = 0.0
-        if snap is not None and snap.ssd_ms > 1.0 and snap.ssd_bytes > 0:
-            ssd_mb_s = (snap.ssd_bytes / 1e6) / (snap.ssd_ms / 1000.0)
-        best = max(sims[1:], key=lambda p: p.speedup_vs_current, default=None) if len(sims) > 1 else None
-        tip = ""
-        if snap is not None and snap.total_ms > 0:
-            if not self.has_breakdown:
-                cur_s = snap.total_ms / 1000.0
-                tip = f"Live step pace: {cur_s:.1f}s/step ({cur_s * self.total_steps / 60:.1f} min for {self.total_steps} steps)."
-                if self.backend_label != "ENTROPACK":
-                    tip += " Try DMD2 LoRA (6-8 steps) or Flash H8/Spark for the biggest speedup."
-            else:
-                ssd_pct = snap.ssd_ms / snap.total_ms * 100.0
-                if ssd_pct >= 45.0:
-                    tip = (
-                        f"Bottleneck: Disk ({ssd_pct:.0f}% of step) — more RAM or a smaller model makes it up to {best.speedup_vs_current:.1f}x faster."
-                        if best
-                        else f"Bottleneck: Disk ({ssd_pct:.0f}% of step)"
-                    )
-                elif self.supports_int8_tc:
-                    tip = "Bottleneck: GPU compute — INT8+ConvRot v2 (Tensor Cores) is the biggest next speedup."
-                else:
-                    tip = "Balanced run — keep VRAM cache enabled so experts stay on the GPU."
+        if snap is not None and snap.total_ms > 1.0:
+            ssd_mb_s = snap.ssd_bytes / 1e6 / (snap.total_ms / 1000.0)  # average of the step
+        tip = self.tip(snap) if snap is not None else ""
+        peak_vram_gb = round(self.peak_vram_bytes / (1024**3), 2) if self.peak_vram_bytes > 0 else 0.0
+        try:
+            from .monitor import gpu_vram_gb
+
+            _, live_peak = gpu_vram_gb()
+            if live_peak is not None and live_peak > peak_vram_gb:
+                peak_vram_gb = round(float(live_peak), 2)
+        except Exception:
+            pass
+        size_b = self.model_size_bytes or self.moe_total_bytes
         return {
             "phase": phase,
             "backend_label": self.backend_label,
@@ -244,13 +259,28 @@ class EntroPackTelemetry:
             "total_layers": self.total_layers,
             "device_name": self.device_name,
             "target_bpp": self.target_bpp,
+            "model_name": self.model_name,
+            "model_size_gb": round(size_b / 1e9, 1) if size_b > 0 else 0.0,
             "ping_pong": self.ping_pong_enabled,
             "supports_int8_tc": self.supports_int8_tc,
             "supports_fp8_tc": self.supports_fp8_tc,
             "ssd_mb_s": round(ssd_mb_s, 1),
             "moe_total_gb": round(self.moe_total_bytes / (1024**3), 1),
+            "ram_total_gb": round(self.ram_total_bytes / (1024**3), 1) if self.ram_total_bytes > 0 else 0.0,
             "ram_avail_gb": round(self.ram_available_bytes / (1024**3), 1),
+            "vram_total_gb": round(self.vram_total_bytes / (1024**3), 1) if self.vram_total_bytes > 0 else 0.0,
             "vram_free_gb": round(self.vram_free_bytes / (1024**3), 1),
+            "vram_cache_gb": round(self.vram_cache_bytes / (1024**3), 1),
+            "ram_cache_gb": round(self.ram_cache_bytes / (1024**3), 1),
+            "peak_vram_gb": peak_vram_gb,
+            "attention": self.attention,
+            "compute_mode": self.compute_mode,
+            "sampler_name": self.sampler_name,
+            "speed_mode": self.speed_mode,
+            "lora_summary": self.lora_summary,
+            "profile_summary": self.profile_summary,
+            "grow_summary": self.grow_summary,
+            "tokens": int(self.tokens),
             "tip": tip,
             "latest": asdict(snap) if snap is not None else None,
             "layers": [asdict(x) for x in self.layers[-40:]],
@@ -289,93 +319,31 @@ def simulate_speedups(
     target_bpp: float = 2.3,
     total_steps: int = 8,
     moe_total_bytes: int = 0,
-    ram_available_bytes: int = 0,
-    vram_free_bytes: int = 0,
-    supports_int8_tc: bool = False,
-    ping_pong_enabled: bool = True,
     has_breakdown: bool = True,
     backend_label: str = "ENTROPACK",
 ) -> list[SimulationPoint]:
-    """Project step time under realistic hardware/kernel upgrades using real timers."""
+    """How long a step would take with choices that exist, from the time the card really waited for the disk."""
     cur_s = max(0.001, snap.total_ms / 1000.0)
-    ssd_s = snap.ssd_ms / 1000.0
-    h2d_s = snap.h2d_ms / 1000.0
-    dec_s = snap.decode_ms / 1000.0
-    gemm_s = snap.gemm_ms / 1000.0
-    other_s = snap.other_ms / 1000.0
+    wait_s = min(cur_s, snap.ssd_ms / 1000.0)
 
     def _pt(name: str, s: float, note: str = "") -> SimulationPoint:
         s = max(0.001, s)
-        return SimulationPoint(
-            name=name,
-            step_s=round(s, 2),
-            total_steps_min=round(s * total_steps / 60.0, 2),
-            speedup_vs_current=round(cur_s / s, 2),
-            note=note,
-        )
+        return SimulationPoint(name=name, step_s=round(s, 2), total_steps_min=round(s * total_steps / 60.0, 2),
+                               speedup_vs_current=round(cur_s / s, 2), note=note)
 
     if not has_breakdown:
-        pts_nb = [_pt("Current (live)", cur_s, f"Measured live pace across layers ({backend_label})")]
-        if total_steps > 8:
-            pts_nb.append(_pt("DMD2 8 steps", cur_s * (8.0 / total_steps), "Use DMD2 v3 LoRA at 8 steps instead of " + str(total_steps)))
-        if total_steps > 6:
-            pts_nb.append(_pt("DMD2 6 steps", cur_s * (6.0 / total_steps), "Use DMD2 v3 LoRA at 6 steps (fastest quality preset)"))
-        pts_nb.append(_pt("Spark / Sparse", cur_s * 0.65, "Estimate: sparse attention reduces large-video cost"))
-        pts_nb.append(_pt("Balanced Reuse", cur_s * 0.55, "Estimate: Expert Reuse skips redundant MoE work"))
-        head, rest = pts_nb[:1], sorted(pts_nb[1:], key=lambda p: -p.step_s)
-        return head + rest
-
-    pts: list[SimulationPoint] = [_pt("Current (live)", cur_s, f"Disk={ssd_s:.1f}s · RAM→GPU={h2d_s:.1f}s · Unpack={dec_s:.1f}s")]
-
-    if not ping_pong_enabled and (h2d_s > 0.0 and dec_s > 0.0):
-        pp_io = max(h2d_s, dec_s)
-        pts.append(_pt("+ Overlap copy & unpack", ssd_s + pp_io + gemm_s + other_s, "Copy weights to GPU while unpacking the previous batch"))
-        base_io = pp_io
-    else:
-        base_io = max(h2d_s, dec_s) if ping_pong_enabled else (h2d_s + dec_s)
-
-    if ssd_s > 0.2 and snap.ssd_bytes > 0:
-        cur_mb_s = (snap.ssd_bytes / 1e6) / max(1e-6, ssd_s)
-        if cur_mb_s < 3500.0:
-            ssd_fast = ssd_s * (cur_mb_s / 4600.0)
-            pts.append(_pt("+ Parallel SSD (~4.6GB/s)", ssd_fast + base_io + gemm_s + other_s, f"Move model to native NVMe SSD (currently {cur_mb_s:.0f} MB/s)"))
-
-    if moe_total_bytes > 0 and vram_free_bytes > 8 * 1024**3:
-        usable_v = max(0, vram_free_bytes - 6 * 1024**3)
-        frac_v = min(0.95, usable_v / float(moe_total_bytes))
-        pts.append(
-            _pt(
-                f"+ VRAM cache ({usable_v/1024**3:.0f}G)",
-                ssd_s * (1.0 - frac_v) + base_io * (1.0 - frac_v * 0.85) + gemm_s + other_s,
-                f"Raise vram_cache_gb to keep ~{frac_v*100:.0f}% of experts compressed on GPU",
-            )
-        )
-
-    if ssd_s > 0.2:
-        need_gb = moe_total_bytes / (1024**3) if moe_total_bytes > 0 else 0.0
-        note = f"Keep all experts pinned in RAM to stop Disk waits (needs ~{need_gb:.0f} GB RAM)" if need_gb > 0 else "Keep all experts in RAM (0 ms Disk waits)"
-        pts.append(_pt("+ 100% RAM cache", base_io + gemm_s + other_s, note))
-
-    if supports_int8_tc and (dec_s + gemm_s + other_s) > 0.1:
-        est_dg = dec_s + gemm_s if (dec_s + gemm_s) > 0.05 else other_s * 0.6
-        i8_gain = est_dg - est_dg / 2.2
-        pts.append(_pt("+ INT8+ConvRot v2", max(0.05, cur_s - i8_gain), "Switch to EntroPack INT8 v2 to use Tensor Cores & halve GPU buffer"))
-        if ssd_s > 0.2:
-            pts.append(_pt("+ RAM + INT8 v2", max(0.05, base_io + gemm_s + other_s - i8_gain), "Best non-pruned combo: full RAM cache + INT8 Tensor Cores"))
-
-    if target_bpp > 2.4:
-        ratio = 2.3 / target_bpp
-        pts.append(_pt("Tier -> 2.3b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"Switch to entropack_2.3b (~{(1-ratio)*100:.0f}% less Disk & transfer)"))
-    elif target_bpp > 2.05:
-        ratio = 2.0 / target_bpp
-        pts.append(_pt("Tier -> 2.0b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"Switch to entropack_2b (~{(1-ratio)*100:.0f}% less Disk & transfer)"))
-
-    reap_s = (ssd_s + base_io + gemm_s) * 0.5 + other_s
-    pts.append(_pt("+ REAP 50% prune", reap_s, "Prune ~50% rarely used experts so the model fits in much less RAM"))
-
-    # Keep Current first, then sort descending by step time so charts form a clean waterfall curve
-    head, rest = pts[:1], sorted(pts[1:], key=lambda p: -p.step_s)
-    return head + rest
+        return [_pt("Current (live)", cur_s, f"Measured over the layers ({backend_label})")]
+    pts = [_pt("Current (live)", cur_s, f"The card waited {wait_s:.1f}s for the disk")]
+    if wait_s < 0.05 * cur_s:  # nothing to win there
+        return pts
+    for bpp, name in ((2.3, "2.3b"), (2.0, "2b")):
+        if target_bpp > bpp + 0.1 and moe_total_bytes > 0 and snap.ssd_bytes > 0:
+            left = max(0.0, 1.0 - moe_total_bytes * (1.0 - bpp / target_bpp) / snap.ssd_bytes)
+            pts.append(_pt(f"EntroPack {name}", cur_s - wait_s * (1.0 - left), "A smaller model: less to read, less detail"))
+            break
+    need = f" (needs about {moe_total_bytes / 1024**3:.0f} GB)" if moe_total_bytes > 0 else ""
+    pts.append(_pt("All experts in RAM", cur_s - wait_s, f"No waiting for the disk{need}"))
+    return pts[:1] + sorted(pts[1:], key=lambda p: -p.step_s)
 
 
 def render_ascii_report(
@@ -385,7 +353,7 @@ def render_ascii_report(
     total_steps: int = 8,
     bar_width: int = 28,
 ) -> str:
-    lines = ["=== MAGI-2 EntroPack Live Speedup Simulations ==="]
+    lines = ["=== MAGI-2 EntroPack Live Metrics ==="]
     if len(steps) >= 1:
         seq = " -> ".join(f"S{s.step_idx}:{s.total_ms/1000:.1f}s" for s in steps[-8:])
         lines.append(f"Observed steps: {seq}")
@@ -394,7 +362,7 @@ def render_ascii_report(
         n = max(1, int(round((p.step_s / max_s) * bar_width)))
         bar = "#" * n + "." * (bar_width - n)
         lines.append(
-            f"  {p.name:<26s} |{bar}| {p.step_s:6.2f}s/step ({p.total_steps_min:5.2f}m/{total_steps}st) "
+            f"  {p.name:<26s} |{bar}| {p.step_s:6.2f}s/step "
             f"{p.speedup_vs_current:4.2f}x  {p.note}"
         )
     return "\n".join(lines)
@@ -418,7 +386,7 @@ def render_svg_chart(steps: list[StepSnapshot], sims: list[SimulationPoint]) -> 
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
         'style="background:#0f172a;font-family:monospace">',
         '<text x="70" y="26" fill="#e2e8f0" font-size="15" font-weight="bold">'
-        'MAGI-2 EntroPack — Measured vs Simulated Step Time (s/step, lower is faster)</text>',
+        'MAGI-2 EntroPack — Measured and Estimated Step Time (s/step, lower is faster)</text>',
     ]
     for g in range(5):
         gy = pad_t + ph * g / 4

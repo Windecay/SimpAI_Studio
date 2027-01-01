@@ -1,0 +1,428 @@
+{
+  "last_node_id": 12,
+  "last_link_id": 12,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "MAGI2LoadModel",
+      "pos": [
+        490,
+        60
+      ],
+      "size": [
+        360,
+        350
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MAGI2_MODEL",
+          "slot_index": 0,
+          "links": [
+            1
+          ]
+        }
+      ],
+      "title": "MAGI-2 · Load Model",
+      "properties": {
+        "Node name for S&R": "MAGI2LoadModel"
+      },
+      "widgets_values": [
+        "magi2_qtip_2bit.safetensors",
+        0.0,
+        "Auto (Detect GPU)",
+        0.0,
+        64,
+        1024,
+        true,
+        true,
+        true,
+        "",
+        "Auto",
+        "Auto",
+        false,
+        "BF16 (Exact)"
+      ]
+    },
+    {
+      "id": 5,
+      "type": "MAGI2W4A8DecodeBatch",
+      "pos": [
+        1520,
+        60
+      ],
+      "size": [
+        320,
+        200
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "MAGI2_SAMPLES",
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            5
+          ]
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "slot_index": 1,
+          "links": [
+            6
+          ]
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "slot_index": 2,
+          "links": [
+            7
+          ]
+        }
+      ],
+      "title": "MAGI-2 · Decode Batch (All Clips)",
+      "properties": {
+        "Node name for S&R": "MAGI2W4A8DecodeBatch"
+      },
+      "widgets_values": [
+        "turbo_vae",
+        "ear_vae",
+        -1,
+        ""
+      ],
+      "color": "#4c3526",
+      "bgcolor": "#36251b"
+    },
+    {
+      "id": 6,
+      "type": "CreateVideo",
+      "pos": [
+        1520,
+        320
+      ],
+      "size": [
+        320,
+        170
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 5
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 6
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "link": 7,
+          "widget": {
+            "name": "fps"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "slot_index": 0,
+          "links": [
+            8
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CreateVideo"
+      },
+      "widgets_values": [
+        12.5
+      ]
+    },
+    {
+      "id": 7,
+      "type": "SaveVideo",
+      "pos": [
+        1520,
+        550
+      ],
+      "size": [
+        320,
+        330
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 8
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "SaveVideo"
+      },
+      "widgets_values": [
+        "video/MAGI-2/profile_clips",
+        "mp4",
+        "auto"
+      ]
+    },
+    {
+      "id": 4,
+      "type": "MAGI2CreateExpertsProfileFromVideos",
+      "pos": [
+        900,
+        60
+      ],
+      "size": [
+        560,
+        1100
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MAGI2_MODEL",
+          "link": 1
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 12
+        }
+      ],
+      "outputs": [
+        {
+          "name": "samples",
+          "type": "MAGI2_SAMPLES",
+          "slot_index": 0,
+          "links": [
+            4
+          ]
+        },
+        {
+          "name": "summary",
+          "type": "STRING",
+          "slot_index": 1,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MAGI2CreateExpertsProfileFromVideos"
+      },
+      "widgets_values": [
+        "auto",
+        "Wan2.2_VAE.pth",
+        "my_look",
+        "",
+        "An old man repairs a wooden chair in a workshop.\n---\nA small dog plays with a ball in a green garden.\n---\nA city street at night in the rain, cars pass.\n---\nA horse runs through shallow sea water at the beach.",
+        "2D anime, clean line art, cel shading, painted background",
+        "realistic live-action film, real people, real places, natural light",
+        8,
+        42,
+        "fixed",
+        ""
+      ]
+    },
+    {
+      "id": 9,
+      "type": "MarkdownNote",
+      "pos": [
+        900,
+        -400
+      ],
+      "size": [
+        560,
+        410
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "1. How to make a profile",
+      "properties": {},
+      "color": "#2a3a4a",
+      "bgcolor": "#1b2733",
+      "widgets_values": [
+        "**Experimental.** Needs version 0.2.33 or newer, and `Wan2.2_VAE.pth` in `models/vae`.\n\n**1.** Put 4 to 8 pictures or videos **in one look** in a folder. Different things in them: a person, an animal, action, a place.\n\n**2.** Write the full path of the folder in `folder`.\n\n**3.** Beside every file put a text file **with the same name** that says what it shows: `1.png` and `1.txt`, `2.mp4` and `2.txt`. Then empty `descriptions`. Or write the texts in `descriptions`, in the order of the file names, with a line with `---` between them.\n\n**4.** Name the look in `look`, choose your model and queue.\n\n**5.** The file goes to `ComfyUI/models/magi2-profiles`. Open the *t2v_experts_profile* workflow, press **R**, choose it and set `last_step` to 4."
+      ]
+    },
+    {
+      "id": 10,
+      "type": "MarkdownNote",
+      "pos": [
+        1490,
+        -400
+      ],
+      "size": [
+        520,
+        410
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "2. How to write the fields",
+      "properties": {},
+      "color": "#2a3a4a",
+      "bgcolor": "#1b2733",
+      "widgets_values": [
+        "**`descriptions`**: only what happens, no style words. They must match the files: with wrong texts the profile learns the wrong thing.\n- Good: `A small dog plays with a ball in a garden.`\n- Not good: `An anime dog in a garden.`\n\n**`look`**: only how it is drawn. In our test an old man stayed realistic without these words and became anime with them.\n- Good: `2D anime, clean line art, cel shading`\n- Not good: `big eyes, a girl with a sword`\n\n**Look at the clips it saves**: the first ones are your files as the model saw them, the others are what they were compared with."
+      ]
+    },
+    {
+      "id": 11,
+      "type": "MarkdownNote",
+      "pos": [
+        490,
+        -400
+      ],
+      "size": [
+        380,
+        410
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "3. Time",
+      "properties": {},
+      "color": "#2a3a4a",
+      "bgcolor": "#1b2733",
+      "widgets_values": [
+        "On an RTX 5090 with Per-Expert 1.8b and the DMD2 LoRA:\n\n- 4 pictures: **10 minutes**\n- 8 pictures: **18 minutes**\n- 4 videos: **21 minutes**\n\nOne second from the middle of every video is used. If one file is a picture, every file counts as one picture. Everything is cut to 16:9.\n\n**`compare_folder`** is optional: the same scenes in another look. It saves about half of the time."
+      ]
+    },
+    {
+      "id": 12,
+      "type": "CLIPLoader",
+      "pos": [
+        490,
+        460
+      ],
+      "size": [
+        360,
+        118
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            12
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3.5_27b_w4a8_int.safetensors",
+        "stable_diffusion",
+        "default"
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      4,
+      0,
+      "MAGI2_MODEL"
+    ],
+    [
+      4,
+      4,
+      0,
+      5,
+      0,
+      "MAGI2_SAMPLES"
+    ],
+    [
+      5,
+      5,
+      0,
+      6,
+      0,
+      "IMAGE"
+    ],
+    [
+      6,
+      5,
+      1,
+      6,
+      1,
+      "AUDIO"
+    ],
+    [
+      7,
+      5,
+      2,
+      6,
+      2,
+      "FLOAT"
+    ],
+    [
+      8,
+      6,
+      0,
+      7,
+      0,
+      "VIDEO"
+    ],
+    [
+      12,
+      12,
+      0,
+      4,
+      1,
+      "CLIP"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.9,
+      "offset": [
+        0,
+        0
+      ]
+    }
+  },
+  "version": 0.4
+}

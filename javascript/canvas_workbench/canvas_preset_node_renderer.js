@@ -132,6 +132,7 @@
 
         function paramGroupId(param) {
             const key = String(param.key || '').toLowerCase();
+            if (param.param_group === 'output' || param.param_group === 'advanced') return param.param_group;
             if (key === 'negative_prompt') return 'advanced';
             if (isPromptTextParam(key) || /^(prompt|negative_prompt|positive_prompt)$/.test(key)) return 'prompt';
             if (/(^|_)(seed|seed_random|random_seed|image_seed)$/.test(key)) return 'seed';
@@ -517,6 +518,16 @@
 
         function shouldShowPresetParam(node, param) {
             if (!param?.key) return false;
+            const method = getPresetThemeInfo(node)?.task_method || node.runtime?.task_method || '';
+            if (/^(?:scene_)?magi2_/.test(method)) {
+                if (param.key === 'scene_additional_prompt') return false;
+                // The factory also calls this with a schema-only object to seed or migrate saved values.
+                if (!node.type) return true;
+                if (param.key === 'scene_var_number9') return Number(node.params?.scene_var_number || 0) > 0;
+                if (['scene_var_number5', 'scene_var_number7', 'scene_var_number8'].includes(param.key)) {
+                    return Number(node.params?.scene_var_number2 || 0) > 0;
+                }
+            }
             if (param.key !== 'image_seed') return true;
             const randomValue = presetParamValue(node, { key: 'seed_random', default: true });
             return randomValue === false || randomValue === 'false' || randomValue === 0 || randomValue === '0';

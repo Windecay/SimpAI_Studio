@@ -1571,6 +1571,14 @@ def _scene_disvisible_with_optional_inputs(scene_frontend, theme=None):
     return hidden
 
 
+def _scene_option_props(scene_frontend, base):
+    props = {"option_labels": scene_frontend[f"{base}_option_labels"]}
+    if base == "var_number2" and scene_frontend.get("magi2_expert_styles"):
+        from modules import magi2
+        props["magi2_profiles"] = magi2.local_profiles(config.model_cata_map.get('style_models', ()))
+    return props
+
+
 def _canvas_param_schema(scene_frontend, key, title_key=None, default_key=None, param_type="number", theme=None):
     disvisible = _scene_disvisible_with_optional_inputs(scene_frontend)
     disinteractive = scene_frontend.get("disinteractive", []) if isinstance(scene_frontend, dict) else []
@@ -1600,6 +1608,10 @@ def _canvas_param_schema(scene_frontend, key, title_key=None, default_key=None, 
         item["max"] = max_value
     if step_value is not None:
         item["step"] = step_value
+    if scene_frontend.get(f"{base}_option_labels"):
+        item.update(_scene_option_props(scene_frontend, base))
+    if scene_frontend.get('magi2_expert_styles'):
+        item['param_group'] = 'output' if base in ('video_duration', 'var_number', 'var_number2', 'switch_option1') else 'advanced'
     return item
 
 
@@ -2929,7 +2941,11 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
 
         lettering_family = scene_frontend.get("comic_lettering")
         yue2_method = yue2_music.method_key(meta_parser.get_scene_task_method(scene_frontend, scene_theme))
-        if lettering_family:
+        magi_scene = str(meta_parser.get_scene_task_method(scene_frontend, scene_theme)).removeprefix('scene_').startswith('magi2_')
+        if magi_scene:
+            # The custom style is a file stem, never part of the model prompt.
+            scene_additional_prompt = str(scene_additional_prompt or '').strip() if scene_var_number2 == 6 else ''
+        elif lettering_family:
             from modules.comic_lettering import canvas_source, validate_committed
 
             try:
@@ -2944,7 +2960,7 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
                     raise gr.Error(meta_parser.localized_ui_text(state_params, score_error))
         else:
             scene_additional_prompt = f'{scene_additional_prompt}{scene_additional_prompt_2}'
-        if not lettering_family and util.is_chinese(scene_additional_prompt) and not scene_frontend['task_method'][scene_theme].lower().endswith('_cn'):
+        if not magi_scene and not lettering_family and util.is_chinese(scene_additional_prompt) and not scene_frontend['task_method'][scene_theme].lower().endswith('_cn'):
             scene_additional_prompt = vlm.translate(scene_additional_prompt, 'Slim Model')
         resolution_profile = resolution_preprocess.get_resolution_profile(state_params, scene_theme)
         resolution_target_size = resolution_preprocess.resolve_target_size(
@@ -3503,6 +3519,17 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
     ) if not args_manager.args.disable_backend else False
     if not args_manager.args.disable_backend:
         from modules.preset_model_dependencies import required_model_entries_for_state, model_entries_revision
+        if str(state_params.get('__preset', '')).startswith('MAGI-2('):
+            from modules import magi2
+            try:
+                magi2.post_options(backend_params)
+            except ValueError as error:
+                raise gr.Error(meta_parser.localized_ui_text(state_params, str(error))) from error
+            state_params['__magi2_selection'] = {
+                'preset': state_params['__preset'], 'theme': scene_theme,
+                'params': {key: backend_params.get(key) for key in ('scene_var_number', 'scene_var_number2',
+                           'scene_var_number5', 'scene_var_number7', 'scene_var_number8', 'scene_additional_prompt')},
+            }
         selected_entries = required_model_entries_for_state(state_params, backend_params)
         if selected_entries:
             model_absent = bool(model_absent or model_loader.get_missing_model_list_from_entries(
@@ -4862,6 +4889,8 @@ def _build_scene_control_props(scene_frontend, scene_theme):
             control_props["interactive"] = control_name not in disabled
         if label is not None:
             control_props["label"] = label
+        if scene_frontend.get(f"{key}_option_labels"):
+            control_props.update(_scene_option_props(scene_frontend, key))
         if minimum is not None:
             control_props["minimum"] = minimum
         if maximum is not None:
@@ -5093,6 +5122,7 @@ def update_topbar_js_params(state, include_canvas_catalogs=True):
         __scene_aspect_ratios=scene_aspect_ratios,
         __scene_control_props=_build_scene_control_props(scene_frontend, scene_theme),
         __scene_task_method=str(scene_task_method or ""),
+        __share_theme_media=bool(isinstance(scene_frontend, dict) and scene_frontend.get('share_theme_media')),
         __scene_comic_lettering=scene_frontend.get("comic_lettering"),
         __scene_comic_lettering_canvas=bool(scene_frontend.get("comic_lettering")),
         __scene_pose_studio={

@@ -87,10 +87,10 @@ function widgetValue(type, name) {
 
 // The nodes worth sharing. Folder fields are left out: they can show the user's name.
 const SHARED = [
-  ["MAGI2LoadModel", "Model", ["model", "ram_gb", "vram_preset"], ["vram_cache_gb", "experts_per_batch", "token_chunk"]],
+  ["MAGI2LoadModel", "Model", ["model", "ram_gb", "vram_preset", "entropack_compute"], ["vram_cache_gb", "experts_per_batch", "token_chunk"]],
   ["MAGI2W4A8LoadLoRA", "LoRA", ["lora", "strength", "skip_layers"]],
   ["MAGI2EmptyLatent", "Video", ["width", "height", "seconds", "fps", "batch_size"]],
-  ["MAGI2Sampler", "Sampler", ["steps", "sampler_name", "scheduler", "speed_mode", "top_k", "video_shift", "audio_shift", "attention_backend"]],
+  ["MAGI2Sampler", "Sampler", ["steps", "sampler_name", "scheduler", "speed_mode", "top_k", "video_shift", "audio_shift", "attention_backend", "spark_warmup", "grow"]],
   ["MAGI2Decode", "Decode", ["tile_size"]],
 ];
 
@@ -112,9 +112,10 @@ function shareText(data) {
   const hw = data.hardware || {}, rec = data.recommendation || {}, est = rec.estimate, speed = rec.speed || {};
   const lines = ["MAGI-2 Hardware Advisor", "", `PC: ${hw.gpu_name} (${hw.vram_gb} GB), ${hw.ram_total_gb} GB RAM`];
   if (speed.disk_gb_s) lines.push(`Speed: disk ${speed.disk_gb_s} GB/s, card ${speed.card_tflops ?? "?"} TFLOPS`);
+  const epCompute = rec.quant_key?.startsWith("entropack") && rec.entropack_compute ? `, entropack_compute ${rec.entropack_compute}` : "";
   lines.push("", "My settings", ...settingsText(), "", "Suggested",
-    `Model: ${rec.quant_label}, ram_gb 0 (automatic), vram_preset ${rec.vram_preset}`,
-    `Sampler: ${rec.steps} steps with LoRA (16 without), attention ${rec.attention_backend}`,
+    `Model: ${rec.quant_label}, ram_gb 0 (automatic), vram_preset ${rec.vram_preset}${epCompute}`,
+    `Sampler: ${rec.steps} steps ${rec.use_dmd2_lora ? "with the DMD2 LoRA (8 without)" : "(no LoRA needed)"}, attention ${rec.attention_backend}`,
     `Decode: tile_size ${rec.tile_size}`);
   if (est) {
     lines.push("", `Time for ${rec.width}x${rec.height}, ${rec.video_seconds} s at ${rec.fps} fps: about ${duration(est.seconds)} (${est.from_runs ? "from my runs" : est.measured ? "estimate" : "rough estimate"})`,
@@ -165,13 +166,16 @@ function applyRecommendationToGraph(rec) {
       changed = setWidget(n, "prefetch", rec.prefetch) || changed;
       changed = setWidget(n, "fast_grouped_mm", rec.fast_grouped_mm) || changed;
       changed = setWidget(n, "direct_io", rec.direct_io) || changed;
+      if (rec.entropack_compute) {
+        changed = setWidget(n, "entropack_compute", rec.entropack_compute) || changed;
+      }
     } else if (n.type === "MAGI2EmptyLatent") {
       changed = setWidget(n, "width", rec.width) || changed;
       changed = setWidget(n, "height", rec.height) || changed;
       changed = setWidget(n, "seconds", rec.video_seconds) || changed;
       changed = setWidget(n, "fps", rec.fps) || changed;
     } else if (n.type === "MAGI2Sampler") {
-      changed = setWidget(n, "steps", hasLora(n) ? rec.steps : 16) || changed;
+      changed = setWidget(n, "steps", hasLora(n) ? rec.steps : 8) || changed;
       changed = setWidget(n, "attention_backend", rec.attention_backend) || changed;
       changed = setWidget(n, "video_shift", rec.video_shift) || changed;
       changed = setWidget(n, "audio_shift", rec.audio_shift) || changed;
@@ -189,7 +193,7 @@ function applyRecommendationToGraph(rec) {
     } else if (n.type === "MAGI2W4A8Sampler") {
       changed = setWidget(n, "width", rec.width) || changed;
       changed = setWidget(n, "height", rec.height) || changed;
-      changed = setWidget(n, "steps", hasLora(n) ? rec.steps : 16) || changed;
+      changed = setWidget(n, "steps", hasLora(n) ? rec.steps : 8) || changed;
       changed = setWidget(n, "attention_backend", rec.attention_backend) || changed;
       changed = setWidget(n, "video_shift", rec.video_shift) || changed;
       changed = setWidget(n, "audio_shift", rec.audio_shift) || changed;
@@ -290,11 +294,14 @@ app.registerExtension({
         const kvs = [
           ["ram_gb", `0 (automatic, ${rec.ram_gb ?? 0} GB now)`],
           ["vram_preset", rec.vram_preset === "Manual" ? `Manual (${rec.vram_cache_gb}G)` : rec.vram_preset],
-          ["attention", rec.attention_backend || "Default"],
+          ["attention", rec.attention_backend || "Mamad Attention"],
           ["tile_size", (rec.tile_size ?? -1) < 0 ? "automatic" : String(rec.tile_size)],
           ["resolution", `${rec.width}×${rec.height}`],
-          ["steps", `${rec.steps} with LoRA, 16 without`],
+          ["steps", rec.use_dmd2_lora ? `${rec.steps} with the DMD2 LoRA, 8 without` : `${rec.steps}, no LoRA needed`],
         ];
+        if (rec.quant_key?.startsWith("entropack") && rec.entropack_compute) {
+          kvs.push(["entropack_compute", rec.entropack_compute]);
+        }
         elGrid.innerHTML = kvs.map(([k, v]) => `<div class="m2a-kv"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
         elCmd.textContent = rec.download_cmd || "";
 
@@ -383,7 +390,7 @@ app.registerExtension({
         };
       }
 
-      // Apply can switch from 6 to 16 steps without a LoRA. Also catch edits
+      // Apply can switch from 6 to 8 steps without a LoRA. Also catch edits
       // made directly on the sampler and workflows loaded after this panel.
       const draw = node.onDrawForeground;
       let refreshTimer = setTimeout(fetchAdvice, 150);

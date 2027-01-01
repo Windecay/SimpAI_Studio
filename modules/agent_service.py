@@ -789,7 +789,7 @@ class AgentService:
         )
         for key, label, kind in (() if promptless else generation_params):
             if method.removeprefix("scene_").startswith("magi2_") and key != "overwrite_step":
-                continue  # Fixed Euler / magi2_shifted sampler, without CFG or sharpening.
+                continue  # Sampler follows the selected MAGI theme and step count.
             if key == "sharpness" and key in hidden:
                 continue
             value = defaults.get(key, generation_defaults.get(key))
@@ -844,7 +844,7 @@ class AgentService:
                 },
                 "resolution_defaults": copy.deepcopy(entry.get("resolution_config") or {})}
         if method.removeprefix("scene_").startswith("magi2_"):
-            spec["generation_defaults"].update(sampler_name="euler", scheduler_name="magi2_shifted")
+            spec["generation_defaults"].update(sampler_name=magi2.sampler_name(method, defaults.get('overwrite_step') or 16), scheduler_name="magi2_shifted")
         if spec["prompt_mode"] == "preset_fixed":
             policy = capability.get("prompt_policy") if isinstance(capability.get("prompt_policy"), dict) else {}
             spec["prompt_policy"] = {"mode": "preset_fixed", "editable": False,
@@ -1617,6 +1617,11 @@ class AgentService:
                 break
             plan = next_plan
         self._validate_parameters(request.parameters, spec)
+        if spec['task_method'].removeprefix('scene_').startswith('magi2_'):
+            try:
+                magi2.post_options(node['params'])
+            except ValueError as exc:
+                raise AgentAPIError('invalid_parameter', str(exc), 422) from exc
         from modules import minimax_h3_guides
         if node["params"].get("h3_guide_spec") is not None:
             try:

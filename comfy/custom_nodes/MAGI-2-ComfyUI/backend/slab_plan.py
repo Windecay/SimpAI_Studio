@@ -1,8 +1,8 @@
 """Where every slab of an EntroPack model lives when the model is larger than the RAM it may use.
 
-The first experts stay on the card and take no RAM. Of the rest, the share that does not fit is read from the disk in every
-step. Those slabs are spread evenly over the model: the disk then works during the whole step, while the card calculates.
-Left together at the end of the model, the card would have to wait for them."""
+Some experts stay on the card and take no RAM. Of the rest, the share that does not fit is read from the disk in every step.
+Both are spread evenly over the model: the disk then works during the whole step, while the card calculates. With the ones on
+the card together at the beginning, the disk had nothing to do in the first fifth of a step, and the card waited later."""
 
 from __future__ import annotations
 
@@ -38,21 +38,31 @@ def make(order: list[str], size: dict[str, int], ram: int, card: int) -> Plan | 
         return None
     plan = Plan()
     experts = [k for k in order if is_expert(k)]
-    room = card
+    total = sum(size[k] for k in experts)
+    room, share, owed = card, min(1.0, card / total), 0.0
     for k in experts:
-        if size[k] > room:
-            break
-        plan.card.add(k)
-        room -= size[k]
+        owed += share * size[k]
+        if owed >= size[k] * 0.999 and size[k] <= room:
+            plan.card.add(k)
+            owed -= size[k]
+            room -= size[k]
     rest = [k for k in experts if k not in plan.card]
     need = sum(size[k] for k in rest)
     if not need:
         return plan
     room = ram - sum(size[k] for k in order if not is_expert(k)) - max(size[k] for k in rest)
-    share, owed = min(1.0, max(0.0, 1 - room / need)), 0.0
-    for k in rest:
-        owed += share * size[k]
-        if owed >= size[k] * 0.999:
+    left = min(need, max(0, need - room))
+    share, owed = left / total, 0.0
+    for k in experts:
+        owed += share * size[k]  # also for the ones on the card, so that the reads are even over the whole model
+        if k not in plan.card and owed >= size[k] * 0.999:
             plan.disk.add(k)
             owed -= size[k]
+            left -= size[k]
+    for k in reversed(rest):  # rounding must not leave more in RAM than fits
+        if left <= 0:
+            break
+        if k not in plan.disk:
+            plan.disk.add(k)
+            left -= size[k]
     return plan

@@ -49,6 +49,37 @@ def _enabled(value):
     return bool(value)
 
 
+def _magi2_models(method, params):
+    from modules import magi2
+    entries = [MAGI2_DMD] if method.endswith('_dmd') else []
+    def add(category, local, remote, size, digest):
+        repo = 'Alissonerdx/MAGI-2-ComfyUI'
+        entries.append(f'{category},{local},{size},{digest},https://modelscope.cn/models/{repo}/resolve/master/{remote},'
+                       f'https://huggingface.co/{repo}/resolve/main/{remote}')
+
+    try:
+        size, style = magi2.post_options(params)
+    except (TypeError, ValueError):
+        # Incomplete editor values are validated before generation.
+        return entries
+    if size:
+        add('diffusion_models', magi2.REFINER, 'magi2_refiner/' + magi2.REFINER, 7010257912,
+            'e215a61656fee506b52c2ab89ced424d2d208f49ffb8c102f04ae177f3c0aa8d')
+        add('loras', magi2.REFINER_LORA, 'loras/' + magi2.REFINER_LORA, 1175492664,
+            '4357ab97e3a4414114607572671a3df679619ba685ee05b9c33f06b32f768650')
+    # Anime v2 ships in every MAGI-2 preset's model_list. Only add optional profiles here.
+    profiles = {
+        'realism_v2': (23472417, '8d61a6402e9ece1254c9f8a16a1e36414664fe7104dd5f9bf80c67fb48d8d079'),
+        'cartoon_3d': (24585162, 'ae62bee478e277bb93e591df81a1381bfa6abcb2651664ab8b8f771b5392d4fd'),
+        'anime': (37802230, '0ee3fef6a2fbf7e161efd749d43bc4023614e8f5a06deaf9f3af840603b423d7'),
+        'realism': (37802108, 'bab3e6c16862d0d9c43173d7a33d76967508d1ecfab23a9b4b05335fc0a06929'),
+    }
+    if style in profiles:
+        path = f'magi2-profiles/{style}.safetensors'
+        add('style_models', path, path, *profiles[style])
+    return entries
+
+
 def required_model_entries(preset_node):
     node = preset_node if isinstance(preset_node, dict) else {}
     runtime = node.get("runtime") or {}
@@ -57,8 +88,8 @@ def required_model_entries(preset_node):
     theme = runtime.get("scene_theme") or params.get("scene_theme") or schema.get("default_theme") or ""
     theme_info = (schema.get("per_theme") or {}).get(theme) or {}
     method = str(runtime.get("task_method") or params.get("task_method") or theme_info.get("task_method") or "").removeprefix("scene_")
-    if method in {"magi2_t2v_dmd", "magi2_i2v_dmd", "magi2_r2v_dmd"}:
-        return [MAGI2_DMD]
+    if method.startswith('magi2_'):
+        return _magi2_models(method, params)
     if method in ONEKEY_MODELS:
         return [_entry("loras", ONEKEY_MODELS[method])]
     if method not in {"sd15_aio", "sd15_aio_cn"}:
@@ -103,6 +134,10 @@ def required_model_entries_for_state(state_params, backend_params=None, enhance_
     elif isinstance(method, list):
         method = method[0] if method else ""
     method = params.get("task_method") or method or state.get("task_method") or ""
+    if str(method).removeprefix('scene_').startswith('magi2_') and backend_params is None:
+        saved = state.get('__magi2_selection') or {}
+        if saved.get('preset') == state.get('__preset') and saved.get('theme') == theme:
+            params.update(saved.get('params') or {})
     selection = enhance_selection if isinstance(enhance_selection, dict) else state.get("__selected_enhance_models") or {}
     if selection.get("preset") != state.get("__preset"):
         selection = {}

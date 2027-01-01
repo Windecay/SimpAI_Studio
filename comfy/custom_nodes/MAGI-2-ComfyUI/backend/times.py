@@ -90,3 +90,19 @@ def register_routes() -> None:
         _DONE = True
     except Exception:
         return
+
+
+def remaining(finished: list[float], elapsed_in_step: float, part: float, steps: int) -> float | None:
+    """Seconds until the last step ends. ``finished`` has the seconds of every finished step, ``part`` (0 to 1) is how much of
+    the running one is done. The first step also fills the memory and is the slowest, so it says little about the others."""
+    left = steps - len(finished)
+    if left <= 0:
+        return 0.0
+    now = elapsed_in_step / part if part >= 0.1 else None
+    usual = max(finished[1:][-2:], default=None)
+    if usual is None:
+        usual = now if now is not None and finished else max(finished, default=now)
+    if usual is None:
+        return None
+    current = max(0.0, (now if now is not None and part >= 0.25 else usual) - elapsed_in_step)
+    return current + (left - 1) * (max(usual, now) if finished and part >= 0.25 and now is not None else usual)

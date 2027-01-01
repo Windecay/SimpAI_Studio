@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -15,6 +16,7 @@ DEFAULTS = {
     "audio_decoder": "ear_vae",
     "vae": "Wan2.2_VAE.pth",
     "lora": "No LoRA found in models/loras",
+    "experts_profile": "No profile found in models/magi2-profiles",
 }
 
 _PROGRESSIVE_EXPERT_SUBDIRS = (
@@ -51,13 +53,16 @@ def auto_progressive_bpw(experts_dir: Path) -> str:
 
 
 def register_comfy_folders() -> None:
-    """Register dedicated ``models/magi2`` folder inside ComfyUI without failing standalone."""
+    """Register dedicated ``models/magi2`` and ``models/magi2-profiles`` folders inside ComfyUI without failing standalone."""
     try:
         import folder_paths  # type: ignore
 
         magi2_dir = os.path.join(folder_paths.models_dir, "magi2")
         if "magi2" not in folder_paths.folder_names_and_paths:
             folder_paths.folder_names_and_paths["magi2"] = ([magi2_dir], folder_paths.supported_pt_extensions)
+        prof_dir = os.path.join(folder_paths.models_dir, "magi2-profiles")
+        if "magi2-profiles" not in folder_paths.folder_names_and_paths:
+            folder_paths.folder_names_and_paths["magi2-profiles"] = ([prof_dir], folder_paths.supported_pt_extensions)
     except Exception:
         pass
 
@@ -82,6 +87,21 @@ def _folder_roots(categories: tuple[str, ...]) -> list[Path]:
         if r not in seen:
             seen.append(r)
     return seen
+
+
+def _is_experts_profile(path: Path) -> bool:
+    """The folder may hold profiles of other kinds: the file itself says what it is. Reads only its header."""
+    if path.suffix != ".safetensors" or not path.is_file():
+        return False
+    with path.open("rb") as f:
+        size = int.from_bytes(f.read(8), "little")
+        if not 2 <= size <= 1_000_000:
+            return False
+        try:
+            meta = json.loads(f.read(size)).get("__metadata__", {})
+        except ValueError:
+            return False
+    return meta.get("format") == "magi2_experts_profile_v1"
 
 
 def _is_magi_name(name: str) -> bool:
@@ -181,9 +201,12 @@ def _is_asset(kind: str, child: Path) -> bool:
     """Return whether ``child`` looks like a MAGI-2 asset of ``kind``."""
     ok = False
     if kind == "model":
-        if child.is_file() and child.suffix.lower() == ".safetensors" and "magi" in child.name.lower():
+        if child.is_file() and child.suffix.lower() == ".safetensors" and _is_magi_name(child.name):
             ok = True
-        elif child.is_dir() and (child / "model.safetensors.index.json").is_file():
+        elif child.is_dir() and (
+            (child / "model.safetensors.index.json").is_file()
+            or (child / "entropack_dynamic.json").is_file()
+        ):
             ok = True
     elif kind == "text_encoder":
         if child.is_file() and child.suffix.lower() == ".safetensors" and "qwen" in child.name.lower():
@@ -201,6 +224,8 @@ def _is_asset(kind: str, child: Path) -> bool:
         )
     elif kind == "vae":
         ok = child.is_file() and child.suffix.lower() == ".pth"
+    elif kind == "experts_profile":
+        ok = _is_experts_profile(child)
     elif kind == "lora":
         ok = _is_lora_name(child.name) and child.is_file()
     elif kind == "progressive_experts":
@@ -232,6 +257,7 @@ _FOUND_ONLY = {
     "audio_decoder": lambda n: "ear_vae" in n,
     "vae": lambda n: "wan2" in n,
     "lora": lambda n: True,
+    "experts_profile": lambda n: False,
 }
 
 
@@ -244,6 +270,10 @@ def discover_models(kind: str) -> dict[str, Path]:
         roots = _folder_roots(("text_encoders", "clip", "magi2"))
     elif kind in ("video_decoder", "audio_decoder", "vae"):
         roots = _folder_roots(("vae", "magi2"))
+    elif kind == "experts_profile":
+        # Studio's model manager downloads these separately from ordinary LoRAs.
+        roots = [p / 'magi2-profiles' for p in _folder_roots(('style_models',))]
+        roots.extend(_folder_roots(("magi2-profiles",)))
     elif kind == "lora":
         roots = _folder_roots(("loras", "magi2"))
         roots.extend([r / "loras" for r in _folder_roots(("magi2",))])
@@ -375,6 +405,9 @@ def resolve_asset(kind: str, name: str, override: str = "") -> Path:
         if found is not None:
             return found
 
+    if kind == "experts_profile":
+        raise FileNotFoundError(f"The profile {name!r} is not in ComfyUI/models/magi2-profiles. Make one with MAGI-2 · Create Experts Profile.")
+
     # Also allow passing a direct absolute/relative path in standalone CLI or custom graphs
     direct = Path(name).expanduser()
     if direct.exists():
@@ -383,6 +416,17 @@ def resolve_asset(kind: str, name: str, override: str = "") -> Path:
     raise FileNotFoundError(
         f"MAGI-2 {kind} {name!r} was not found under {', '.join(str(r) for r in _folder_roots(('diffusion_models', 'text_encoders', 'vae', 'magi2')))}."
     )
+
+
+def new_profile_path(name: str) -> Path:
+    """Where a new experts profile goes. ``name`` is only a name: the folder is always models/magi2-profiles."""
+    name = re.sub(r"[^\w .-]", "_", name.strip().removesuffix(".safetensors")).strip(" .")
+    if not name:
+        raise ValueError("Give the profile a name.")
+    roots = _folder_roots(("magi2-profiles",))
+    if not roots:
+        raise FileNotFoundError("The models folder of ComfyUI was not found.")
+    return roots[0] / f"{name}.safetensors"
 
 
 def find_magi2_code_dir() -> Path:
@@ -461,8 +505,11 @@ def find_tiny_decoder() -> Path | None:
 def is_valid_magi2_checkpoint(path: Path) -> bool:
     if path.is_file() and path.suffix.lower() == ".safetensors":
         return True
-    if path.is_file() and path.name.endswith(".index.json"):
+    if path.is_file() and (path.name.endswith(".index.json") or path.name == "entropack_dynamic.json"):
         return True
-    if path.is_dir() and (path / "model.safetensors.index.json").is_file():
+    if path.is_dir() and (
+        (path / "model.safetensors.index.json").is_file()
+        or (path / "entropack_dynamic.json").is_file()
+    ):
         return True
     return False

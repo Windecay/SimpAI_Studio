@@ -24,7 +24,7 @@
       "var_number9": 0,
       "var_number10": 0,
       "switch_option1": false,
-      "switch_option2": true,
+      "switch_option2": false,
       "switch_option3": false,
       "switch_option4": false,
       "model_type": 1,
@@ -55,7 +55,10 @@
   },
   "3": {
     "inputs": {
-      "keep_in_ram": false,
+      "keep_in_ram": [
+        "1",
+        23
+      ],
       "vram_preset": "Auto (Detect GPU)",
       "fast_grouped_mm": true,
       "direct_io": true,
@@ -232,7 +235,7 @@
         "2",
         0
       ],
-      "attention_backend": "Default",
+      "attention_backend": "Mamad Attention",
       "live_metrics": false,
       "scheduler": "magi2_shifted",
       "spark_warmup": "Flash H8",
@@ -241,11 +244,11 @@
         12
       ],
       "spark_keep_percent": 30.0,
-      "preview_step": 0,
+      "preview_step": 1,
       "speed_mode": "Exact",
       "grow": "Off",
       "save_resume_checkpoint": false,
-      "sampler_name": "euler",
+      "sampler_name": "unipc2_bh2_logsnr",
       "top_k": 8,
       "positive": [
         "8",

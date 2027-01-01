@@ -54,6 +54,9 @@ class JoinedClips:
             at += n
         for layer in self.model.block.layers:
             state = layer(state, rope, ctx)
+        # The last layer can still be writing pinned RAM when the CPU starts splitting clips.
+        if self.device.type == "cuda" and state.device.type == "cpu":
+            torch.cuda.current_stream(self.device).synchronize()
         at = 0
         for b, lo, n in ctx.rows:
             hiddens[b][lo : lo + n].copy_(state[at : at + n], non_blocking=True)

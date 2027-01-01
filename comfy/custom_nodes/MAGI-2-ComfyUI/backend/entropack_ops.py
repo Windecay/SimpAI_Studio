@@ -36,7 +36,7 @@ def _read_safetensors_meta_only(path: Path) -> dict[str, Any]:
 
 
 def is_entropack_dir(path: str | Path) -> bool:
-    """Return True if ``path`` is a ``magi2_entropack_v1`` sharded dir or single ``.safetensors`` file."""
+    """Return True if ``path`` is a ``magi2_entropack_v1`` sharded dir, dynamic manifest dir, or single ``.safetensors`` file."""
     p = Path(path)
     if p.is_file() and p.suffix == ".safetensors":
         try:
@@ -44,6 +44,10 @@ def is_entropack_dir(path: str | Path) -> bool:
             return meta.get("entropack_format") in ("magi2_entropack_v1", "magi2_entropack_v2")
         except Exception:
             return False
+    from .entropack_dynamic import is_dynamic_entropack_dir
+
+    if is_dynamic_entropack_dir(p):
+        return True
     idx = p / "model.safetensors.index.json"
     if not idx.is_file():
         return False
@@ -57,6 +61,7 @@ def is_entropack_dir(path: str | Path) -> bool:
 def _patch_entropack_device_caps() -> None:
     """Compat shim for PyTorch < 2.10 where _CudaDeviceProperties lacks max_threads_per_block."""
     try:
+        _restore_numpy_bool()
         from entropack.backends.cuda import device as ep_dev  # type: ignore
     except Exception:
         return
@@ -100,8 +105,18 @@ def _patch_entropack_device_caps() -> None:
     ep_dev.caps = _safe_caps
 
 
+def _restore_numpy_bool() -> None:
+    """CuPy cannot start when another custom node replaced ``numpy.bool`` with Python's own bool, as old fixes for
+    NumPy 1 do: NumPy then calls the type "bool8", a name it no longer knows."""
+    import numpy
+
+    if numpy.bool_ is not getattr(numpy, "bool", numpy.bool_) and numpy.lib.NumpyVersion(numpy.__version__) >= "2.0.0":
+        numpy.bool = numpy.bool_
+
+
 def _import_entropack():
     try:
+        _restore_numpy_bool()
         import entropack as ep  # type: ignore
 
         _patch_entropack_device_caps()
@@ -205,6 +220,20 @@ def _read_safetensors_header(path: Path) -> tuple[int, dict[str, Any], dict[str,
     return 8 + hdr_len, hdr, ep_meta
 
 
+LATER_STEPS = 3  # after the first step, look this many times further ahead: the disk then works while the card calculates
+
+
+def _plan_bytes(ct: Any) -> int:
+    """Count the separate CUDA tables retained by EntroPack 0.1.10, excluding slab views."""
+    layout = getattr(ct, "buffers", {}).get("layout")
+    cached = getattr(layout, "_lattice_rans_decode_plan", None)
+    if not isinstance(cached, tuple) or len(cached) != 2:
+        # Conservative charge for other EntroPack versions.
+        return 64 << 10
+    return sum((t.nbytes + 511) // 512 * 512
+               for t in getattr(cached[1], "__dict__", {}).values() if isinstance(t, Tensor)) or (64 << 10)
+
+
 class EntroPackSlabReader:
     """Low-overhead streaming reader & GPU decoder for ``magi2_entropack_v1``.
 
@@ -226,8 +255,10 @@ class EntroPackSlabReader:
         enable_ping_pong: bool = True,
         cache_affinity_bias: float = 0.0,
         direct_io: bool = True,
+        entropack_compute: str = "BF16 (Exact)",
     ) -> None:
         self.model_dir = Path(model_dir)
+        self.entropack_compute = str(entropack_compute or "BF16 (Exact)")
         self._direct_io = bool(direct_io)
         self._direct_files: dict[str, Any] = {}
         self._order: list[str] | None = None  # slabs in reading order, made on first use
@@ -238,6 +269,7 @@ class EntroPackSlabReader:
         self._plan_for: tuple[int, int] | None = None
         self._lap = self._last = self._cursor = 0
         self.prefetch_next_step = True
+        self.long_video = False  # the card calculates long enough in every layer to read far ahead from the first step on
         self._queued: dict[str, int] = {}
         self._staging: list[Tensor] = []  # locked buffers for slabs that only pass through
         self._staging_made = 0
@@ -249,9 +281,13 @@ class EntroPackSlabReader:
         self._alloc_exact_pinned = None
         if self.pin_memory:
             try:
+                from functools import partial
                 from .pread_safetensors import alloc_exact_pinned
 
-                self._alloc_exact_pinned = alloc_exact_pinned
+                # Prepare Linux pages in parallel before CUDA registers them,
+                # independently of whether weights survive between generations.
+                populate = os.getenv("MAGI2_EP_POPULATE", "1") != "0"
+                self._alloc_exact_pinned = partial(alloc_exact_pinned, populate=populate)
             except Exception:
                 pass
         self.io_threads = max(1, int(io_threads))
@@ -263,7 +299,7 @@ class EntroPackSlabReader:
         self.is_single_file = self.model_dir.is_file() and self.model_dir.suffix == ".safetensors"
 
         if self.is_single_file:
-            _, hdr, _ = _read_safetensors_header(self.model_dir)
+            _, hdr, single_ep_meta = _read_safetensors_header(self.model_dir)
             raw_meta = _read_safetensors_meta_only(self.model_dir)
             self.meta = {
                 "format": raw_meta.get("entropack_format", "magi2_entropack_v1"),
@@ -271,10 +307,13 @@ class EntroPackSlabReader:
                 "non_moe_bpp": float(raw_meta.get("non_moe_bpp", 6.0)),
                 "chunk_experts": int(raw_meta.get("chunk_experts", 64)),
                 "total_comp_bytes": self.model_dir.stat().st_size,
+                "mixed_bpp": str(raw_meta.get("mixed_bpp", "")).lower() in ("1", "true", "yes"),
+                "per_slab_bpp_mode": str(raw_meta.get("per_slab_bpp_mode", "")).lower() in ("1", "true", "yes"),
             }
             self.weight_map = {k: self.model_dir.name for k in hdr}
             self._base_dir = self.model_dir.parent
         else:
+            single_ep_meta = None
             idx_path = self.model_dir / "model.safetensors.index.json"
             idx_obj = json.loads(idx_path.read_text())
             self.meta = idx_obj.get("metadata", {})
@@ -287,7 +326,16 @@ class EntroPackSlabReader:
         self.non_moe_bpp: float = float(self.meta.get("non_moe_bpp", 6.0))
         raw_psb = self.meta.get("per_shard_bpp") or {}
         self.per_shard_bpp: dict[str, float] = {str(k): float(v) for k, v in raw_psb.items()}
-        self.is_mixed_bpp: bool = bool(self.meta.get("mixed_bpp", len(set(self.per_shard_bpp.values())) > 1))
+        raw_slab_bpp = self.meta.get("per_slab_bpp") or {}
+        self.per_slab_bpp: dict[str, float] = {str(k): float(v) for k, v in raw_slab_bpp.items()}
+        if single_ep_meta:
+            self._register_slab_bpps(single_ep_meta)
+        self.is_mixed_bpp: bool = bool(
+            self.meta.get("mixed_bpp")
+            or self.meta.get("per_slab_bpp_mode")
+            or len(set(self.per_shard_bpp.values())) > 1
+            or len(set(self.per_slab_bpp.values())) > 1
+        )
 
         self._ep = _import_entropack()
         self._moe_cfg = self._ep.EntroPackLossyConfig(target_bpp=self.target_bpp)
@@ -314,6 +362,7 @@ class EntroPackSlabReader:
         self.vram_hits: int = 0
         self.ram_hits: int = 0
         self.ssd_reads: int = 0
+        self.disk_bytes: int = 0  # everything read from the disk, also ahead of time
         self._telemetry_cb = None
 
         # Background parallel pread pool & bounded in-flight prefetch futures
@@ -328,6 +377,19 @@ class EntroPackSlabReader:
         self._gpu_slab: dict[Any, Tensor] = {}
         # Parsed CompressedTensor header cache keyed by UNIQUE slab key (never (role, nbytes, ptr)!)
         self._ep_meta_cache: dict[str, tuple[dict[str, Any], int, tuple[int, ...], torch.dtype]] = {}
+        # EntroPack stores validated geometry and CUDA lookup tables on the
+        # layout view. Keep that view alive only for the same immutable slab
+        # in the same allocation. Never share plans between readers/tiers.
+        self._decode_cache: dict[str, tuple[int, int, Any, Any, int]] = {}
+        try:
+            self._decode_limit = max(0, int(os.getenv("MAGI2_EP_PLAN_LIMIT", "10000")))
+        except ValueError:
+            self._decode_limit = 10000
+        self._decode_bytes = 0
+        self._decode_budget = 0
+        if self.device.type == "cuda" and self._decode_limit:
+            self._decode_budget = min(512 << 20, torch.cuda.get_device_properties(self.device).total_memory // 64)
+        self.decode_hits = self.decode_misses = 0
         self._ct_parse_fn = None
         self._ct_views_fn = None
         self._ct_parse_dtype_fn = None
@@ -374,25 +436,64 @@ class EntroPackSlabReader:
         # Reuse MAGI-2-ComfyUI's verified SM120 Triton grouped GEMM when available (4-27x faster than Python loop!)
         self._grouped_mm = None
         self._build_tile_table = None
+        self._compact_kernel = None
+        self._compact_ok = {}
+        self._compact_verified: set[int] = set()
+        self.compact_hits = self.compact_fallbacks = 0
+        self._use_int8 = False
+        self._h16: Tensor | None = None
         if self.device.type == "cuda":
             try:
-                from .w4a8_ops import _build_tile_table, _grouped_mm_triton
+                from .w4a8_ops import _build_tile_table, _grouped_mm_triton, hadamard
 
                 self._grouped_mm = _grouped_mm_triton
                 self._build_tile_table = _build_tile_table
-            except Exception:
-                pass
+                if self.entropack_compute in ("INT8 (Fast)", "INT8 (Compact E8)"):
+                    from . import int8_experts
+
+                    if int8_experts.usable(self.device):
+                        self._use_int8 = True
+                        self._h16 = hadamard(16, self.device).to(torch.float16).contiguous()
+                    else:
+                        print(
+                            "[MAGI2-EntroPack] INT8 (Fast) requires NVIDIA sm_89+ with Triton; "
+                            "falling back to BF16 (Exact).",
+                            flush=True,
+                        )
+            except Exception as exc:
+                if self.entropack_compute in ("INT8 (Fast)", "INT8 (Compact E8)"):
+                    print(
+                        f"[MAGI2-EntroPack] INT8 (Fast) unavailable ({exc}); falling back to BF16 (Exact).",
+                        flush=True,
+                    )
+
+        if self._use_int8 and self.entropack_compute == "INT8 (Compact E8)" and self._decode_limit:
+            try:
+                from . import entropack_compact
+
+                self._compact_kernel = entropack_compact.prepare(torch.cuda.current_stream(self.device).device.index)
+            except Exception as exc:
+                print(f"[MAGI2-EntroPack] Compact E8 unavailable ({exc}); using INT8 (Fast).", flush=True)
 
     def stats(self) -> dict[str, int]:
         return {
+            "compact_hits": self.compact_hits,
+            "compact_fallbacks": self.compact_fallbacks,
+            "decode_hits": self.decode_hits,
+            "decode_misses": self.decode_misses,
+            "decode_plans": len(self._decode_cache),
+            "decode_plan_bytes": self._decode_bytes,
             "vram_hits": self.vram_hits,
             "ram_hits": self.ram_hits,
             "ssd_reads": self.ssd_reads,
+            "disk_bytes": self.disk_bytes,
             "vram_used_bytes": self._vram_used,
             "ram_used_bytes": self._ram_used,
         }
 
     def clear_vram_cache(self) -> None:
+        self._decode_cache.clear()
+        self._decode_bytes = 0
         self._vram_cache.clear()
         self._vram_used = 0
 
@@ -436,11 +537,23 @@ class EntroPackSlabReader:
         self._leaving.clear()
         self._staging.clear()
         self._queued.clear()
+        self._decode_cache.clear()
+        self._decode_bytes = 0
         self._vram_cache.clear()
         self._vram_used = 0
         self._gpu_slab.clear()
         self._ep_meta_cache.clear()
+        self._compact_ok.clear()
         self._slot_primed = [False, False]
+
+    def _register_slab_bpps(self, ep_meta: dict[str, Any]) -> None:
+        """Record per-slab ``target_bpp`` entries from a shard's ``entropack_meta``."""
+        for logical_k, info in ep_meta.items():
+            if not isinstance(info, dict) or info.get("kind") not in ("moe_entropack", "linear_entropack"):
+                continue
+            for ci, cm in enumerate(info.get("chunks") or ()):
+                if isinstance(cm, dict) and cm.get("target_bpp") is not None:
+                    self.per_slab_bpp[f"{logical_k}.ep_slab_{ci:03d}"] = float(cm["target_bpp"])
 
     def _open_shard(self, shard_name: str) -> tuple[int, int, dict[str, Any], dict[str, Any]]:
         with self._lock:
@@ -459,6 +572,7 @@ class EntroPackSlabReader:
                     data_start, hdr, ep_meta = _read_safetensors_header(path)
                     self._shard_hdr[shard_name] = (data_start, hdr)
                     self._shard_meta[shard_name] = ep_meta
+                    self._register_slab_bpps(ep_meta)
                 fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
                 self._fds[shard_name] = fd
                 self._fd_locks[shard_name] = threading.Lock()
@@ -580,13 +694,19 @@ class EntroPackSlabReader:
             self._cursor = max(self._cursor, now + 1)
             # On the last pass, wrapping around would read slabs nobody will use.
             stop = now + len(self._order) if self.prefetch_next_step else (self._lap + 1) * len(self._order)
-            while len(self._inflight) < self.prefetch_ahead and self._cursor < stop:
+            ahead = self._look_ahead()
+            while len(self._inflight) < ahead and self._cursor < stop:
                 nxt = self._order[self._cursor % len(self._order)]
                 if nxt not in self._ram_cache and nxt not in self._vram_cache and nxt not in self._inflight:
                     self._inflight[nxt] = self._io_pool.submit(self._load_slab, nxt)
                     self._queued[nxt] = self._cursor
                 self._cursor += 1
         return True
+
+    def _look_ahead(self) -> int:
+        """How many slabs to read ahead. The first step also fills the memory, where a longer queue only made short videos
+        slower. In long ones the disk had nothing to do for half of that step, while the card calculated the attention."""
+        return self.prefetch_ahead * (LATER_STEPS if self._lap or self.long_video else 1)
 
     def begin_layer(self, li: int) -> bool:
         """Plan the memory and start reading for layer ``li``. False for a model without a known order."""
@@ -607,10 +727,12 @@ class EntroPackSlabReader:
             for i, raw in enumerate(self._staging):
                 if raw.numel() >= size:
                     return self._staging.pop(i)
-            if self._staging_made >= self.prefetch_ahead + 6:
+            if self._staging_made >= self._look_ahead() + 6:
                 return None
             self._staging_made += 1
-        return self._alloc_exact_pinned((max(size, max(self._size.values(), default=0) + 3 * 4096),), torch.uint8, pin_memory=True)
+        # As large as the largest slab of experts. The largest slab of all is 15 times larger and stays in RAM.
+        usual = max((n for key, n in self._size.items() if ".moe_mlp.W_" in key), default=0)
+        return self._alloc_exact_pinned((max(size, usual + 3 * 4096),), torch.uint8, pin_memory=True)
 
     def _recycle(self, blob: Tensor, event=None) -> None:
         """Give the buffer of a slab back, once the copy to the card marked by ``event`` is over."""
@@ -711,8 +833,9 @@ class EntroPackSlabReader:
                 with self._lock:
                     self._ram_used -= nbytes
             raise
-        if keep:
-            with self._lock:
+        with self._lock:
+            self.disk_bytes += nbytes
+            if keep:
                 self._ram_cache[key] = blob
         return blob
 
@@ -770,6 +893,11 @@ class EntroPackSlabReader:
     def _get_gpu_slot(self, role: Any, nbytes: int) -> Tensor:
         cap = self._gpu_slab.get(role)
         if cap is None or cap.numel() < nbytes:
+            if cap is not None:
+                # Views would otherwise keep retired high-water buffers alive.
+                ptr = cap.data_ptr()
+                for key in [k for k, entry in self._decode_cache.items() if entry[0] == ptr]:
+                    self._decode_bytes -= self._decode_cache.pop(key)[4]
             alloc_n = max(nbytes, int(nbytes * 1.05))
             cap = torch.empty(alloc_n, dtype=torch.uint8, device=self.device)
             self._gpu_slab[role] = cap
@@ -815,19 +943,49 @@ class EntroPackSlabReader:
             return blob_gpu
 
     def _cfg_for_key(self, key: str, is_non_moe: bool = False) -> Any:
-        if is_non_moe:
-            return self._non_moe_cfg
-        shard = self.weight_map.get(key)
-        bpp = self.per_shard_bpp.get(shard) if shard is not None else None
+        bpp = self.per_slab_bpp.get(key)
         if bpp is None:
-            return self._moe_cfg
+            shard = self.weight_map.get(key)
+            if shard is not None and shard not in self._shard_meta:
+                self._open_shard(shard)
+                bpp = self.per_slab_bpp.get(key)
+            if bpp is None and not is_non_moe and shard is not None:
+                bpp = self.per_shard_bpp.get(shard)
+        if bpp is None:
+            return self._non_moe_cfg if is_non_moe else self._moe_cfg
         cfg = self._bpp_cfgs.get(bpp)
         if cfg is None:
             cfg = self._ep.EntroPackLossyConfig(target_bpp=bpp)
             self._bpp_cfgs[bpp] = cfg
         return cfg
 
-    def _decompress_gpu_blob(self, key: str, blob_gpu: Tensor, is_non_moe: bool = False) -> Tensor:
+    def _decompress_gpu_blob(
+        self, key: str, blob_gpu: Tensor, is_non_moe: bool = False, *, compact_shape=None,
+    ) -> Tensor | tuple[Tensor, Tensor]:
+        cfg = self._cfg_for_key(key, is_non_moe=is_non_moe)
+        cache = self._decode_cache
+        use_cache = self._decode_limit and blob_gpu.is_cuda
+        if use_cache:
+            ptr = blob_gpu.data_ptr()
+            stream = torch.cuda.current_stream(blob_gpu.device).cuda_stream
+            entry = cache.get(key)
+            if entry is not None:
+                addr, owner, config, saved, size = entry
+                if (addr == ptr and owner == stream and config is cfg
+                        and saved.entropack_quant_state.numel() == blob_gpu.numel()
+                        and saved.device == blob_gpu.device):
+                    self.decode_hits += 1
+                    if compact_shape is not None and self._compact_kernel is not None:
+                        from . import entropack_compact
+
+                        compact = entropack_compact.decode(saved, compact_shape, self._h16, self._compact_kernel)
+                        if compact is not None:
+                            self.compact_hits += 1
+                            return compact
+                    return self._ep.decompress(saved, cfg)
+                del cache[key]
+                self._decode_bytes -= size
+            self.decode_misses += 1
         parsed = self._ep_meta_cache.get(key)
         if parsed is not None and self._ct_views_fn is not None:
             meta, offset, shape, dt = parsed
@@ -842,8 +1000,13 @@ class EntroPackSlabReader:
             ct.validate()
         else:
             ct = self._ep.CompressedTensor.from_state_dict({"entropack_quant_state": blob_gpu})
-        cfg = self._cfg_for_key(key, is_non_moe=is_non_moe)
-        return self._ep.decompress(ct, cfg)
+        output = self._ep.decompress(ct, cfg)
+        if use_cache and len(cache) < self._decode_limit:
+            size = _plan_bytes(ct)
+            if self._decode_bytes + size <= self._decode_budget:
+                cache[key] = (ptr, stream, cfg, ct, size)
+                self._decode_bytes += size
+        return output
 
     def _stage_slab_h2d(self, key: str, role: Any, stream: torch.cuda.Stream | None = None) -> tuple[bool, Tensor]:
         """Return ``(from_vram_cache, gpu_uint8_blob)`` for ``key``."""
@@ -853,6 +1016,24 @@ class EntroPackSlabReader:
             return True, cached_v
         blob_cpu = self._read_slab_cpu(key)
         self._cache_ep_meta_from_cpu(key, blob_cpu)
+        if self._compact_kernel is not None and key not in self._compact_ok and ".moe_mlp.W_" in key:
+            # Inspect the tiny symbol tables before H2D. Never synchronize a warm stream.
+            from .entropack_compact import fits
+
+            self._compact_ok[key] = False
+            parsed = self._ep_meta_cache.get(key)
+            if parsed and self._ct_views_fn is not None:
+                meta, offset, shape, dtype = parsed
+                try:
+                    # Rebase a direct read whose storage offset may be unaligned.
+                    views = self._ct_views_fn(torch.from_numpy(blob_cpu.numpy()), meta, offset)
+                    self._compact_ok[key] = (
+                        dtype == torch.bfloat16 and len(shape) == 2
+                        and views["layout"].tolist()[:2] == [shape[1], 11]
+                        and fits(views["stream_meta"].tolist())
+                    )
+                except (KeyError, ValueError, RuntimeError, TypeError):
+                    pass  # The regular decoder validates unknown formats.
         nbytes = int(blob_cpu.numel())
         if stream is not None:
             with torch.cuda.stream(stream):
@@ -873,6 +1054,32 @@ class EntroPackSlabReader:
         if not from_v and self.vram_cache_bytes > 0:
             blob_gpu = self._maybe_cache_vram_slab(key, blob_gpu)
         return self._decompress_gpu_blob(key, blob_gpu, is_non_moe=is_non_moe)
+
+    def compact_weights(self, key, role, shape, blob=None):
+        """Use a warm E8 plan when possible. A cold or wide slab uses ordinary INT8."""
+        from . import int8_experts
+
+        if blob is None:
+            kept, blob = self._stage_slab_h2d(key, role)
+            if not kept and self.vram_cache_bytes > 0:
+                blob = self._maybe_cache_vram_slab(key, blob)
+        result = self._decompress_gpu_blob(key, blob, compact_shape=shape if self._compact_ok.get(key) else None)
+        if isinstance(result, tuple):
+            # Verify the first eligible slab of each width on this installation.
+            # The input slot is still held until both decoders have finished.
+            if shape[-1] in self._compact_verified:
+                return result
+            regular = self._decompress_gpu_blob(key, blob)
+            reference = int8_experts.rotate_quant_weights(regular.reshape(shape), self._h16)
+            if all(torch.equal(a, b) for a, b in zip(result, reference)):
+                self._compact_verified.add(shape[-1])
+                return result
+            self._compact_kernel = None
+            self.compact_fallbacks += 1
+            print("[MAGI2-EntroPack] Compact E8 parity check failed. Using INT8 (Fast).", flush=True)
+            return reference
+        self.compact_fallbacks += 1
+        return int8_experts.rotate_quant_weights(result.reshape(shape), self._h16)
 
     def load_param(self, logical_key: str, device: torch.device | None = None) -> Tensor:
         """Load a raw or ``linear_entropack`` non-MoE parameter into ``device`` (cached in RAM/VRAM)."""
@@ -916,15 +1123,24 @@ class EntroPackSlabReader:
         top_k: int,
         swiglu_fn,
         d_expert: int = 2048,
+        profile=None,
+        profile_exact: bool = False,
+        out_buf: Tensor | None = None,
     ) -> Tensor:
         """Execute all active routed MoE experts for layer ``li`` using contiguous slab streaming.
 
         Skips any slab that receives zero routed tokens in the current forward pass.
+        ``profile(hidden, head, first expert, counts, tokens, weights, W_down)``: sees or changes the hidden values, see ``experts_profile``.
+        ``profile_exact``: stay in 16 bit, for a profile that is being made (it needs W_down).
+        ``out_buf``: optional ``[S, lH, D]`` tensor written in-place one head at a time via a single-head
+        FP32 accumulator (saves ~7.5 GiB peak VRAM at 173k tokens vs full FP32 ``out`` + full ``x_heads`` copies).
         """
         S = x_heads[0].shape[0]
         lH = probs.shape[0]
         D = x_heads[0].shape[1]
-        out = torch.zeros(S, lH, D, dtype=torch.float32, device=self.device)
+        in_place_out = out_buf is not None
+        out = out_buf if in_place_out else torch.zeros(S, lH, D, dtype=torch.float32, device=self.device)
+        out_h = torch.zeros(S, D, dtype=torch.float32, device=self.device) if in_place_out else None
         gu_prefix = f"block.layers.{li}.mlp.moe_mlp.W_gate_up"
         dn_prefix = f"block.layers.{li}.mlp.moe_mlp.W_down"
         cs = self.chunk_experts
@@ -988,6 +1204,39 @@ class EntroPackSlabReader:
         if use_pp:
             _kick_h2d(0)
 
+        use_int8_layer = (
+            bool(getattr(self, "_use_int8", False))
+            and getattr(self, "_h16", None) is not None
+            and getattr(self, "_build_tile_table", None) is not None
+            and not profile_exact
+            and (D % 256 == 0)
+            and (d_expert % 256 == 0)
+            and (D % 128 == 0)
+        )
+        if use_int8_layer:
+            from . import int8_experts as _i8e
+        else:
+            _i8e = None
+
+        cur_pos = -1
+        cur_h = -1
+        xh: Tensor | None = None
+        x_pair: tuple[Tensor, Tensor] | None = None
+        compact = use_int8_layer and getattr(self, "_compact_kernel", None) is not None
+        written_heads: set[int] = set()
+
+        def _flush_cur_head() -> None:
+            nonlocal cur_pos, cur_h, xh, x_pair
+            if cur_pos >= 0:
+                if in_place_out and out_h is not None:
+                    out[:, cur_h].copy_(out_h.to(out.dtype))
+                    out_h.zero_()
+                    written_heads.add(cur_h)
+                xh = None
+                x_pair = None
+                cur_pos = -1
+                cur_h = -1
+
         for ji, (gu_key, dn_key, pos, slab_toks, slab_wts, slab_counts) in enumerate(active_jobs):
             try:
                 # Overlap cold SSD pread of upcoming active slabs with current GPU decode+GEMM!
@@ -998,8 +1247,16 @@ class EntroPackSlabReader:
                 if not self._queue_ahead(dn_key):
                     self.prefetch_slabs(ahead_keys)
 
-                xh = x_heads[pos]
                 h = active_heads[pos]
+                if pos != cur_pos:
+                    _flush_cur_head()
+                    cur_pos = pos
+                    cur_h = h
+                    xh = x_heads[pos].contiguous()
+                    if use_int8_layer and _i8e is not None and self._h16 is not None:
+                        x_pair = _i8e.round_rows(xh, self._h16)
+                assert xh is not None
+                dst_h = out_h if (in_place_out and out_h is not None) else out[:, h]
                 if use_pp:
                     slot = ji & 1
                     assert compute_stream is not None
@@ -1011,24 +1268,89 @@ class EntroPackSlabReader:
                         g_blob = self._maybe_cache_vram_slab(gu_key, g_blob)
                     if not d_v and self.vram_cache_bytes > 0:
                         d_blob = self._maybe_cache_vram_slab(dn_key, d_blob)
+                if compact:
+                    w_gu_i8, gu_sc = self.compact_weights(gu_key, "gu", (cs, 2 * d_expert, D), g_blob if use_pp else None)
+                    w_dn_i8, dn_sc = self.compact_weights(dn_key, "dn", (cs, D, d_expert), d_blob if use_pp else None)
+                elif use_pp:
                     w_gu = self._decompress_gpu_blob(gu_key, g_blob).reshape(cs, 2 * d_expert, D)
                     w_dn = self._decompress_gpu_blob(dn_key, d_blob).reshape(cs, D, d_expert)
-                    self._compute_done[slot].record(compute_stream)
                 else:
                     w_gu = self.decode_slab_gpu(gu_key, role="gu").reshape(cs, 2 * d_expert, D)
                     w_dn = self.decode_slab_gpu(dn_key, role="dn").reshape(cs, D, d_expert)
 
+                if use_pp:
+                    self._compute_done[slot].record(compute_stream)
                 slab_tok_total = int(slab_toks.numel())
+                first = int(gu_key.rsplit("_", 1)[1]) % slabs_per_head * cs
                 # Bound per-slab activation peak on long videos (115k-343k tokens) so gu/hid never blow up VRAM.
                 _max_slab_toks = 131072  # 1 GB; smaller parts cost 10 % at 30,000 tokens
-                if self._grouped_mm is not None and self._build_tile_table is not None:
+                if use_int8_layer and _i8e is not None and self._h16 is not None and self._build_tile_table is not None:
+                    assert x_pair is not None
+                    x_i8, x_sc = x_pair
+                    if not compact:
+                        w_gu_i8, gu_sc = _i8e.rotate_quant_weights(w_gu, self._h16)
+                        del w_gu
+                        w_dn_i8, dn_sc = _i8e.rotate_quant_weights(w_dn, self._h16)
+                        del w_dn
+                    if slab_tok_total <= _max_slab_toks:
+                        tab, bm = self._build_tile_table(slab_counts, self.device)
+                        hid = _i8e.hidden(x_i8, x_sc, slab_toks.int(), w_gu_i8, gu_sc, tab, bm)
+                        if profile is not None:
+                            profile(hid, head_start + h, first, slab_counts, slab_toks, slab_wts, None)
+                        hid_i8, hid_sc = _i8e.round_rows(hid, self._h16)
+                        del hid
+                        slab_out = _i8e.output(hid_i8, hid_sc, w_dn_i8, dn_sc, tab, bm)
+                        dst_h.index_add_(0, slab_toks, slab_out.float() * slab_wts[:, None])
+                        del hid_i8, hid_sc, slab_out
+                    else:
+                        e_off = 0
+                        tok_off = 0
+                        while e_off < cs:
+                            e_end = e_off
+                            c_tot = 0
+                            while e_end < cs and (e_end == e_off or c_tot + slab_counts[e_end] <= _max_slab_toks):
+                                c_tot += slab_counts[e_end]
+                                e_end += 1
+                            if c_tot > 0:
+                                c_toks = slab_toks[tok_off : tok_off + c_tot]
+                                c_wts = slab_wts[tok_off : tok_off + c_tot]
+                                tab, bm = self._build_tile_table(slab_counts[e_off:e_end], self.device)
+                                hid = _i8e.hidden(
+                                    x_i8,
+                                    x_sc,
+                                    c_toks.int(),
+                                    w_gu_i8[e_off:e_end],
+                                    gu_sc[e_off:e_end],
+                                    tab,
+                                    bm,
+                                )
+                                if profile is not None:
+                                    profile(hid, head_start + h, first + e_off, slab_counts[e_off:e_end], c_toks, c_wts, None)
+                                hid_i8, hid_sc = _i8e.round_rows(hid, self._h16)
+                                del hid
+                                c_out = _i8e.output(
+                                    hid_i8,
+                                    hid_sc,
+                                    w_dn_i8[e_off:e_end],
+                                    dn_sc[e_off:e_end],
+                                    tab,
+                                    bm,
+                                )
+                                dst_h.index_add_(0, c_toks, c_out.float() * c_wts[:, None])
+                                del hid_i8, hid_sc, c_out
+                                tok_off += c_tot
+                            e_off = e_end
+                    del w_gu_i8, gu_sc, w_dn_i8, dn_sc
+                elif self._grouped_mm is not None and self._build_tile_table is not None:
                     if slab_tok_total <= _max_slab_toks:
                         slab_in = xh.index_select(0, slab_toks)
                         tab, bm = self._build_tile_table(slab_counts, self.device)
                         gu = self._grouped_mm(slab_in, w_gu, tab, bm)
                         hid = swiglu_fn(gu).to(xh.dtype)
+                        if profile is not None:
+                            profile(hid, head_start + h, first, slab_counts, slab_toks, slab_wts, w_dn)
                         slab_out = self._grouped_mm(hid, w_dn, tab, bm)
-                        out[:, h].index_add_(0, slab_toks, slab_out.float() * slab_wts[:, None])
+                        dst_h.index_add_(0, slab_toks, slab_out.float() * slab_wts[:, None])
                         del slab_in, gu, hid, slab_out
                     else:
                         # Slice by expert range so tile tables stay aligned with zero extra sorting.
@@ -1047,8 +1369,10 @@ class EntroPackSlabReader:
                                 tab, bm = self._build_tile_table(slab_counts[e_off:e_end], self.device)
                                 gu = self._grouped_mm(c_in, w_gu[e_off:e_end], tab, bm)
                                 hid = swiglu_fn(gu).to(xh.dtype)
+                                if profile is not None:
+                                    profile(hid, head_start + h, first + e_off, slab_counts[e_off:e_end], c_toks, c_wts, w_dn[e_off:e_end])
                                 c_out = self._grouped_mm(hid, w_dn[e_off:e_end], tab, bm)
-                                out[:, h].index_add_(0, c_toks, c_out.float() * c_wts[:, None])
+                                dst_h.index_add_(0, c_toks, c_out.float() * c_wts[:, None])
                                 del c_in, gu, hid, c_out
                                 tok_off += c_tot
                             e_off = e_end
@@ -1061,11 +1385,14 @@ class EntroPackSlabReader:
                             rows = slab_in[off : off + n]
                             gu = rows @ w_gu[le].t()
                             hid = swiglu_fn(gu).to(xh.dtype)
+                            if profile is not None:
+                                profile(hid, head_start + h, first + le, [n], slab_toks[off : off + n], slab_wts[off : off + n], w_dn[le : le + 1])
                             slab_out[off : off + n] = hid @ w_dn[le].t()
                             off += n
-                    out[:, h].index_add_(0, slab_toks, slab_out.float() * slab_wts[:, None])
+                    dst_h.index_add_(0, slab_toks, slab_out.float() * slab_wts[:, None])
                     del slab_in, slab_out
-                del w_gu, w_dn
+                if not use_int8_layer:
+                    del w_gu, w_dn
             except BaseException:
                 if use_pp and self._copy_stream is not None:
                     try:
@@ -1074,6 +1401,11 @@ class EntroPackSlabReader:
                         pass
                 raise
 
+        _flush_cur_head()
+        if in_place_out:
+            for h in range(lH):
+                if h not in written_heads:
+                    out[:, h].zero_()
         return out
 
 
@@ -1082,6 +1414,10 @@ class EntroPackMagi2Wrapper:
 
     Leaves ``w4a8_ops.py`` completely untouched so QTIP/W4A8/Ternary paths stay unchanged.
     """
+
+    stream_cache = None
+    profile = None  # an ExpertsProfile or a ProfileRecorder
+    _profile_ctx = None
 
     def __init__(
         self,
@@ -1101,6 +1437,7 @@ class EntroPackMagi2Wrapper:
         simulation_svg_path: str | Path | None = None,
         sim_cb=None,
         direct_io: bool = True,
+        entropack_compute: str = "BF16 (Exact)",
         **_ignored,
     ) -> None:
         self.model = model
@@ -1139,7 +1476,10 @@ class EntroPackMagi2Wrapper:
             f"cache limit {self.ram_cache_bytes / gib:.1f} GiB",
             flush=True,
         )
-        self.reader = EntroPackSlabReader(
+        from .entropack_dynamic import DynamicEntroPackSlabReader, is_dynamic_entropack_dir
+
+        reader_cls = DynamicEntroPackSlabReader if is_dynamic_entropack_dir(model_dir) else EntroPackSlabReader
+        self.reader = reader_cls(
             model_dir=model_dir,
             device=self.device,
             ram_cache_bytes=self.ram_cache_bytes,
@@ -1148,10 +1488,15 @@ class EntroPackMagi2Wrapper:
             io_threads=self.hw.recommended_io_threads,
             enable_ping_pong=(self.device.type == "cuda"),
             direct_io=direct_io,
+            entropack_compute=entropack_compute,
         )
+        compute_str = "INT8 (Fast)" if getattr(self.reader, "_use_int8", False) else "BF16 (Exact)"
+        if getattr(self.reader, "_compact_kernel", None) is not None:
+            compute_str = "INT8 (Compact E8)"
         print(
             f"[MAGI2-EntroPack] Auto-plan ({self.hw.device_name}, sm_{self.hw.compute_capability[0]}{self.hw.compute_capability[1]}): "
             f"bpp={self.reader.target_bpp}{' (MIXED)' if self.reader.is_mixed_bpp else ''} (non_moe={self.reader.non_moe_bpp}, chunk={self.reader.chunk_experts}) | "
+            f"compute={compute_str} | "
             f"VRAM_cache={self.vram_cache_bytes / (1024**3):.1f} GiB (compressed) | "
             f"RAM_cache={self.ram_cache_bytes / (1024**3):.1f} GiB | "
             f"SSD_io={self.hw.recommended_io_threads} thr | ping_pong={self.reader.enable_ping_pong} | "
@@ -1161,18 +1506,35 @@ class EntroPackMagi2Wrapper:
         from .entropack_telemetry import EntroPackTelemetry
 
         est_moe_bytes = int(self.reader.meta.get("total_comp_bytes", 0))
+        model_disk_bytes = 0
+        try:
+            mp = Path(model_dir)
+            if mp.is_file():
+                model_disk_bytes = mp.stat().st_size
+            elif mp.is_dir():
+                model_disk_bytes = sum(f.stat().st_size for f in mp.glob("*.safetensors"))
+        except OSError:
+            pass
+        ram_total_b = int(round(advisor._detect_ram()[0] * (1024**3)))
         self.telemetry = EntroPackTelemetry(
             enabled=self.show_simulations,
             target_bpp=self.reader.target_bpp,
             total_steps=self.total_steps,
             total_layers=len(self.model.block.layers),
             moe_total_bytes=est_moe_bytes,
+            model_name=Path(model_dir).name,
+            model_size_bytes=model_disk_bytes or est_moe_bytes,
+            ram_total_bytes=ram_total_b,
             ram_available_bytes=self.hw.ram_available_bytes,
+            vram_total_bytes=self.hw.vram_total_bytes,
             vram_free_bytes=self.hw.vram_free_bytes,
+            vram_cache_bytes=self.vram_cache_bytes,
+            ram_cache_bytes=self.ram_cache_bytes,
             supports_int8_tc=self.hw.supports_int8_tc,
             supports_fp8_tc=self.hw.supports_fp8_tc,
             ping_pong_enabled=self.reader.enable_ping_pong,
             device_name=self.hw.device_name,
+            compute_mode=compute_str,
             sim_cb=sim_cb,
         )
         self._step_t0: float = 0.0
@@ -1210,6 +1572,11 @@ class EntroPackMagi2Wrapper:
 
         self._orig_linear_forwards: dict[tuple[int, str], Any] = {}
         self._install_wrappers()
+
+    def _step_stats(self) -> dict[str, int]:
+        """What was read since this step began."""
+        now = {k: v - self._stats_before.get(k, 0) for k, v in self.reader.stats().items() if isinstance(v, int)}
+        return {"disk_bytes": 0, **now}
 
     def _add_layer_ssd(self, dt_ms: float, nbytes: int) -> None:
         self._layer_ssd_ms += dt_ms
@@ -1251,7 +1618,8 @@ class EntroPackMagi2Wrapper:
 
         last_layer.set(li == len(self.model.block.layers) - 1)
 
-        if not self.reader.begin_layer(li) and li + 1 in self._layer_logical:
+        skip_ahead = self.stream_cache is not None and self.stream_cache.replay and li == 0
+        if not skip_ahead and not self.reader.begin_layer(li) and li + 1 in self._layer_logical:
             self.reader.prefetch_layer_slabs(li + 1, max_slabs=2)
 
         for logical in self._layer_logical.get(li, ()):
@@ -1294,8 +1662,11 @@ class EntroPackMagi2Wrapper:
                 active_heads = [h for h in range(lH) if moe.head_start + h < moe.num_heads]
                 if not active_heads:
                     return torch.zeros_like(x)
-                x_heads = [x[:, h].contiguous() for h in active_heads]
-                return reader.run_layer_experts(
+                # Pass non-copying views + write result back into x in-place one head at a time
+                # (saves ~7.5-8.7 GiB peak VRAM on long 720p clips with zero accuracy change).
+                x_heads = [x[:, h] for h in active_heads]
+                run = self._profiled if self.profile is not None and self.profile.works_in(self._step_idx) else reader.run_layer_experts
+                return run(
                     li=li,
                     x_heads=x_heads,
                     probs=probs,
@@ -1306,7 +1677,8 @@ class EntroPackMagi2Wrapper:
                     top_k=moe.top_k,
                     swiglu_fn=_swiglu7_fast,
                     d_expert=moe.d_expert,
-                ).to(x.dtype)
+                    out_buf=x,
+                )
 
             moe._experts = _ep_experts
 
@@ -1322,6 +1694,27 @@ class EntroPackMagi2Wrapper:
                 layer.get_submodule(lprefix).forward = fn
                 del self._orig_linear_forwards[(idx, lprefix)]
 
+    def _profiled(self, li: int, x_heads: list[Tensor], num_experts: int, d_expert: int, **rest) -> Tensor:
+        """``run_layer_experts`` with an experts profile, or while one is made."""
+        from .experts_profile import picture_groups
+
+        ctx, more = self._profile_ctx, {}
+        making = hasattr(self.profile, "groups")
+        if making:
+            more["group"] = picture_groups(ctx.sizes, getattr(ctx, "rows", None), self.profile.groups, self.device)
+        self.profile.begin_layer(li, self.device, num_experts, d_expert)
+        try:
+            out = self.reader.run_layer_experts(
+                li=li, x_heads=x_heads, num_experts=num_experts, d_expert=d_expert,
+                profile=lambda *args: self.profile.hidden(*args, pictures=ctx.sizes[0], total=x_heads[0].shape[0], **more),
+                profile_exact=making, **rest)
+            if not making:
+                for h in range(out.shape[1]):
+                    self.profile.finish(out[:, h], rest["head_start"] + h)
+            return out
+        finally:
+            self.profile.end_layer()
+
     def _install_wrappers(self) -> None:
         import time
 
@@ -1329,47 +1722,72 @@ class EntroPackMagi2Wrapper:
 
         from .long_video import dense_mlp_forward, moe_mlp_forward
 
+        def moe_forward(mlp, x, ctx):
+            self._profile_ctx = ctx
+            return moe_mlp_forward(mlp, x, ctx)
+
         total = len(self.model.block.layers)
         for i, layer in enumerate(self.model.block.layers):
             # in parts: at once, the last layers of a 5 s video at 896x512 need 13 GB
-            layer.mlp.forward = MethodType(moe_mlp_forward if hasattr(layer.mlp, "moe_mlp") else dense_mlp_forward, layer.mlp)
+            layer.mlp.forward = MethodType(moe_forward if hasattr(layer.mlp, "moe_mlp") else dense_mlp_forward, layer.mlp)
             orig_fwd = layer.forward
 
             def _make(idx: int, fn):
                 def _wrapped(*args, **kwargs):
                     if self.interrupt_cb is not None:
                         self.interrupt_cb()
+                    cache = self.stream_cache
+                    middle = 0 < idx < total - 1
+                    if cache is not None and idx == 0:
+                        cache.begin(self._step_idx)
+                    if cache is not None and cache.replay and middle:
+                        if idx == 1:
+                            cache.transform(args[0])
+                            print(f"[MAGI2-EntroPack] mHC Cache step {self._step_idx + 1}: reused {total - 2} layers", flush=True)
+                        if self.layer_progress_cb is not None:
+                            self.layer_progress_cb(idx + 1, total)
+                        return args[0]
                     if idx == 0:
                         self.reader.prefetch_next_step = self._step_idx + 1 < self.total_steps
                     if self.telemetry.enabled and idx == 0:
                         self._step_t0 = time.perf_counter()
                         self.telemetry.begin_step(self._step_idx + 1)
+                        self._stats_before = self.reader.stats()
                     _tl0 = time.perf_counter() if self.telemetry.enabled else 0.0
                     if self.telemetry.enabled:
                         self._layer_ssd_ms = 0.0
                         self._layer_ssd_bytes = 0
                     self._load_layer(idx)
                     try:
-                        res = fn(*args, **kwargs)
+                        if cache is not None and cache.capture and middle:
+                            if idx == 1:
+                                cache.start(args[0])
+                            with cache.track(self.model.block.layers[idx]):
+                                res = fn(*args, **kwargs)
+                            if idx == total - 2:
+                                cache.finish(self._step_idx, res)
+                        else:
+                            res = fn(*args, **kwargs)
                     finally:
                         self._unload_layer(idx)
                     if self.telemetry.enabled:
                         _lt_ms = (time.perf_counter() - _tl0) * 1000.0
-                        st = self.reader.stats()
-                        self.telemetry.add(ssd_ms=self._layer_ssd_ms, ssd_bytes=self._layer_ssd_bytes)
+                        st = self._step_stats()
+                        self.telemetry.add(ssd_ms=self._layer_ssd_ms)
                         self.telemetry.record_layer(
                             step_idx=self._step_idx + 1,
                             layer_idx=idx,
                             total_ms=_lt_ms,
                             ssd_ms=self._layer_ssd_ms,
-                            ssd_bytes=self._layer_ssd_bytes,
+                            ssd_bytes=st["disk_bytes"],
                             vram_hits=st["vram_hits"],
                             ram_hits=st["ram_hits"],
                             ssd_reads=st["ssd_reads"],
                         )
                     if self.telemetry.enabled and idx == total - 1 and self._step_t0 > 0.0:
-                        st = self.reader.stats()
+                        st = self._step_stats()
                         self.telemetry.add(
+                            ssd_bytes=st["disk_bytes"],
                             vram_hits=st["vram_hits"],
                             ram_hits=st["ram_hits"],
                             ssd_reads=st["ssd_reads"],
@@ -1392,12 +1810,19 @@ class EntroPackMagi2Wrapper:
     def set_vram_cache_gb(self, gb: float) -> None:
         self.vram_cache_bytes = int(max(0.0, gb) * (1024**3))
         self.reader.vram_cache_bytes = self.vram_cache_bytes
+        if hasattr(self, "telemetry"):
+            self.telemetry.vram_cache_bytes = self.vram_cache_bytes
         if self.vram_cache_bytes == 0:
             self.reader.clear_vram_cache()
 
     def free_card(self) -> None:
         self.vram_cache_bytes = 0
         self.reader.vram_cache_bytes = 0
+        if hasattr(self, "telemetry"):
+            self.telemetry.vram_cache_bytes = 0
+        # OOM recovery: do not grow the plan cache again on the retry.
+        for reader in getattr(self.reader, "readers", (self.reader,)):
+            reader._decode_limit = 0
         self.reader.clear_vram_cache()
         if self.device.type == "cuda":
             torch.cuda.empty_cache()
@@ -1408,6 +1833,8 @@ class EntroPackMagi2Wrapper:
         # Long-video planning runs after restore but before prefetch starts.
         # Lowering the limit alone would leave the old pinned slabs resident.
         self.reader.ram_cache_bytes = self.ram_cache_bytes
+        if hasattr(self, "telemetry"):
+            self.telemetry.ram_cache_bytes = self.ram_cache_bytes
         while self.reader._ram_used > self.ram_cache_bytes and self.reader._ram_cache:
             _, slab = self.reader._ram_cache.popitem()
             self.reader._ram_used -= slab.numel() * slab.element_size()
@@ -1417,5 +1844,7 @@ class EntroPackMagi2Wrapper:
         self.token_chunk = max(256, int(tokens))
 
     def close(self) -> None:
+        if self.stream_cache is not None:
+            self.stream_cache.clear()
         self._lora_map.clear()
         self.reader.close()

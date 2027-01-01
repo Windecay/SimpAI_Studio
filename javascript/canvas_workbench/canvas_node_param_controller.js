@@ -91,12 +91,21 @@
             return field?.type === 'checkbox' ? !!field.checked : field?.value;
         }
 
+        function isMagiOption(node, key) {
+            return (key === 'scene_var_number' || key === 'scene_var_number2') &&
+                /^(?:scene_)?magi2_/.test(getSceneThemeInfoForPresetNode(node).task_method || node.runtime?.task_method || '');
+        }
+
         function updateNodeParam(nodeId, key, value, inputType, fromInspector = false) {
             const node = getNode(nodeId);
             if (!node || nodeCall('isNodeLocked', false, node)) return false;
             historyCall('pushHistoryBatch', undefined, `node-param:${nodeId}:${key}`, 'Edit node parameter');
             const paramsPatch = {};
-            if (key === 'h3_guide_spec') {
+            if (isMagiOption(node, key)) {
+                const local = key === 'scene_var_number2' && String(value).startsWith('profile:');
+                paramsPatch[key] = local ? 6 : Number(value);
+                if (key === 'scene_var_number2') paramsPatch.scene_additional_prompt = local ? value.slice(8) : '';
+            } else if (key === 'h3_guide_spec') {
                 paramsPatch[key] = JSON.parse(value);
             } else if (inputType === 'checkbox') {
                 paramsPatch[key] = !!value;
@@ -113,7 +122,7 @@
                 uiStateCall('mutate', undefined, { inspector: !fromInspector });
                 return true;
             }
-            if (key === 'seed_random') {
+            if (key === 'seed_random' || isMagiOption(node, key)) {
                 uiStateCall('mutate', undefined, { inspector: true });
                 return true;
             }
@@ -551,7 +560,8 @@
             historyCall('pushHistoryBatch', undefined, `preset-param-reset:${node.id}:${key}`, 'Reset parameter');
             Object.assign(node, buildNodeParamsPatch(node, {
                 paramsPatch: key === 'seed_random' ? { seed_random: true } : {},
-                deleteKeys: key === 'seed_random' ? [] : [key]
+                deleteKeys: key === 'seed_random' ? [] : isMagiOption(node, key) && key === 'scene_var_number2'
+                    ? [key, 'scene_additional_prompt'] : [key]
             }));
             uiStateCall('mutate', undefined, { inspector: true });
             renderCall('requestCanvasFrame', undefined, () => {

@@ -5247,6 +5247,8 @@ function syncScenePresetResetDefaultFromCurrentParams(root, controlId) {
 
 function applyScenePresetDefaultValue(controlId, value, props, currentValue = value) {
     const root = getSimpleAIElementById(controlId);
+    const style = Array.isArray(props?.magi2_profiles);
+    if (style) syncSceneOptionLabels(root, controlId, props, currentValue);
     if (!root) return 0;
     const isCheckbox = controlId.indexOf("scene_switch_option") === 0;
     const selector = scenePresetDefaultInputSelector(controlId);
@@ -5260,7 +5262,123 @@ function applyScenePresetDefaultValue(controlId, value, props, currentValue = va
         }
     }
     changed += syncScenePresetRangeEndpointLabels(root, props);
+    if (!style && (props?.option_labels || root.classList?.contains?.("sai-has-options"))) {
+        syncSceneOptionLabels(root, controlId, props, currentValue);
+    }
     return changed;
+}
+
+function magiStyleField() {
+    return getSimpleAIElementById('scene_additional_prompt')?.querySelector('textarea, input[type="text"]');
+}
+
+window.readMagiStyleSelection = function () {
+    const params = window.simpleaiTopbarSystemParams;
+    if (!Array.isArray(params?.__scene_control_props?.scene_var_number2?.magi2_profiles)
+            || isStaleSystemParamsForPreset(params)) return null;
+    const menu = getSimpleAIElementById('scene_magi_style')?.querySelector('select');
+    if (!menu?.value || menu.dataset.context !== getScenePresetDefaultUserState(params).context) return null;
+    return menu.value.startsWith('profile:') ? [6, menu.value.slice(8)] : [Number(menu.value), ''];
+};
+
+// A click on Generate can arrive before Gradio has propagated the menu edit.
+window.applyMagiStyleSubmitValues = function (args, indices) {
+    const selection = window.readMagiStyleSelection();
+    if (!selection || !getScenePresetDefaultUserState(window.simpleaiTopbarSystemParams).values.has('scene_var_number2')) return;
+    [args[indices.scene_var_number2], args[indices.scene_additional_prompt]] = selection;
+};
+
+window.syncMagiStyleSelection = function (id, name) {
+    const params = window.simpleaiTopbarSystemParams;
+    const props = params?.__scene_control_props?.scene_var_number2;
+    if (!Array.isArray(props?.magi2_profiles) || isStaleSystemParamsForPreset(params)) return;
+    const edits = getScenePresetDefaultUserState(params).values;
+    syncSceneOptionLabels(null, 'scene_var_number2', props,
+        edits.get('scene_var_number2') ?? id ?? params.__scene_defaults?.scene_var_number2 ?? 0,
+        edits.get('scene_additional_prompt') ?? name);
+};
+
+function syncMagiDependentControls(controlId, value) {
+    if (controlId === 'scene_var_number2') {
+        document.documentElement.classList.toggle('sai-magi-style-on', Number(value) > 0);
+    } else if (controlId === 'scene_var_number') {
+        document.documentElement.classList.toggle('sai-magi-refiner-on', Number(value) > 0);
+    }
+}
+
+// The menu combines the stable built-in IDs with locally discovered profile names.
+// Keep Gradio's numeric value and saved profile stem for history and parameter profiles.
+function syncSceneOptionLabels(root, controlId, props, value, profileName) {
+    const labels = props?.option_labels;
+    const profiles = props?.magi2_profiles;
+    const styles = Array.isArray(profiles);
+    const host = styles ? getSimpleAIElementById('scene_magi_style')?.querySelector('.sai-magi-style-field') : root;
+    if (!host) return;
+    let menu = host.querySelector?.('select.sai-scene-options');
+    if (!Array.isArray(labels)) {
+        if (menu) {
+            menu.remove();
+            root?.classList.remove('sai-has-options');
+        }
+        return;
+    }
+    if (!styles && !root.querySelector('input[type="range"]')) return;
+    if (!menu) {
+        menu = document.createElement('select');
+        menu.className = 'sai-scene-options';
+        if (!styles) root.classList.add('sai-has-options');
+        host.appendChild(menu);
+        menu.addEventListener('change', () => {
+            if (styles) {
+                const selected = window.readMagiStyleSelection();
+                if (!selected) return;
+                const [next, name] = selected;
+                rememberScenePresetControlValue('scene_additional_prompt', name);
+                rememberScenePresetControlValue(controlId, next);
+                syncMagiDependentControls(controlId, next);
+                const apply = getSimpleAIElementById('scene_magi_style_apply');
+                (apply?.matches('button') ? apply : apply?.querySelector('button'))?.click();
+                return;
+            }
+            const next = Number(menu.value);
+            rememberScenePresetControlValue(controlId, next);
+            setNativeInputValue(root.querySelector('input[type="range"]'), next, 'value');
+            syncMagiDependentControls(controlId, next);
+        });
+    }
+    const language = window.simpleaiTopbarSystemParams?.__lang === 'en' ? 0 : 1;
+    if (styles) {
+        const params = window.simpleaiTopbarSystemParams;
+        if (!params) return;
+        menu.dataset.context = getScenePresetDefaultUserState(params).context;
+        const title = host.querySelector('span');
+        const text = language ? '专家风格' : props.label;
+        if (title && title.textContent !== text) title.textContent = text;
+    }
+    const names = (styles ? labels.slice(0, 6) : labels).map(pair => pair[language]);
+    const saved = styles && Number(value) === 6 ? String(profileName ?? scenePresetDefaultUserState?.values.get('scene_additional_prompt')
+        ?? magiStyleField()?.value ?? '').replace(/\.safetensors$/, '') : '';
+    const missing = styles && Number(value) === 6 && !profiles.includes(saved);
+    const signature = JSON.stringify([names, profiles, missing ? saved : null]);
+    if (menu.dataset.options !== signature) {
+        menu.replaceChildren(...names.map((name, i) => new Option(name, String(i))));
+        if (styles && profiles.length) {
+            const group = document.createElement('optgroup');
+            group.label = language ? '本地风格' : 'Local styles';
+            for (const name of profiles) group.append(new Option(name, `profile:${name}`));
+            menu.append(group);
+        }
+        if (missing) {
+            const option = new Option(`${language ? '风格不可用' : 'Unavailable style'}: ${saved}`, `profile:${saved}`);
+            option.disabled = true;
+            menu.append(option);
+        }
+        menu.dataset.options = signature;
+    }
+    menu.setAttribute('aria-label', styles && language ? '专家风格' : props.label);
+    menu.disabled = props.interactive === false;
+    menu.value = styles && Number(value) === 6 ? `profile:${saved}` : String(value);
+    syncMagiDependentControls(controlId, value);
 }
 
 function scenePresetDefaultControlKey(controlId) {
@@ -5372,6 +5490,11 @@ function resetScenePresetControlToStoredDefault(root, controlId) {
     const value = isCheckbox ? root.dataset.simpleaiScenePresetDefaultValue === "true" : (root.dataset.simpleaiScenePresetDefaultValue || "");
     const inputs = getScenePresetDefaultInputs(root, scenePresetDefaultInputSelector(controlId));
     if (!inputs.length) return false;
+    const menu = root.querySelector?.('select.sai-scene-options');
+    if (menu) {
+        menu.value = value;
+        syncMagiDependentControls(controlId, value);
+    }
     if (scenePresetDefaultUserState) {
         scenePresetDefaultUserState.values.delete(scenePresetDefaultControlKey(controlId));
     }
@@ -5458,6 +5581,14 @@ function bindScenePresetDefaultUserEditGuard() {
         const target = event && event.target ? event.target : null;
         const root = target?.closest?.(selector);
         if (!root) return;
+        if (target.matches?.('select.sai-scene-options')) return;
+        if (target.matches?.('input[type="range"],input[type="number"]')) {
+            const menu = root.querySelector?.('select.sai-scene-options');
+            if (menu) {
+                menu.value = target.value;
+                syncMagiDependentControls(root.id, target.value);
+            }
+        }
         const value = target.type === "checkbox" ? target.checked : target.value;
         rememberScenePresetControlValue(root.id, value);
     };
@@ -5792,6 +5923,12 @@ function reconcileSceneVisibilityForPreset(system_params) {
         system_params,
         system_params.__scene_theme || system_params.scene_theme || "",
     );
+    const magi = isScene && /^(?:scene_)?magi2_/.test(sceneTaskMethod);
+    document.documentElement.classList.toggle('sai-magi-scene', magi);
+    if (magi && !getSimpleAIElementById('scene_magi_style')?.querySelector('select')) {
+        window.syncMagiStyleSelection();
+    }
+    if (!magi) document.documentElement.classList.remove('sai-magi-style-on', 'sai-magi-refiner-on');
     const sceneInputImages = gradioApp().getElementById("scene_input_images") || document.getElementById("scene_input_images");
     if (sceneInputImages) {
         const visibleImageCount = isScene
