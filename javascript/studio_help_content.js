@@ -3415,21 +3415,21 @@
     },
     "MAGI-2(R2V)": {
       "intro": {
-        "en": "Use one image to guide the subject in a new shot. The opening frame is free.",
-        "cn": "用一张图片参考主体，在新的场景中拍摄，不固定首帧。"
+        "en": "Omni Reference combines images, video and sound to guide a new shot. The first frame is free.",
+        "cn": "全能参考可以用图片指定主体和场景，用视频参考动作和镜头，用音频参考声音。首帧由模型生成。"
       },
       "inputs": {
-        "en": "Upload one main image and refer to it as @Image1. Qwen reads it alongside the prompt, and Wan provides visual guidance during sampling. Describe the features you want to preserve.",
-        "cn": "上传一张主图，可用 @Image1 指代。Qwen 结合图片理解提示词，Wan 同时提供画面参考。请写明希望保留的外观特征。"
+        "en": "Supply at least one reference. Combine up to 9 images, 3 videos and 3 standalone audio clips. Each clip must be 2–30 s; videos and standalone audio each have a separate 60 s total limit.",
+        "cn": "至少上传一份素材，可混用最多 9 张图、3 段视频和 3 段独立音频。每段视频或独立音频需为 2～30 秒，视频、独立音频各自累计不超过 60 秒。"
       },
       "steps": [
         {
-          "en": "Repeat distinctive features in the prompt and describe the new composition.",
-          "cn": "写明主体的关键外观特征，再描述新场景和构图。"
+          "en": "Use the numbers on the occupied slots, even across gaps. Reference video soundtracks are enabled by default and do not take up @Audio slots. Turn them off to use motion alone.",
+          "cn": "按已上传素材的槽位编号引用，空位不用补齐。默认使用参考视频原声，不占 @Audio 编号。只参考动作时可关闭原声。"
         },
         {
-          "en": "Example: @Image1 is a red fox with a white chest and black legs. It stops beside an icy lake and looks down. A breeze ripples the water.",
-          "cn": "示例：@Image1 是白胸黑腿的红狐。它在冰湖边停下，低头看向水面。微风拂过，水声轻响。"
+          "en": "Example: The fox in @Image1 walks into the forest in @Image2. Follow the low tracking shot in @Video1. The wind in @Audio1 fades as the fox stops.",
+          "cn": "示例：@Image1 中的红狐走进 @Image2 的树林。镜头模仿 @Video1 的低机位跟拍。红狐停步时，@Audio1 的风声渐弱。"
         },
         {
           "en": "Start with 640×352, 5 seconds, 12.5 fps. Fast uses DMD v3 at 6 steps; Standard defaults to 16 without DMD.",

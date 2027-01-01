@@ -7215,12 +7215,16 @@ function sceneSam3VisibilityDecision(sceneFrontend, theme, taskMethod) {
 function syncSceneMediaSlotLabels(state) {
     const labels = {
         ...(state?.__scene_video_slot_labels ?? state?.scene_frontend?.video_slot_labels),
+        ...(state?.__scene_audio_slot_labels ?? state?.scene_frontend?.audio_slot_labels),
         ...(state?.__scene_image_slot_labels ?? state?.scene_frontend?.image_slot_labels),
     };
     const defaults = {
         scene_video: "Video (Upload)",
         scene_reference_video: "Reference Video (Upload)",
         scene_reference_video2: "Additional Reference Video (Upload)",
+        scene_audio: "Audio 1 (Upload)",
+        scene_audio2: "Audio 2 (Upload)",
+        scene_audio3: "Audio 3 (Upload)",
         scene_canvas_image: "Upload and canvas(1)",
     };
     for (let index = 1; index <= 8; index += 1) {

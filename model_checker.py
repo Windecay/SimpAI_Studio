@@ -4539,7 +4539,7 @@ packages["qwen3_asr_06b_package"] = {
 }
 packages["magi2_package"] = {
     "id": 67,
-    "name": "[67]MAGI-2 文生、首帧图生和参考图视频模型包",
+    "name": "[67]MAGI-2 文生视频、首帧图生和全能参考模型包",
     "note": "单文件 QTIP 2bit，含音视频解码、首帧与参考图编码、DMD v3 快速档。建议使用高速 NVMe。|显存需求：★★★ 速度：★",
     "files": [
         "diffusion_models,magi2_qtip_2bit.safetensors,137270249600,b04a9b47def13389c554f50eee032012e999ada9c9e2eada3140543764373eb2,https://modelscope.cn/models/Alissonerdx/MAGI-2-ComfyUI/resolve/master/magi2_qtip_2bit.safetensors,https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/magi2_qtip_2bit.safetensors",

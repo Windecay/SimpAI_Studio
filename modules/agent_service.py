@@ -20,7 +20,7 @@ from urllib.parse import quote, urlencode
 
 from pydantic import ValidationError
 
-from modules import vlm_creative_planner as planner
+from modules import magi2, vlm_creative_planner as planner
 from modules.agent_api_contract import API_PREFIX, API_VERSION, MAX_ASSET_BYTES, OPERATIONS
 from modules.pe_models import pe_supported_task
 from modules.preset_name_aliases import h3_preset_id_for_name, h3_search_names
@@ -721,6 +721,8 @@ class AgentService:
             if exact_h3_name:
                 return row["preset_id"].casefold() == exact_h3_name.casefold()
             names = [row["preset_id"], *h3_search_names(row["preset_id"]), str(row["category"] or ""), *row["tasks"]]
+            if row["preset_id"] == "MAGI-2(R2V)":
+                names.extend(["MAGI-2全能参考", "MAGI-2参考图生视频", "MAGI-2 Omni Reference"])
             return query in " ".join(names).casefold() or bool(inferred_task and inferred_task in row["tasks"])
 
         rows = [row for row in rows if matches_query(row)
@@ -831,7 +833,7 @@ class AgentService:
                            if key not in {"supported_tasks", "output_type", "prompt_mode", "prompt_policy"}},
                 **({"comic_lettering": family} if family in {"moss", "ideogram"} else {}),
                 "mask": "required" if "mask" in capability.get("interaction_requirements", []) else "unavailable" if schema.get("disable_canvas_mask", True) else "optional",
-                "prompt_reference_format": "none" if promptless else "@Image1" if "magi2_r2v" in method else "<imageN>" if qwen21 else "<Picture N>" if "minimax_h3" in method or "p_h3_image" in method else "natural_language",
+                "prompt_reference_format": "none" if promptless else magi2.REFERENCE_FORMAT if magi2.is_r2v(method) else "<imageN>" if qwen21 else "<Picture N>" if "minimax_h3" in method or "p_h3_image" in method else "natural_language",
                 "parameters": parameters,
                 "parameter_schema": parameter_schema,
                 "generation_defaults": {
@@ -1673,6 +1675,12 @@ class AgentService:
         # Existing image/video transforms may intentionally have no text prompt.
         validation = validate(final_prompt, guide, request.instruction) if final_prompt or plan["task"] == "text_to_image" else {"state": "pass", "checks": [], "guidance_url": guide["guidance_url"]}
         minimax_h3_guides.validate_picture_labels(plan, final_prompt, validation)
+        if magi2.is_r2v(spec["task_method"]) and plan["status"] == "ready" and validation["state"] != "block":
+            slots = {item["slot"] for item in plan.get("media_bindings") or []}
+            error = magi2.prompt_error(spec["task_method"], final_prompt, slots)
+            if error:
+                validation["state"] = "block"
+                validation["checks"].append({"level": "block", "code": "magi2_reference", "message": error})
         plan["prompt_validation"] = validation
         if validation["state"] == "block" and plan["status"] == "ready":
             plan["status"] = "needs_prompt"

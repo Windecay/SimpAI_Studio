@@ -1650,6 +1650,7 @@ def _build_canvas_scene_schema(scene_frontend, _include_theme_params=True):
 
     slot_labels = {
         **(scene_frontend.get("video_slot_labels") or {}),
+        **(scene_frontend.get("audio_slot_labels") or {}),
         **(scene_frontend.get("image_slot_labels") or {}),
     }
     upload_slots = [
@@ -3112,6 +3113,15 @@ def process_before_generation(state_params, seed_random, image_seed, backend_par
             from modules import magi2
             if magi2.missing_image(scene_task_method_value, scene_canvas_image):
                 raise gr.Error(meta_parser.localized_ui_text(state_params, magi2.IMAGE_REQUIRED))
+            if magi2.is_r2v(scene_task_method_value):
+                pictures = (scene_input_image1, scene_input_image2, scene_input_image3, scene_input_image4,
+                            scene_input_image5, scene_input_image6, scene_input_image7, scene_input_image8)
+                clips = (video_effective, reference_video_effective, reference_video2_effective,
+                         scene_audio, scene_audio2, scene_audio3)
+                if (not magi2.has_canvas_image(scene_canvas_image)
+                        and not any(image is not None for image in pictures)
+                        and not any(magi2.media_path(clip) for clip in clips)):
+                    raise gr.Error(meta_parser.localized_ui_text(state_params, magi2.REFERENCE_REQUIRED))
         if region_selector:
             video_effective = scene_video_effective
         if any(method in str(scene_task_method_value) for method in ("minimax_h3_transition", "minimax_h3_loop")):
@@ -5093,6 +5103,7 @@ def update_topbar_js_params(state, include_canvas_catalogs=True):
         __scene_video_source_slots=list(scene_frontend.get("video_source_slots") or []),
         __scene_temporal_region_control=dict(scene_frontend.get("temporal_region_control") or {}),
         __scene_video_slot_labels=dict(scene_frontend.get("video_slot_labels") or {}),
+        __scene_audio_slot_labels=dict(scene_frontend.get("audio_slot_labels") or {}),
         __scene_image_slot_labels=dict(scene_frontend.get("image_slot_labels") or {}),
         __scene_canvas_mask_disabled=_resolve_scene_canvas_mask_disabled(scene_frontend, scene_theme),
         __resolution_control_profile=_resolve_resolution_control_profile(scene_frontend, scene_theme),

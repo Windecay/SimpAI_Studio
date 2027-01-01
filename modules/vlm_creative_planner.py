@@ -136,7 +136,7 @@ GENERATION_TASK_ALIASES = {
     "text2audio": "text_to_audio",
 }
 MAGI2_FAMILY = ("magi2", "magi-2", "magi 2")
-MAGI2_REFERENCE_INTENT = re.compile(r"(?<![a-z0-9])r2v(?![a-z0-9])|参考图|reference[-_ ](?:image|to[-_ ]video)", re.I)
+MAGI2_REFERENCE_INTENT = re.compile(r"(?<![a-z0-9])r2v(?![a-z0-9])|全能参考|多参考|多图|参考(?:图|视频|音频)|omni[-_ ]reference|reference[-_ ](?:image|video|audio|to[-_ ]video)", re.I)
 PRESET_FAMILY_ALIASES = {
     **dict.fromkeys(MAGI2_FAMILY, ("MAGI-2(T2V)", "MAGI-2(I2V)", "MAGI-2(R2V)")),
     "moss": ("MOSS-Image", "MOSS-Turbo", "MOSS-Edit", "MOSS-Reference"),

@@ -2,8 +2,8 @@ The MAGI model is released under the MAGI Model Community License Agreement. Cop
 
 Copyright © 2026 SANDAI PTE. LIMITED. All rights reserved.
 SimpAI Studio distribution of https://github.com/alisson-anjos/MAGI-2-ComfyUI (0.2.9).
-Modified files: NOTICE, nodes.py, backend/pipeline.py, requirements.txt and pyproject.toml.
-Studio uses native Comfy Qwen3.5 text and single-image encoding on Transformers 4.x.
+Modified files: NOTICE, nodes.py, backend/pipeline.py, backend/native/text_encoder.py, requirements.txt and pyproject.toml.
+Studio uses native Comfy Qwen3.5 text, image and video encoding with EAR audio references on Transformers 4.x.
 
 
 This project is built on and with the aid of the following open source projects. Credits are given to these projects.

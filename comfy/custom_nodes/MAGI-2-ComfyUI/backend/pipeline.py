@@ -1,6 +1,6 @@
 """Execution stages for MAGI-2 W4A8 streaming.
 
-Modified by SimpAI Studio: native Qwen3.5 image preprocessing and joint prompt encoding.
+Modified by SimpAI Studio: native Qwen3.5 multimodal reference and prompt encoding.
 """
 
 from __future__ import annotations
@@ -302,17 +302,12 @@ def merge_conds(base: dict | None, extra: dict) -> dict:
     return {"text": texts[0], "texts": texts, "prompt": prompts[0], "prompts": prompts}
 
 
-def _native_reference_image(references: dict) -> torch.Tensor:
-    """Read the same single RGB reference as the Wan branch, before its VAE crop."""
+def _native_reference_image(path: str) -> torch.Tensor:
+    """Read the same RGB reference as the Wan branch, before its VAE crop."""
     from comfy.text_encoders.qwen_vl import resize_8bit, smart_resize
     from .native.references import load_image
 
-    groups = references.get("groups") or []
-    if len(groups) != 1 or not groups[0].get("image_path") or any(
-        groups[0].get(key) for key in ("video_path", "audio_path")
-    ):
-        raise ValueError("MAGI-2 native Qwen vision requires exactly one reference image and no video or audio.")
-    image = load_image(groups[0]["image_path"])
+    image = load_image(path)
     # 16 px patches merged 2x2. Use Qwen3.5's minimum and Comfy's lower
     # process_qwen2vl_images ceiling so it won't resize the grid a second time.
     h, w = smart_resize(image.height, image.width, 32, 65536, 12845056)
@@ -322,10 +317,63 @@ def _native_reference_image(references: dict) -> torch.Tensor:
     return pixels
 
 
+def _native_video_frames(path):
+    from comfy.text_encoders.qwen_vl import qwen2vl_video_smart_resize
+    from .native.references import media_seconds, video_size, MAX_REFERENCE_SECONDS
+    from .native.text_encoder import QWEN_VIDEO_FPS, decode_qwen_frames
+
+    seconds = media_seconds(path)
+    if not seconds or not math.isfinite(seconds):
+        raise ValueError("MAGI-2: cannot determine reference video duration.")
+    width, height = video_size(path)
+    count = max(2, math.ceil(min(seconds, MAX_REFERENCE_SECONDS) * QWEN_VIDEO_FPS))
+    h, w = qwen2vl_video_smart_resize(count, height, width)
+    frames = decode_qwen_frames(path, max(w, 32), max(h, 32), QWEN_VIDEO_FPS, count)
+    return torch.from_numpy(np.stack(frames)).float().div_(255)
+
+
+def _native_reference_tokens(clip, references):
+    from .native.references import parse_groups
+    from .native.text_encoder import AUDIO_PLACEHOLDER, QWEN_VIDEO_FPS
+
+    groups = parse_groups(references["groups"]) if references is not None else []
+    prefix = f"<|im_start|>user\n{_MAGI2_RULES}"
+    images, video_embeds = [], []
+    counts = {"figure": 0, "video": 0, "audio": 0}
+    for ordinal, group in enumerate(groups, 1):
+        check_interrupted()
+        if "image_path" in group:
+            kind = "figure"
+            images.append(_native_reference_image(group["image_path"]))
+            content = "<|vision_start|><|image_pad|><|vision_end|>"
+        elif "video_path" in group:
+            kind = "video"
+            frames = _native_video_frames(group["video_path"])
+            # Comfy supplies the exact timestamp text and one temporal patch per pair.
+            content, pairs = clip.tokenizer.video_embeds(frames, QWEN_VIDEO_FPS)
+            video_embeds.extend(pairs)
+        else:
+            # EAR encodes the waveform. A video's own audio shares its video slot.
+            kind, content = "audio", AUDIO_PLACEHOLDER
+        counts[kind] += 1
+        prefix += f"ref_{ordinal} / {kind}_{counts[kind]}: {content}\n"
+    key, tokens = _flatten_clip_tokens(clip.tokenize(prefix + _MAGI2_USER_PROMPT_LABEL, skip_template=True, images=images))
+    if video_embeds:
+        indices = [i for i, tok in enumerate(tokens) if tok[0] == clip.tokenizer.video_token_id]
+        if len(indices) != len(video_embeds):
+            raise ValueError("MAGI-2: Qwen did not bind every reference video frame pair.")
+        for i, pair in zip(indices, video_embeds):
+            tokens[i] = (pair, *tokens[i][1:])
+    if sum(isinstance(t[0], dict) and t[0].get("type") == "image" for t in tokens) != len(images):
+        raise ValueError("MAGI-2: Qwen did not bind every reference image.")
+    grids = [im.shape[1:3] for im in images] + [pair["size"] for pair in video_embeds]
+    return key, tokens, counts, len(grids), sum((h // 32) * (w // 32) for h, w in grids)
+
+
 def encode_text_native_clip(clip, prompt: str, unload_after: bool = True, *, references=None) -> dict:
     """Encode prompt via a native ComfyUI CLIP (Load CLIP -> Qwen3.5-27B W4A8).
 
-    The optional single image and prompt share one chat turn. Keep only the
+    The ordered references and prompt share one chat turn. Keep only the
     prompt suffix from layer -3 (decoder block 61, without final norm).
     """
     for attr in ("clone", "tokenize", "encode_from_tokens"):
@@ -344,19 +392,9 @@ def encode_text_native_clip(clip, prompt: str, unload_after: bool = True, *, ref
     if was_json:
         print("[MAGI2-W4A8] Rendered MAGI-2 enhancer JSON to official Markdown.", flush=True)
 
-    prefix = f"<|im_start|>user\n{_MAGI2_RULES}"
-    visual_tokens = 0
-    image_args = {}
+    key_name, prefix_toks, counts, spans, visual_tokens = _native_reference_tokens(clip, references)
     if references is not None:
-        pixels = _native_reference_image(references)
-        visual_tokens = (pixels.shape[1] // 32) * (pixels.shape[2] // 32)
-        image_args["images"] = [pixels]
-        prefix += "ref_1 / figure_1: <|vision_start|><|image_pad|><|vision_end|>\n"
         prompt = normalize_r2v_tags(prompt)
-    prefix += _MAGI2_USER_PROMPT_LABEL
-    key_name, prefix_toks = _flatten_clip_tokens(clip.tokenize(prefix, skip_template=True, **image_args))
-    if visual_tokens and sum(isinstance(t[0], dict) and t[0].get("type") == "image" for t in prefix_toks) != 1:
-        raise ValueError("MAGI-2: the native Qwen tokenizer did not bind the reference image.")
     _, delim_toks = _flatten_clip_tokens(clip.tokenize("\n", skip_template=True))
     _, prompt_toks = _flatten_clip_tokens(clip.tokenize(prompt, skip_template=True)) if prompt else (key_name, [])
     if len(prompt_toks) > _MAGI2_MAX_PROMPT_TOKENS:
@@ -375,14 +413,14 @@ def encode_text_native_clip(clip, prompt: str, unload_after: bool = True, *, ref
             cond = cond[0]
         if cond.ndim != 2 or cond.shape[1] != 5120:
             raise ValueError(f"MAGI-2 requires Qwen3.5-27B features [L, 5120], got {tuple(cond.shape)}.")
-        # One placeholder expands to a variable-length visual grid. The official
-        # suffix includes the prompt and im_end + newline, never the image rows.
+        # Each image / temporal pair expands into a grid. Only keep the prompt suffix.
         tail = len(prompt_toks) + len(suffix_toks)
-        if visual_tokens:
-            actual = cond.shape[0] - len(tokens[key_name][0]) + 1
+        if references is not None:
+            actual = cond.shape[0] - len(tokens[key_name][0]) + spans
             if actual != visual_tokens:
-                raise ValueError(f"MAGI-2: expected {visual_tokens} Qwen image tokens, got {actual}.")
-            print(f"[MAGI2-W4A8] Native Qwen vision: images=1, visual_tokens={actual}, suffix_tokens={tail}", flush=True)
+                raise ValueError(f"MAGI-2: expected {visual_tokens} Qwen visual tokens, got {actual}.")
+            print(f"[MAGI2-W4A8] Native Qwen vision: images={counts['figure']}, videos={counts['video']}, "
+                  f"audio_slots={counts['audio']}, visual_tokens={actual}, suffix_tokens={tail}", flush=True)
         feature = cond[-tail:].to(device="cpu", dtype=torch.bfloat16, copy=True).contiguous()
         stats = mem_str(device)
         del cond, out

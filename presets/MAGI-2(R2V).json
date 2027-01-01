@@ -1,6 +1,10 @@
 {
   "supported_tasks": [
-    "image_to_video"
+    "image_to_video",
+    "multi_image_to_video",
+    "audio_to_video",
+    "image_audio_to_video",
+    "video_audio_to_video"
   ],
   "preset_category": "MAGI-2",
   "default_engine": {
@@ -38,15 +42,21 @@
           "zh": "标准（无 DMD）"
         }
       },
-      "theme_title": "MAGI-2 Reference-to-Video [Main image: one reference, not a first frame]",
+      "theme_title": "MAGI-2 Omni Reference [Up to 9 images, 3 videos and 3 audio clips]",
       "director_capability": {
-        "image_policy": "required",
-        "audio_policy": "forbidden",
-        "video_policy": "forbidden",
-        "max_images": 1,
-        "min_images": 1,
+        "image_policy": "optional",
+        "audio_policy": "optional",
+        "video_policy": "optional",
+        "max_images": 9,
+        "max_videos": 3,
+        "max_audios": 3,
+        "min_images": 0,
         "image_modes": [
+          "none",
           "reference_set"
+        ],
+        "video_modes": [
+          "explicit"
         ],
         "duration_strategy": "shot",
         "audio_output": "generated",
@@ -54,22 +64,14 @@
       },
       "disable_canvas_mask": true,
       "disvisible": [
-        "scene_input_image1",
-        "scene_input_image2",
-        "scene_input_image3",
-        "scene_input_image4",
         "scene_additional_prompt",
         "scene_additional_prompt_2",
-        "scene_video",
-        "scene_reference_video",
-        "scene_audio",
         "scene_var_number",
         "scene_var_number2",
         "scene_var_number7",
         "scene_var_number8",
         "scene_var_number9",
         "scene_var_number10",
-        "scene_switch_option2",
         "scene_switch_option3",
         "scene_refiner_model",
         "sam3_input_video",
@@ -96,8 +98,8 @@
       "overwrite_step_min": 1,
       "overwrite_step_max": 32,
       "agent_prompt": {
-        "DMD": "Refer to the subject as @Image1 and describe its identifying features. Use the reference to guide subject appearance while composing a new opening shot. Use natural prose. Describe chronological action, camera movement and an ending within the selected duration. Match environmental sounds and effects to visible events. Preserve requested dialogue verbatim. Do not invent speech or music.",
-        "Standard": "Refer to the subject as @Image1 and describe its identifying features. Use the reference to guide subject appearance while composing a new opening shot. Use natural prose. Describe chronological action, camera movement and an ending within the selected duration. Match environmental sounds and effects to visible events. Preserve requested dialogue verbatim. Do not invent speech or music."
+        "DMD": "Use only supplied reference slots. Identify subjects, props and settings with @ImageN, motion or camera guidance with @VideoN, and standalone sound with @AudioN. Preserve the original slot numbers. A video soundtrack belongs to its video. Describe one continuous shot, its action, camera and synchronized sounds in time order. Do not assume a fixed first frame. Preserve requested dialogue verbatim; do not invent speech or music.",
+        "Standard": "Use only supplied reference slots. Identify subjects, props and settings with @ImageN, motion or camera guidance with @VideoN, and standalone sound with @AudioN. Preserve the original slot numbers. A video soundtrack belongs to its video. Describe one continuous shot, its action, camera and synchronized sounds in time order. Do not assume a fixed first frame. Preserve requested dialogue verbatim; do not invent speech or music."
       },
       "video_duration_title": "Video Duration(s)",
       "video_duration_min": 0.5,
@@ -158,7 +160,39 @@
         }
       },
       "image_slot_labels": {
-        "scene_canvas_image": "Reference 1"
+        "scene_canvas_image": "Reference image 1 (@Image1)",
+        "scene_input_image1": "Reference image 2 (@Image2)",
+        "scene_input_image2": "Reference image 3 (@Image3)",
+        "scene_input_image3": "Reference image 4 (@Image4)",
+        "scene_input_image4": "Reference image 5 (@Image5)",
+        "scene_input_image5": "Reference image 6 (@Image6)",
+        "scene_input_image6": "Reference image 7 (@Image7)",
+        "scene_input_image7": "Reference image 8 (@Image8)",
+        "scene_input_image8": "Reference image 9 (@Image9)"
+      },
+      "divisible": [
+        "scene_input_image3",
+        "scene_input_image4",
+        "scene_input_image5",
+        "scene_input_image6",
+        "scene_input_image7",
+        "scene_input_image8",
+        "scene_reference_video",
+        "scene_reference_video2",
+        "scene_audio2",
+        "scene_audio3"
+      ],
+      "switch_option2_title": "Use reference video soundtracks",
+      "switch_option2": true,
+      "video_slot_labels": {
+        "scene_video": "Reference video 1 (@Video1)",
+        "scene_reference_video": "Reference video 2 (@Video2)",
+        "scene_reference_video2": "Reference video 3 (@Video3)"
+      },
+      "audio_slot_labels": {
+        "scene_audio": "Reference audio 1 (@Audio1)",
+        "scene_audio2": "Reference audio 2 (@Audio2)",
+        "scene_audio3": "Reference audio 3 (@Audio3)"
       }
     }
   },

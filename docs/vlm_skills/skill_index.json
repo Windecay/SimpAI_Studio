@@ -16,7 +16,7 @@
       "manual_required": true,
       "auto_generated": true,
       "edit_target": "docs/vlm_skills/magi2_prompting_en.md",
-      "reason": "Single-shot text, first-frame motion, one image reference and synchronized audio."
+      "reason": "Text, first-frame animation, Omni Reference with images, video and audio, and synchronized sound."
     },
     {
       "key": "magi2_prompting_cn",
@@ -27,7 +27,7 @@
       "manual_required": true,
       "auto_generated": true,
       "edit_target": "docs/vlm_skills/magi2_prompting_cn.md",
-      "reason": "文生、首帧图生、单图参考的动作编排和同步声音。"
+      "reason": "文生视频、首帧图生和全能参考的图像、视频、音频引用与同步声音。"
     },
     {
       "key": "comic_lettering_recognition_en",

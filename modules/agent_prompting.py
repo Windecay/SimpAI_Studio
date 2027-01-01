@@ -167,7 +167,7 @@ def guidance(entry, spec, lang, context=None, *, applied_models=None):
         result["workflow"] += " " + guide_field["description"]
     if key == "magi2":
         result.update(preferred_prompt_language="en", format="video_with_synchronized_audio",
-                      workflow="Read the MAGI-2 skill. Write one chronological shot with synchronized sound. I2V uses the main image as the first frame; R2V uses @Image1 as a single visual reference. Validate and preview before submitting.")
+                      workflow="Read the MAGI-2 skill. Write one chronological shot with synchronized sound. I2V starts at the main image. R2V Omni Reference takes any combination of 1-9 images, 1-3 videos and 1-3 standalone audio clips, at least one asset total. Use only populated @ImageN, @VideoN and @AudioN slots. Validate and preview before submitting.")
     if key in {"flux3_natural", "ph3_image"}:
         result.update(preferred_prompt_language="en", requires_final_prompt=False)
     if compiler and compiler.get("route") == "image_reference":

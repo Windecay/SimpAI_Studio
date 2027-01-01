@@ -668,7 +668,8 @@ def _canvas_vlm_prompt_rewrite_system_prompt(base, payload, prompt=""):
         format_rule = (
             "Final prompt: one MAGI-2 shot. Describe visible action in time order, camera movement and "
             "synchronized sounds. Keep dialogue verbatim. I2V starts at the main image. Only R2V may "
-            "use @Image1 to identify the single reference; restate distinctive features in prose."
+            "use @ImageN, @VideoN and @AudioN. Use only connected slot numbers. State the role of each "
+            "reference. A video's soundtrack belongs to @VideoN, not a separate @AudioN."
         )
     elif target_family == "moss_reference":
         format_rule = (

@@ -473,9 +473,9 @@ node leaves LoRA slot 1 available.
 
 ## MAGI-2 Video
 
-- `MAGI-2(T2V)` (MAGI-2文生视频) uses text only. `MAGI-2(I2V)` (MAGI-2图生视频) starts from one main image. `MAGI-2(R2V)` (MAGI-2参考图生视频) takes one main image as a subject reference and allows a different opening composition. Only R2V uses `@Image1`, rendered as `figure_1`. Qwen reads the image and prompt together, while Wan reference latents guide sampling. Describe distinctive features explicitly.
+- `MAGI-2(T2V)` (MAGI-2文生视频) uses text only. `MAGI-2(I2V)` (MAGI-2图生视频) starts from one main image. `MAGI-2(R2V)` (MAGI-2全能参考 / Omni Reference) takes at least one reference, with up to 9 images, 3 videos and 3 independent audio clips in any combination. Only R2V uses `@ImageN`, `@VideoN` and `@AudioN`. Use the displayed slot numbers. Video soundtracks are optional, enabled by default and do not consume an audio slot. Each clip must be 2–30 s; video and independent audio each have a 60 s total limit.
 - Start with 640×352, 5 seconds, 12.5 fps, video/audio shifts 7/3. Fast (`DMD`) defaults to 6 steps with DMD v3. Standard (`Standard`) defaults to 16 steps without that LoRA. The 25 fps switch increases cost. The output is an MP4 with generated sound. Duration follows the model's frame grid: 65 frames at 12.5 fps last 5.2 seconds.
-- Use model package 67. Only the image modes need Wan2.2 VAE. No mask, end frame, input video, input audio, multiple references or prompt batch. The main model alone is about 137 GB; use a fast local SSD.
+- Use model package 67. I2V and R2V include Wan2.2 VAE. Qwen reads the visuals and prompt together, Wan encodes images and motion, and EAR encodes audio. No mask, end frame or prompt batch. The main model alone is about 137 GB; use a fast local SSD.
 
 ## MiniMax H3 Preset Family
 

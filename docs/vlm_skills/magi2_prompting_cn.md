@@ -4,7 +4,10 @@
 
 - **T2V**：从文字建立开场和空间关系，无需图片。
 - **I2V**：主图就是第一帧。延续原有构图、服饰和光线，从第一个变化开始写。不要另设开场、尾帧或引用标签。
-- **R2V**：主图只作参考。Qwen 结合主图理解提示词，Wan 同时提供画面参考。可以用 `@Image1` 指代主图，并写明需要保留的外形、颜色和比例。不要承诺严格复刻。没有第二张图、参考视频或音频输入。
+- **R2V 全能参考**：图片、视频和独立音频任选至少一份，可以混用，不固定首帧。按实际槽位写 `@Image1` 至 `@Image9`、`@Video1` 至 `@Video3`、`@Audio1` 至 `@Audio3`。跳过空位，翻译时保留标签和编号。说清每份素材提供的主体、服装、场景、运镜、动作或声音，不承诺严格复刻。
+- 视频与独立音频每段 2～30 秒，两类各自累计最多 60 秒。默认参考视频原声，原声属于对应视频，不占独立音频编号。只需动作时关闭原声。音频用于引导生成，不是原样混入成片。
+
+混合参考示例：`@Image1 中的红狐走进 @Image2 中的雪林。参考 @Video1 的低机位跟拍，红狐竖耳停步，@Audio1 的风声逐渐减弱。无对白，无音乐。`
 
 五秒参考图示例：`@Image1 is a single red fox with a white chest and dark legs. At dawn it walks along a frozen lake, stops, then turns its ears toward a distant call. A low side-tracking shot settles as it stops. Paw crunches cease; wind continues through the pines. No speech or music.`
 

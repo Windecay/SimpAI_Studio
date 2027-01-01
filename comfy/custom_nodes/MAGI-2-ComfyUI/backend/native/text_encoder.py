@@ -3,6 +3,7 @@
 # Use of this source code is governed by the license in the LICENSE file at the root of this repository.
 #
 # Modified for MAGI-2-ComfyUI: bundled in backend/native with package-relative imports.
+# SimpAI Studio: share bounded frame decoding with the native Comfy Qwen encoder.
 
 """Joint prompt / reference encoder: Qwen3.5-27B reads the reference images and videos and the prompt in one chat
 message, and the DiT is conditioned on the hidden states (two layers below the top) of the prompt part.
@@ -83,20 +84,24 @@ def _qwen_video_frames(path: str, processor) -> tuple[list[Image.Image], float]:
         min_pixels=_size_value(visual.size, "shortest_edge"),
         max_pixels=_size_value(visual.size, "longest_edge"),
     )
+    return decode_qwen_frames(path, width, height, fps, max_frames), fps
+
+
+def decode_qwen_frames(path, width, height, fps, max_frames):
     command = [
         FFMPEG, "-hide_banner", "-loglevel", "error", "-threads", "1", "-filter_threads", "1",
         "-t", f"{MAX_REFERENCE_SECONDS:g}", "-i", str(path), "-map", "0:V:0", "-an", "-sn",
         "-vf", f"fps={fps:.10f},scale={width}:{height}:flags=lanczos", "-frames:v", str(max_frames),
         "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
     ]  # fmt: skip
-    stdout = subprocess.run(command, capture_output=True, check=True).stdout
+    stdout = subprocess.run(command, capture_output=True, check=True, timeout=120).stdout
     frame_bytes = width * height * 3
     if not stdout or len(stdout) % frame_bytes:
         raise ValueError(f"could not decode the Qwen frames of {path}")
     frames = [Image.frombytes("RGB", (width, height), stdout[i : i + frame_bytes]) for i in range(0, len(stdout), frame_bytes)]
     if len(frames) == 1:
         frames.append(frames[0].copy())
-    return frames, fps
+    return frames
 
 
 def _find(ids: list[int], needle: list[int], after: int = 0) -> int:

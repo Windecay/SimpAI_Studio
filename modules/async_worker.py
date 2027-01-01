@@ -1424,6 +1424,16 @@ def worker():
         )
         params.update(params_backend)
         params["__lang"] = async_task.simpleai_lang
+        if str(async_task.task_method).startswith("scene_magi2_r2v"):
+            from modules import magi2
+            # The embedded client uploads video, reference_video and audio itself.
+            for key in ("reference_video2", "audio2", "audio3"):
+                path = magi2.media_path(params.get(key))
+                if path and os.path.isfile(path):
+                    comfypipeline.wait_for_server_ready(process_alive_callback=comfyd.is_running)
+                    params[key] = comfypipeline.upload_file(path)
+                    if not params[key]:
+                        raise RuntimeError(f"MAGI-2: failed to upload {key}")
         comfy_task = get_comfy_task(
             async_task.user_did, async_task.task_class, async_task.task_name, async_task.task_method,
             params, input_images,

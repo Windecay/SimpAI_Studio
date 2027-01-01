@@ -4,7 +4,10 @@ Write one natural-language prompt. Establish the subject, setting and light, the
 
 - **T2V**: establish the opening composition from text alone.
 - **I2V**: the main image is frame one. Continue its composition and light. Describe the first change without inventing a new opening, a last frame or a reference tag.
-- **R2V**: Qwen reads the main image with the prompt, and Wan reference latents guide sampling. Use `@Image1` to identify the subject and restate distinguishing features, colors and proportions. Exact identity is not guaranteed. There is no second image, input video or input audio.
+- **R2V Omni Reference**: supply at least one image, video or standalone audio clip, in any combination. The first frame is free. Use the actual occupied slots `@Image1`–`@Image9`, `@Video1`–`@Video3` and `@Audio1`–`@Audio3`. Keep tags and numbers when translating, even across gaps. Describe each reference's role: subject, clothing, setting, camera, motion or sound. Do not promise exact reproduction.
+- Each video and standalone audio clip must be 2–30 seconds, with a separate 60-second total per kind. Video soundtracks are used by default and belong to their video, without taking an audio slot. Disable them for motion alone. Sound guides generation, not literal dubbing.
+
+Mixed example: `The fox from @Image1 enters the snowy forest from @Image2. Follow the low tracking shot in @Video1. The fox stops, ears upright, as the wind from @Audio1 fades. No speech or music.`
 
 Five-second reference example: `@Image1 is a single red fox with a white chest and dark legs. At dawn it walks along a frozen lake, stops, then turns its ears toward a distant call. A low side-tracking shot settles as it stops. Paw crunches cease; wind continues through the pines. No speech or music.`
 

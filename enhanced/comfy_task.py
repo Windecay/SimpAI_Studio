@@ -202,11 +202,11 @@ def get_comfy_task(user_did, task_class, task_name, task_method, default_params,
             default_params.pop("i2i_clip_type", None)
     if task_method_l.startswith("scene_magi2_"):
         from modules import magi2
-        magi2.configure_task(default_params, task_method_l)
+        magi2.configure_task(default_params, task_method_l, input_images)
         total_steps = default_params["steps"]
     comfy_params = ComfyTaskParams(default_params, user_did)
     if task_method_l.startswith("scene_magi2_"):
-        magi2.bind_inputs(comfy_params)
+        magi2.bind_inputs(comfy_params, task_method_l)
     if ideogram_method in ideogram46.METHODS:
         comfy_params.update_mapping_rule("vae_model", "VAELoader:vae_model:vae_name")
     if ideogram_method == ideogram46.TEXT_TO_IMAGE:

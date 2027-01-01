@@ -883,7 +883,7 @@
 
         function canvasAgentPromptTargetInstruction(target) {
             const key = String(target?.key || 'unknown_default');
-            if (key === 'magi2') return 'Final prompt target: MAGI-2. Describe a continuous shot with timed motion, camera and synchronized sounds. I2V starts at the supplied frame. Only R2V may refer to the single main image as @Image1.';
+            if (key === 'magi2') return 'Final prompt target: MAGI-2. Describe a continuous shot with timed motion, camera and synchronized sounds. I2V starts at the supplied frame. R2V Omni Reference uses connected @ImageN, @VideoN and @AudioN slots. Preserve slot numbers. Video soundtracks belong to their videos.';
             if (key === 'minimax_h3') return 'Final prompt target: MiniMax H3 structured audiovisual prompt. Follow the selected H3 compiler mode exactly, including required section labels, shot markers, timing, and available <Picture N>, <Video N>, and <Audio N> references.';
             if (key === 'minimax_h3_image_edit') return 'Final prompt target: MiniMax H3 image-editing prompt. Preserve the source image identity, composition, pose, subject count, lighting, and unchanged content unless the user explicitly asks for a change. Refer to uploaded images only as existing <Picture N> labels in upload order. This route outputs a still image and does not use video or audio references.';
             if (key === 'anima') return 'Final prompt target: Anima hybrid prompt. Write English Anima/Danbooru anchors first, then short English nltags control sentences when useful. Do not write a generic Qwen paragraph or Chinese prompt.';

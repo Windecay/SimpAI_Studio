@@ -18,6 +18,7 @@ from modules.model_loader import load_file_from_url
 from download import download
 from functools import lru_cache
 from modules.util import is_chinese
+from modules.magi2 import REFERENCE_PATTERN
 import logging
 from enhanced.logger import format_name
 logger = logging.getLogger(format_name(__name__))
@@ -35,8 +36,10 @@ _TRANSLATION_REQUEST_TIMEOUT = 5.0
 _TRANSLATION_RETRY_BUDGET = 20.0
 _TRANSLATION_CHUNK_SIZE = 1500  # Below the smallest provider limit (2000).
 _translation_api_lock = RLock()
+_reference_label = re.compile(f'({REFERENCE_PATTERN})', re.IGNORECASE)
 _translation_literal_pattern = re.compile(
     r'(<[^>\r\n]+>|__[^\r\n]+?__|'
+    f'{REFERENCE_PATTERN}|'
     r'\[(?:image|picture|video|audio|图片|图像|视频|音频)\s*\d+\]|'
     r'\r\n|\r|\n|[()\[\]{}:|])',
     re.IGNORECASE,
@@ -244,6 +247,7 @@ def _translate_online(text, from_language, to_language):
                         translated_chunks.append(' ')
                     translated_chunks.append(value)
                 parts.append(''.join(translated_chunks))
+            _space_reference_labels(parts)
             return ''.join(parts)
     except _OnlineTranslationError:
         logger.warning('Online translation unavailable (%s->%s); returning the original text.',
@@ -366,9 +370,34 @@ def toggle(text: str, method: str = 'Slim Model') -> str:
         return convert(text, method, 'cn')
 
 
-def convert(text: str, method: str = 'Slim Model', lang: str = 'en' ) -> str:
-    global Q_alphabet, B_puncti
+def _space_reference_labels(parts):
+    for i in range(1, len(parts), 2):
+        if not _reference_label.fullmatch(parts[i]):
+            continue
+        if parts[i-1][-1:].isascii() and parts[i-1][-1:].isalnum():
+            parts[i] = ' ' + parts[i]
+        if parts[i+1][:1].isascii() and parts[i+1][:1].isalnum():
+            parts[i] += ' '
 
+
+def convert(text: str, method: str = 'Slim Model', lang: str = 'en' ) -> str:
+
+    # Keep reference IDs intact in both directions; translated words must not
+    # merge with a label when the Chinese source has no surrounding spaces.
+    if method != 'Third APIs' and text and ('@' in text or '_' in text):
+        parts = _reference_label.split(text)
+        if len(parts) > 1:
+            for i in range(0, len(parts), 2):
+                chunk = parts[i]
+                if chunk.strip():
+                    parts[i] = (chunk[:len(chunk)-len(chunk.lstrip())] + _convert_text(chunk.strip(), method, lang)
+                                + chunk[len(chunk.rstrip()):])
+            _space_reference_labels(parts)
+            return ''.join(parts)
+    return _convert_text(text, method, lang)
+
+
+def _convert_text(text, method, lang):
     start = time.perf_counter()
 
     if method == 'Third APIs':

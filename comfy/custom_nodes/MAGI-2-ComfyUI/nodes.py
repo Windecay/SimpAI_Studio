@@ -1,6 +1,6 @@
 """ComfyUI bindings for MAGI-2 W4A8. Importing never opens weights or initializes CUDA.
 
-Modified by SimpAI Studio: route a single reference image through native Qwen3.5 CLIP.
+Modified by SimpAI Studio: route ordered image, video and audio references through native Comfy conditioning.
 """
 
 from __future__ import annotations
@@ -236,7 +236,7 @@ class MAGI2W4A8TextEncode:
                     "tooltip": "Optional native ComfyUI Load CLIP wire (load qwen3.5_27b_w4a8_int.safetensors from models/text_encoders/). Applies MAGI-2's chat template, layer -3, and prompt slicing automatically. Leave unconnected to use the built-in 0.90 GiB VRAM streaming loader.",
                 }),
                 "references": ("MAGI2_REF_SPEC", {
-                    "tooltip": "Native Qwen3.5-27B CLIP supports one R2V image. For multiple references, video or audio use the built-in encoder with clip disconnected.",
+                    "tooltip": "Native Qwen3.5-27B reads ordered images, videos and audio labels. Connect the same references to Encode References for Wan and EAR.",
                 }),
                 "tokenizer_dir": ("STRING", {
                     "default": "",
@@ -744,6 +744,54 @@ class MAGI2W4A8ReferenceMedia:
                 include_video_audio=bool(include_video_audio),
             ),
         )
+
+
+class MAGI2StudioReferences:
+    """Keep empty Studio slots out of the conditioning, including the optional main image."""
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_REF_SPEC",)
+    FUNCTION = "build"
+    SLOTS = tuple((kind, f"{kind}_{i}") for kind, limit in (("image", 9), ("video", 3), ("audio", 3))
+                  for i in range(1, limit + 1))
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {"include_video_audio": ("BOOLEAN", {"default": True})},
+            "optional": {key: ("STRING", {"default": ""}) for _, key in cls.SLOTS},
+        }
+
+    @staticmethod
+    def _path(value):
+        import folder_paths
+        name = str(value or "").strip()
+        if not name or name.lower() in {"none", "null"}:
+            return ""
+        path = name if os.path.isabs(name) else folder_paths.get_annotated_filepath(name)
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"MAGI-2 reference not found: {name}")
+        return path
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        # Audio/video files can be replaced in place while their names stay the same.
+        return tuple((key, os.stat(path).st_mtime_ns, os.path.getsize(path))
+                     for _, key in cls.SLOTS if (path := cls._path(kwargs.get(key))))
+
+    def build(self, include_video_audio, **kwargs):
+        from .backend.native.references import parse_groups
+        groups = []
+        for kind, key in self.SLOTS:
+            path = self._path(kwargs.get(key))
+            if not path:
+                continue
+            group = {f"{kind}_path": path}
+            if kind == "video" and include_video_audio:
+                group["audio_path"] = path
+            groups.append(group)
+        if not groups:
+            raise ValueError("MAGI-2 R2V requires at least one image, video or audio reference.")
+        return ({"groups": parse_groups(groups)},)
 
 
 class MAGI2W4A8EncodeReferences:
@@ -1876,6 +1924,7 @@ _REGISTRY = [
     (MAGI2W4A8PromptFormat, "MAGI-2 · Prompt Formatter"),
     (MAGI2W4A8PromptBatch, "MAGI-2 · Prompt Batch"),
     (MAGI2W4A8ReferenceMedia, "MAGI-2 · Reference Media (R2V)"),
+    (MAGI2StudioReferences, "MAGI-2 · Studio Omni Reference"),
     (MAGI2W4A8EncodeReferences, "MAGI-2 · Encode References (R2V)"),
     (MAGI2W4A8DecodeBatch, "MAGI-2 · Decode Batch (All Clips)"),
     (MAGI2LoadSavedClip, "MAGI-2 · Load Saved Clip"),
