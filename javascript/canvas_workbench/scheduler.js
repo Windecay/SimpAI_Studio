@@ -215,6 +215,17 @@
         return false;
     }
 
+    function resolveUploadSource(node, slot) {
+        if (!node?.character_card) return node;
+        const key = String(slot || '').toLowerCase();
+        const kind = key.includes('audio') ? 'audio' : (key.includes('video') ? 'video' : 'image');
+        const media = (Array.isArray(node.card_media) ? node.card_media : [])
+            .filter(item => String(item?.mime || '').toLowerCase().startsWith(`${kind}/`));
+        const index = Number(node.card_selection?.[kind] || 0);
+        const asset = media[index];
+        return asset ? Object.assign({}, node, { type: kind, asset }) : null;
+    }
+
     function cloneNodes(project) {
         return Array.isArray(project?.nodes) ? project.nodes.slice() : [];
     }
@@ -462,7 +473,7 @@
             inputEdgesFor(node.id, project)
                 .filter(edge => edge.type === 'upload' || edge.type === 'text')
                 .forEach(edge => {
-                    const source = nodeMap.get(edge.from);
+                    const source = resolveUploadSource(nodeMap.get(edge.from), edge.slot);
                     if (!source) {
                         missing.push(missingDetail(`${edgeLabel(edge)} input`, edge, source, 'source_missing'));
                     } else if (edge.type === 'upload' && !hasUsableOutput(source) && !isPlannedOutputSource(source, project, plannedIds)) {
