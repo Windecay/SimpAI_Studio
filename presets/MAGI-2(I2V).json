@@ -26,7 +26,6 @@
       "version": "v1.1",
       "theme": [
         "DMD",
-        "UniPC8",
         "Standard"
       ],
       "theme_labels": {
@@ -37,10 +36,6 @@
         "Standard": {
           "en": "UniPC · 16 steps",
           "zh": "UniPC · 16 步"
-        },
-        "UniPC8": {
-          "en": "UniPC · 8 steps",
-          "zh": "UniPC · 8 步"
         }
       },
       "theme_title": "MAGI-2 Image-to-Video [Main image: first frame]",
@@ -79,25 +74,21 @@
       ],
       "prompt": {
         "DMD": "",
-        "Standard": "",
-        "UniPC8": ""
+        "Standard": ""
       },
       "task_method": {
         "DMD": "magi2_i2v_dmd",
-        "Standard": "magi2_i2v",
-        "UniPC8": "magi2_i2v"
+        "Standard": "magi2_i2v"
       },
       "overwrite_step": {
         "DMD": 6,
-        "Standard": 16,
-        "UniPC8": 8
+        "Standard": 16
       },
       "overwrite_step_min": 1,
       "overwrite_step_max": 32,
       "agent_prompt": {
         "DMD": "Begin at the supplied first frame. Continue its composition and describe what moves next. Use natural prose. Describe chronological action, camera movement and an ending within the selected duration. Match environmental sounds and effects to visible events. Preserve requested dialogue verbatim. Do not invent speech or music.",
-        "Standard": "Begin at the supplied first frame. Continue its composition and describe what moves next. Use natural prose. Describe chronological action, camera movement and an ending within the selected duration. Match environmental sounds and effects to visible events. Preserve requested dialogue verbatim. Do not invent speech or music.",
-        "UniPC8": "Begin at the supplied first frame. Continue its composition and describe what moves next. Use natural prose. Describe chronological action, camera movement and an ending within the selected duration. Match environmental sounds and effects to visible events. Preserve requested dialogue verbatim. Do not invent speech or music."
+        "Standard": "Begin at the supplied first frame. Continue its composition and describe what moves next. Use natural prose. Describe chronological action, camera movement and an ending within the selected duration. Match environmental sounds and effects to visible events. Preserve requested dialogue verbatim. Do not invent speech or music."
       },
       "video_duration_title": "Video Duration(s)",
       "video_duration_min": 0.5,
@@ -105,8 +96,7 @@
       "video_duration_step": 0.5,
       "video_duration": {
         "DMD": 5,
-        "Standard": 5,
-        "UniPC8": 5
+        "Standard": 5
       },
       "var_number3_title": "Video Shift",
       "var_number3_min": 0.5,
@@ -114,8 +104,7 @@
       "var_number3_step": 0.5,
       "var_number3": {
         "DMD": 7.0,
-        "Standard": 7.0,
-        "UniPC8": 7.0
+        "Standard": 7.0
       },
       "var_number4_title": "Audio Shift",
       "var_number4_min": 0.5,
@@ -123,8 +112,7 @@
       "var_number4_step": 0.5,
       "var_number4": {
         "DMD": 3.0,
-        "Standard": 3.0,
-        "UniPC8": 3.0
+        "Standard": 3.0
       },
       "aspect_ratio": [
         "640*352",
