@@ -14055,7 +14055,7 @@
         ? WORKBENCH_CANVAS_SPECIAL_NODE_EDITOR.createCanvasSpecialNodeEditorController({
             specialNodeEditorSource: {
                 runtimeSource: { ensureWorkbenchLazyRuntime },
-                projectSource: { getProject: () => state.project },
+                projectSource: { getProject: () => project },
                 nodeSource: {
                     getNode,
                     getInputVersion: node => node?.type === 'pose_studio'

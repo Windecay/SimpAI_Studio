@@ -15,6 +15,18 @@ _PREVIEW_EDGE = 384  # Negotiated with MAGI2Sampler; one WebP strip contains up 
 _log = logging.getLogger(__name__)
 INVALID_PROFILE = 'MAGI-2: select an available expert style.'
 INVALID_STEPS = 'MAGI-2: style end step must be zero or at least the start step.'
+_NO_ENGLISH_TRANSLATION_TASK_CLASSES = frozenset({'HyDiT', 'Wan', 'Qwen', 'Z-image'})
+
+
+def needs_vlm_translation(task_class, task_method):
+    """MAGI-2 uses Qwen3.5 as its text encoder and consumes the user's original language."""
+    task_class = str(task_class or '').strip()
+    method = str(task_method or '').strip().casefold().removeprefix('scene_')
+    return not (
+        method.endswith('_cn')
+        or method.startswith('magi2_')
+        or task_class in _NO_ENGLISH_TRANSLATION_TASK_CLASSES
+    )
 
 
 def _valid_profile_name(name):

@@ -2281,9 +2281,10 @@ def worker():
                 user_did=async_task.user_did,
                 allow_plain_bracket_arrays=allow_plain_bracket_arrays,
             )
-        needs_vlm_translation = (
-            not async_task.task_method.lower().endswith('_cn')
-            and async_task.task_class not in ['HyDiT', 'Wan', 'Qwen', 'Z-image']
+        from modules import magi2
+        needs_vlm_translation = magi2.needs_vlm_translation(
+            async_task.task_class,
+            async_task.task_method,
         )
         for i in range(image_number if arrays_mult==0 else arrays_mult):
             if not seed_fixed or not disable_seed_increment:
